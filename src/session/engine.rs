@@ -143,6 +143,16 @@ impl fmt::Debug for SessionGrantState {
 }
 
 impl SessionGrantState {
+    /// Bind a real issuer reply received by an external DPoP transport to the
+    /// same Agent request and clock checks as an in-engine login.
+    pub fn from_agent_issue_outcome(
+        request: arkret_models_collaboration::session_grants::AgentSessionGrantRequestBody,
+        outcome: SessionGrantResponseBody,
+        now: DateTime<Utc>,
+    ) -> Result<Self> {
+        state_from_issue_outcome(&SessionGrantRequestBody::Agent(request), outcome, now)
+    }
+
     pub fn handle(&self) -> SessionHandle {
         SessionHandle {
             access_token: self.session_grant.as_str().to_owned(),
