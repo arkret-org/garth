@@ -215,9 +215,9 @@ pub fn validate_floor_product_rows(
                 }
                 root = true;
             }
-            CurrentSelector::ScopeReadReceiptPolicy { scope_ref } => {
-                if source_stream_ref.scope_ref() != *scope_ref {
-                    return Err(protocol("receipt policy source differs from its scope"));
+            CurrentSelector::ScopeReadReceiptPolicy => {
+                if !matches!(source_stream_ref, CommitStreamRef::Realm { .. }) {
+                    return Err(protocol("receipt policy requires a Realm stream"));
                 }
                 closed_current_value::<
                     arkret_models_collaboration::events_payloads::ReadReceiptPolicyPayload,
@@ -319,8 +319,7 @@ pub fn validate_floor_product_rows(
                 .map_err(protocol)?;
             }
             CurrentSelector::MemberIdentityUpdates { member_id, segment } => {
-                // This family is Realm-local; the enclosing stream gate rejects
-                // a Circle source. Preserve every exact signed update payload.
+                // Preserve each signed update from the selected Realm stream.
                 closed_current_value::<arkret_models_identity::MemberIdentityUpdatesValue>(
                     value,
                     "member_identity_updates",
@@ -356,27 +355,13 @@ pub fn validate_floor_product_rows(
                     ));
                 }
             }
-            CurrentSelector::Circle { circle_id } => {
-                // Circle configuration is created in the parent Realm stream.
-                // Membership and MLS state retain their own Circle stream.
-                let circle: arkret_models_collaboration::governance::circle::Circle =
-                    closed_current_value(value, "circle")?;
-                if circle.id.as_ref() != Some(circle_id)
-                    || circle.realm_id != *realm_id
-                    || circle.schema != arkret_wire::SchemaId::CIRCLE_V1
-                {
-                    return Err(protocol(
-                        "signed Circle differs from its parent Realm subject",
-                    ));
-                }
-            }
             CurrentSelector::Strand { strand_id } => {
                 let parsed: arkret_models_collaboration::objects::strand::Strand =
                     closed_current_value(value, "strand")?;
                 if parsed.id.as_ref() != Some(strand_id)
                     || parsed.schema != arkret_wire::SchemaId::STRAND_V1
                     || parsed.realm_id != *realm_id
-                    || parsed.scope_circle_id.is_some()
+
                 {
                     return Err(protocol(
                         "signed Strand row is not a Realm-scoped Strand of this Realm",
@@ -399,8 +384,8 @@ pub fn validate_floor_product_rows(
                 relation
                     .validate_current_for_domain(realm_id, primary_conflict_domain)
                     .map_err(protocol)?;
-                if relation.scope_circle_id.is_some() {
-                    return Err(protocol("signed Realm floor contains a Circle Relation"));
+                if relation.effective_scope.as_ref() != Some(&source_stream_ref.scope_ref()) {
+                    return Err(protocol("Relation projection differs from its signed Realm stream"));
                 }
             }
             CurrentSelector::MlsGroup { scope_ref } => {
@@ -424,7 +409,7 @@ pub fn validate_floor_product_rows(
                 if space.id.as_ref() != Some(space_id)
                     || space.schema != arkret_wire::SchemaId::SPACE_V1
                     || space.realm_id != *realm_id
-                    || space.scope_circle_id.is_some()
+
                     || space.parent_space_id.is_some()
                     || space.child_scope_policy.is_some()
                 {
@@ -448,7 +433,7 @@ pub fn validate_floor_product_rows(
             }
             CurrentSelector::SpaceChildScopePolicy { space_id } => {
                 closed_current_value::<
-                    Option<arkret_models_collaboration::objects::space::ChildScopePolicy>,
+                    Option<bool>,
                 >(value, "space_child_scope_policy")?;
                 space_policies.insert(space_id.clone());
             }
@@ -916,8 +901,8 @@ pub fn validate_current_product(
                 ));
             }
         }
-        if let arkret_wire::CurrentSelector::ScopeReadReceiptPolicy { scope_ref } = selector {
-            if scope_ref.realm_id_opt() != Some(realm) {
+        if let arkret_wire::CurrentSelector::ScopeReadReceiptPolicy = selector {
+            if source_stream_ref.realm_id() != realm {
                 return Err(protocol("receipt policy belongs to another Realm"));
             }
             let current =

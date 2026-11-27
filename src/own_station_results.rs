@@ -989,7 +989,7 @@ fn prepare_original(
             || full.commit.producer_signer_fact_digest.is_none()
             || !matches!(
                 event.scope_ref,
-                arkret_wire::ScopeRef::Realm { .. } | arkret_wire::ScopeRef::Circle { .. }
+                arkret_wire::ScopeRef::Realm { .. }
             )
         {
             return Err(protocol(
@@ -3092,15 +3092,10 @@ pub(crate) mod tests {
             stream_ref: accepted.stream_ref.clone(),
             stream_position: accepted.stream_position,
         };
-        let circle = CommitStreamRef::Circle {
-            realm_id: event.realm_id.clone(),
-            circle_id: arkret_wire::CircleId::from_event_id(&event.event_id),
-        };
-        let sidecar = CommitStreamRef::Sidecar {
+        let stream = CommitStreamRef::Sidecar {
             realm_id: event.realm_id.clone(),
             sidecar_id: arkret_wire::SidecarId::from_event_id(&event.event_id),
         };
-        for stream in [circle, sidecar] {
             for failure in ["none", "withheld", "wrong_ref", "wrong_key"] {
                 let anchor = CommitStreamHead {
                     stream_ref: stream.clone(),
@@ -3203,7 +3198,6 @@ pub(crate) mod tests {
                     },
                     "exact dependency admission must stay bounded independently of the missing prefix: {requests:?}"
                 );
-            }
         }
     }
 
@@ -4549,9 +4543,6 @@ pub(crate) mod tests {
         });
         if let Some(dependency) = dependencies.first() {
             let selector = match stream {
-                CommitStreamRef::Circle { circle_id, .. } => arkret_wire::CurrentSelector::Circle {
-                    circle_id: circle_id.clone(),
-                },
                 CommitStreamRef::Sidecar { sidecar_id, .. } => {
                     arkret_wire::CurrentSelector::Sidecar {
                         sidecar_id: sidecar_id.clone(),
@@ -4821,20 +4812,14 @@ pub(crate) mod tests {
             snapshot
         };
         let mut hidden = initial.clone();
-        let circle = CommitStreamRef::Circle {
-            realm_id: initial.realm_id.clone(),
-            circle_id: arkret_wire::CircleId::from_event_id(&EventId::from_digest(
-                arkret_canonical::DigestSuite::Sha256,
-                [71; 32],
-            )),
-        };
+        let independent = CommitStreamRef::Sidecar { realm_id: initial.realm_id.clone(), sidecar_id: arkret_wire::SidecarId::from_event_id(&EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [71; 32])) };
         hidden.visible_stream_heads = vec![CommitStreamHead {
-            stream_ref: circle.clone(),
+            stream_ref: independent.clone(),
             stream_position: 0,
             commit_id: arkret_wire::RealmCommitId::from_digest([72; 32]),
         }];
         hidden.retention_and_history_floor.stream_floors = vec![arkret_wire::StreamHistoryFloor {
-            stream_ref: circle,
+            stream_ref: independent,
             oldest_position: 0,
         }];
         hidden.current_state_entries.clear();
@@ -4917,15 +4902,9 @@ pub(crate) mod tests {
         };
         let initial = signed(vec![head_at(8, 8)]);
         let advanced = signed(vec![head_at(9, 9)]);
-        let circle = CommitStreamRef::Circle {
-            realm_id: initial.realm_id.clone(),
-            circle_id: arkret_wire::CircleId::from_event_id(&EventId::from_digest(
-                arkret_canonical::DigestSuite::Sha256,
-                [65; 32],
-            )),
-        };
+        let independent = CommitStreamRef::Sidecar { realm_id: initial.realm_id.clone(), sidecar_id: arkret_wire::SidecarId::from_event_id(&EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [65; 32])) };
         let other_head = CommitStreamHead {
-            stream_ref: circle,
+            stream_ref: independent,
             stream_position: 0,
             commit_id: arkret_wire::RealmCommitId::from_digest([66; 32]),
         };

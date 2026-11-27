@@ -219,13 +219,11 @@ pub async fn publish_native_content_root(
         )
         .await?;
     let input = prepare.value()?.clone();
-    let circle = match context.effective_scope() {
-        ScopeRef::Realm { .. } => None,
-        ScopeRef::Circle { circle_id, .. } => Some(circle_id.clone()),
-        _ => return Err(rejected("native backup has no exact Realm/Circle scope")),
-    };
+    if context.effective_scope() != &ScopeRef::realm(actor.realm_id.clone()) {
+        return Err(rejected("native backup requires the actor's exact Realm"));
+    }
     let head = client
-        .native_key_backup_head(&RealmActorBackupHeadQuery::new(actor.clone(), circle))
+        .native_key_backup_head(&RealmActorBackupHeadQuery::new(actor.clone()))
         .await?;
     let head_value = head.value()?;
     if head.context() != prepare.context()

@@ -11,7 +11,7 @@ SecurityTransaction recovery coordination, MLS installation and key-backup
 restore policy, session/DPoP management, Signal/WebSocket host seams, and
 durable local-store interfaces.
 
-Producer Events do not carry predecessor links. A Realm, each Circle, and each
+Producer Events do not carry predecessor links. Each Realm and each
 Sidecar has its own ordered `RealmCommit` stream. Clients learn the current
 governance Station from a verified authority bundle, install signed state
 snapshots, and then scan a tail for every visible stream independently.

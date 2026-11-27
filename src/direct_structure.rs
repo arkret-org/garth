@@ -32,9 +32,8 @@ impl DirectStructureView {
                     if strand.realm_id != *realm || strand.id.as_ref() != Some(strand_id) {
                         return Err("Strand current locator mismatch".into());
                     }
-                    require_source(realm, strand.scope_circle_id.as_ref(), source_stream_ref)?;
-                    if strand.scope_circle_id.is_none()
-                        && arkret_models_collaboration::objects::profiles::resolve_primary_track(
+                    require_source(realm, source_stream_ref)?;
+                    if arkret_models_collaboration::objects::profiles::resolve_primary_track(
                             &strand.tracks,
                             None,
                         )
@@ -56,19 +55,14 @@ impl DirectStructureView {
                     if space.realm_id != *realm || space.id.as_ref() != Some(space_id) {
                         return Err("Space current locator mismatch".into());
                     }
-                    require_source(realm, space.scope_circle_id.as_ref(), source_stream_ref)?;
-                    if space.scope_circle_id.is_none() && space.kind == "topic" {
+                    require_source(realm, source_stream_ref)?;
+                    if space.kind == "topic" {
                         view.spaces.insert(space_id.clone(), space);
                     }
                 }
                 CurrentSelector::SpaceParent { space_id } => {
                     match source_stream_ref {
                         arkret_wire::CommitStreamRef::Realm { realm_id } if realm_id == realm => {}
-                        arkret_wire::CommitStreamRef::Circle { realm_id, .. }
-                            if realm_id == realm =>
-                        {
-                            continue;
-                        }
                         _ => return Err("Parent current belongs to another stream".into()),
                     }
                     let parent: Option<SpaceId> = serde_json::from_value(
@@ -101,18 +95,10 @@ impl DirectStructureView {
 
 fn require_source(
     realm: &RealmId,
-    circle: Option<&arkret_wire::CircleId>,
     source: &arkret_wire::CommitStreamRef,
 ) -> Result<(), String> {
-    match (circle, source) {
-        (None, arkret_wire::CommitStreamRef::Realm { realm_id }) if realm_id == realm => Ok(()),
-        (
-            Some(expected),
-            arkret_wire::CommitStreamRef::Circle {
-                realm_id,
-                circle_id,
-            },
-        ) if realm_id == realm && circle_id == expected => Ok(()),
+    match source {
+        arkret_wire::CommitStreamRef::Realm { realm_id } if realm_id == realm => Ok(()),
         _ => Err("Structure current source does not match its scope".into()),
     }
 }
@@ -250,37 +236,20 @@ mod tests {
     }
 
     #[test]
-    fn circle_structure_is_filtered_only_after_its_source_scope_is_checked() {
+    fn strand_structure_requires_the_same_realm_source() {
         let realm = RealmId::from_event_id(&event(7));
-        let circle = arkret_wire::CircleId::from_event_id(&event(8));
         let chat = StrandId::from_event_id(&event(9));
         let value = json!({"id":chat,"schema":"ak.schema.strand.v1","realm_id":realm,
-            "scope_circle_id":circle,"tracks":{"discussion":{"is_primary":true,"enabled":true}},
+            "tracks":{"discussion":{"is_primary":true,"enabled":true}},
             "state":"active", "created_by":{"kind":"account","account_id":{
                 "principal_id":"ak:did_core:web:alice.example","station_id":"ak:did_core:web:station.example"}},
             "created_at":"2026-10-04T00:00:00.000Z"});
         let mut row = current(&realm, CurrentSelector::Strand { strand_id: chat }, value);
-        assert!(DirectStructureView::from_current(&realm, &[row.clone()]).is_err());
+        assert_eq!(DirectStructureView::from_current(&realm, &[row.clone()]).unwrap().chats.len(), 1);
         let CurrentState::Value {
             source_stream_ref, ..
         } = &mut row;
-        *source_stream_ref = CommitStreamRef::Circle {
-            realm_id: realm.clone(),
-            circle_id: circle,
-        };
-        assert!(
-            DirectStructureView::from_current(&realm, &[row.clone()])
-                .unwrap()
-                .chats
-                .is_empty()
-        );
-        let CurrentState::Value {
-            source_stream_ref, ..
-        } = &mut row;
-        *source_stream_ref = CommitStreamRef::Circle {
-            realm_id: realm.clone(),
-            circle_id: arkret_wire::CircleId::from_event_id(&event(10)),
-        };
+        *source_stream_ref = CommitStreamRef::Realm { realm_id: RealmId::from_event_id(&event(10)) };
         assert!(DirectStructureView::from_current(&realm, &[row]).is_err());
     }
 }

@@ -1609,7 +1609,7 @@ mod tests {
         let authority = AuthorityClient::new(ScriptedTransport::new(Scripted::Accept));
         let held = engine
             .submit_next_checked(&authority, &ClientRequestOptions::default(), |_| async {
-                Err("Circle parent membership is no longer effective".to_owned())
+                Err("Realm membership is no longer effective".to_owned())
             })
             .await
             .unwrap();

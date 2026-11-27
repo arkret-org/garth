@@ -2,7 +2,7 @@
 //!
 //! Producer Events carry no predecessor graph. Finality is represented only by
 //! the current governance Station's RealmCommit chains, with one independent
-//! stream for the Realm and for each Circle and Sidecar.
+//! stream for each Realm and each personal Sidecar.
 
 #![allow(clippy::manual_async_fn)]
 

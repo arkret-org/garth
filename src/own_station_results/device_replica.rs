@@ -76,8 +76,8 @@ pub fn consume_own_station_device_snapshot<Q>(
 
 impl OwnStationDeviceReplica {
     pub fn new(scope: ScopeRef) -> Result<Self> {
-        if !matches!(scope, ScopeRef::Realm { .. } | ScopeRef::Circle { .. }) {
-            return Err(protocol("native replica requires a Realm or Circle"));
+        if !matches!(scope, ScopeRef::Realm { .. }) {
+            return Err(protocol("native replica requires a Realm"));
         }
         Ok(Self {
             inner: OwnStationReplica::new(scope.realm_id().clone()),

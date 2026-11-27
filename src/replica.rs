@@ -1,4 +1,4 @@
-//! Client-side state for independent Realm, Circle, and Sidecar commit streams.
+//! Client-side state for independent Realm and Sidecar commit streams.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -1598,13 +1598,13 @@ mod tests {
             prefix_replica.verified_head(&stream_ref),
             Some(&genesis_head)
         );
-        let circle_id = arkret_wire::CircleId::from_event_id(&genesis.event_id);
-        let circle_stream = CommitStreamRef::Circle {
+        let first_sidecar = arkret_wire::SidecarId::from_event_id(&ordinary.event_id);
+        let first_private_stream = CommitStreamRef::Sidecar {
             realm_id: realm_id.clone(),
-            circle_id: circle_id.clone(),
+            sidecar_id: first_sidecar.clone(),
         };
-        let circle_head = CommitStreamHead {
-            stream_ref: circle_stream.clone(),
+        let first_private_head = CommitStreamHead {
+            stream_ref: first_private_stream.clone(),
             stream_position: 0,
             commit_id: arkret_wire::RealmCommitId::from_digest([0x44; 32]),
         };
@@ -1617,14 +1617,11 @@ mod tests {
             stream_position: 0,
             commit_id: arkret_wire::RealmCommitId::from_digest([0x55; 32]),
         };
-        let circle_row = CurrentState::Value {
-            selector: arkret_wire::CurrentSelector::CircleMemberState {
-                circle_id: circle_id.clone(),
-                member_actor_id: genesis.actor_id.clone(),
-            },
-            source_stream_ref: circle_stream.clone(),
+        let first_private_row = CurrentState::Value {
+            selector: arkret_wire::CurrentSelector::MlsGroup { scope_ref: first_private_stream.scope_ref() },
+            source_stream_ref: first_private_stream.clone(),
             revision: arkret_wire::CurrentRevision {
-                commit_id: circle_head.commit_id.clone(),
+                commit_id: first_private_head.commit_id.clone(),
                 stream_position: 0,
             },
             value: serde_json::json!({"state": "active"}),
@@ -1646,9 +1643,9 @@ mod tests {
             },
             value: serde_json::json!({"membership":"join"}),
         };
-        let parent_circle = CurrentState::Value {
-            selector: arkret_wire::CurrentSelector::Circle {
-                circle_id: circle_id.clone(),
+        let parent_first_private = CurrentState::Value {
+            selector: arkret_wire::CurrentSelector::Sidecar {
+                sidecar_id: first_sidecar.clone(),
             },
             source_stream_ref: stream_ref.clone(),
             revision: arkret_wire::CurrentRevision {
@@ -1658,34 +1655,34 @@ mod tests {
             value: serde_json::json!({"state":"active"}),
         };
         let mut multi = current_snapshot.clone();
-        multi.visible_stream_heads.push(circle_head.clone());
+        multi.visible_stream_heads.push(first_private_head.clone());
         multi
             .retention_and_history_floor
             .stream_floors
             .push(arkret_wire::StreamHistoryFloor {
-                stream_ref: circle_stream.clone(),
+                stream_ref: first_private_stream.clone(),
                 oldest_position: 0,
             });
         multi.current_state_entries =
-            vec![parent_member.clone(), parent_circle, circle_row.clone()];
+            vec![parent_member.clone(), parent_first_private, first_private_row.clone()];
         multi.history_basis = Some(arkret_wire::RealmSnapshotHistoryBasis {
             account_id: history_account.clone(),
-            stream_ref: circle_stream.clone(),
+            stream_ref: first_private_stream.clone(),
             anchor_position: 0,
-            anchor_commit_ref: circle_head.commit_id.clone(),
+            anchor_commit_ref: first_private_head.commit_id.clone(),
             accepted_dependency_refs: vec![genesis_ref.clone()],
         });
         sign_snapshot(&mut multi);
-        let circle_basis = StreamWindowStartBasis {
+        let first_private_basis = StreamWindowStartBasis {
             anchor_position: 0,
-            anchor_commit_ref: circle_head.commit_id.clone(),
+            anchor_commit_ref: first_private_head.commit_id.clone(),
             snapshot_ref: multi.snapshot_id.clone(),
             governance_generation: multi.governance_generation,
             accepted_dependency_refs: Some(vec![genesis_ref.clone()]),
         };
-        let circle_floor = ReadableFloor {
+        let first_private_floor = ReadableFloor {
             oldest_position: 0,
-            floor_commit_id: circle_head.commit_id.clone(),
+            floor_commit_id: first_private_head.commit_id.clone(),
             floor_reason: ReadableFloorReason::StreamStart,
         };
         let mut dependency_replica = replica.fork_verified_authority().unwrap();
@@ -1758,23 +1755,23 @@ mod tests {
             }
         }
         sign_snapshot(&mut dependency_snapshot);
-        let mut dependent_basis = circle_basis.clone();
+        let mut dependent_basis = first_private_basis.clone();
         dependent_basis.snapshot_ref = dependency_snapshot.snapshot_id.clone();
         dependent_basis.accepted_dependency_refs = Some(vec![accepted_ref.clone()]);
         let mut dependency_install = replica.clone();
         dependency_install
             .install_verified_floor_predecessor(
                 &history_account,
-                &circle_stream,
+                &first_private_stream,
                 &dependent_basis,
-                &circle_floor,
+                &first_private_floor,
                 &dependency_snapshot,
                 (&freshness, &keys, &proof),
             )
             .unwrap();
         assert_eq!(
-            dependency_install.verified_head(&circle_stream),
-            Some(&circle_head)
+            dependency_install.verified_head(&first_private_stream),
+            Some(&first_private_head)
         );
         for wrong in [
             {
@@ -1789,11 +1786,11 @@ mod tests {
             },
             {
                 let mut value = accepted_ref.clone();
-                value.stream_ref = circle_stream.clone();
+                value.stream_ref = first_private_stream.clone();
                 value
             },
         ] {
-            let mut basis = circle_basis.clone();
+            let mut basis = first_private_basis.clone();
             basis.snapshot_ref = dependency_snapshot.snapshot_id.clone();
             basis.accepted_dependency_refs = Some(vec![wrong.clone()]);
             let mut candidate = replica.clone();
@@ -1802,9 +1799,9 @@ mod tests {
                 candidate
                     .install_verified_floor_predecessor(
                         &history_account,
-                        &circle_stream,
+                        &first_private_stream,
                         &basis,
-                        &circle_floor,
+                        &first_private_floor,
                         &multi,
                         (&freshness, &keys, &proof),
                     )
@@ -1818,9 +1815,9 @@ mod tests {
                 .clone()
                 .install_verified_floor_predecessor(
                     &history_account,
-                    &circle_stream,
+                    &first_private_stream,
                     &dependent_basis,
-                    &circle_floor,
+                    &first_private_floor,
                     &dependency_snapshot,
                     (&freshness, &keys, &short_proof),
                 )
@@ -1833,16 +1830,16 @@ mod tests {
                 .clone()
                 .install_verified_floor_predecessor(
                     &history_account,
-                    &circle_stream,
+                    &first_private_stream,
                     &dependent_basis,
-                    &circle_floor,
+                    &first_private_floor,
                     &dependency_snapshot,
                     (&freshness, &keys, &wrong_context),
                 )
                 .is_err()
         );
         let mut multi_replica = replica.clone();
-        let mut invented_dependency = circle_basis.clone();
+        let mut invented_dependency = first_private_basis.clone();
         invented_dependency.accepted_dependency_refs = Some(vec![arkret_wire::CommittedEventRef {
             event_id: genesis.event_id.clone(),
             commit_id: arkret_wire::RealmCommitId::from_digest([0xee; 32]),
@@ -1854,29 +1851,29 @@ mod tests {
             multi_replica
                 .install_verified_floor_predecessor(
                     &history_account,
-                    &circle_stream,
+                    &first_private_stream,
                     &invented_dependency,
-                    &circle_floor,
+                    &first_private_floor,
                     &dependency_snapshot,
                     (&freshness, &keys, &BTreeMap::new()),
                 )
                 .is_err()
         );
         assert_eq!(multi_replica, before_dependency);
-        let circle_slice = multi_replica
+        let first_private_slice = multi_replica
             .install_verified_floor_predecessor(
                 &history_account,
-                &circle_stream,
-                &circle_basis,
-                &circle_floor,
+                &first_private_stream,
+                &first_private_basis,
+                &first_private_floor,
                 &multi,
                 (&freshness, &keys, &proof),
             )
             .unwrap();
-        assert_eq!(circle_slice.rows(), &[circle_row]);
+        assert_eq!(first_private_slice.rows(), &[first_private_row]);
         assert_eq!(
-            multi_replica.verified_head(&circle_stream),
-            Some(&circle_head)
+            multi_replica.verified_head(&first_private_stream),
+            Some(&first_private_head)
         );
         assert_eq!(multi_replica.verified_head(&stream_ref), None);
         assert_eq!(multi_replica.verified_head(&sidecar_stream), None);
@@ -1955,8 +1952,8 @@ mod tests {
             .unwrap();
         assert_eq!(realm_slice.rows(), signed_rows);
         assert_eq!(
-            multi_replica.verified_head(&circle_stream),
-            Some(&circle_head)
+            multi_replica.verified_head(&first_private_stream),
+            Some(&first_private_head)
         );
         assert_eq!(
             multi_replica.verified_head(&sidecar_stream),
@@ -1967,7 +1964,7 @@ mod tests {
             Some(&genesis_head)
         );
         for (seed, scoped_stream, scoped_floor) in [
-            (0x45, circle_stream.clone(), circle_floor.clone()),
+            (0x45, first_private_stream.clone(), first_private_floor.clone()),
             (
                 0x56,
                 sidecar_stream.clone(),
@@ -1979,13 +1976,6 @@ mod tests {
             ),
         ] {
             let scoped_scope = match &scoped_stream {
-                CommitStreamRef::Circle {
-                    realm_id,
-                    circle_id,
-                } => ScopeRef::Circle {
-                    realm_id: realm_id.clone(),
-                    circle_id: circle_id.clone(),
-                },
                 CommitStreamRef::Sidecar {
                     realm_id,
                     sidecar_id,
@@ -2039,12 +2029,12 @@ mod tests {
                 )
                 .unwrap();
             assert_eq!(page.rows()[0].commit().commit_id, scoped_commit.commit_id);
-            if scoped_stream == circle_stream {
+            if scoped_stream == first_private_stream {
                 let verified_tail = dependency_install
                     .apply_verified_scan(
                         &StreamScanRequestBody {
                             realm_id: realm_id.clone(),
-                            stream_ref: circle_stream.clone(),
+                            stream_ref: first_private_stream.clone(),
                             direction: StreamScanDirection::After(Some(0)),
                             limit: 1,
                         },
@@ -2060,7 +2050,7 @@ mod tests {
                 assert_eq!(verified_tail.rows().len(), 1);
                 assert_eq!(
                     dependency_install
-                        .verified_head(&circle_stream)
+                        .verified_head(&first_private_stream)
                         .map(|head| head.stream_position),
                     Some(1)
                 );

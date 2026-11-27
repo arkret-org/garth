@@ -5,7 +5,7 @@
 //! Realm delta carries the exact [`CommitStreamRef`] and stream position the
 //! governance Station assigned it, so a host indexes per stream. There is no
 //! Realm-wide sequence here, and no client-side ordering is ever synthesized:
-//! a Realm, each Circle and each Sidecar advance independently.
+//! a Realm, each Sidecar advance independently.
 
 use std::collections::BTreeMap;
 
@@ -661,7 +661,7 @@ mod tests {
     };
     use arkret_models_collaboration::sync_frames::current_states::AccountCurrentCoverage;
     use arkret_wire::{
-        CircleId, CommittedEventFullView, CommittedEventWithheldView, EventDisclosure,
+        SidecarId, CommittedEventFullView, CommittedEventWithheldView, EventDisclosure,
         EventDisclosureStatus, EventId, RealmCommitId, RealmSnapshotId, ScopeRef, StrandId,
     };
     use serde_json::json;
@@ -684,10 +684,10 @@ mod tests {
         )
     }
 
-    fn circle_stream() -> CommitStreamRef {
-        CommitStreamRef::Circle {
+    fn private_stream() -> CommitStreamRef {
+        CommitStreamRef::Sidecar {
             realm_id: realm_id(),
-            circle_id: CircleId::from_event_id(&EventId::from_digest(DigestSuite::Sha256, [5; 32])),
+            sidecar_id: SidecarId::from_event_id(&EventId::from_digest(DigestSuite::Sha256, [5; 32])),
         }
     }
 
@@ -769,23 +769,23 @@ mod tests {
             .unwrap();
 
         // Each independent stream starts at its own position zero.
-        let circle_stream = circle_stream();
-        let CommitStreamRef::Circle { circle_id, .. } = &circle_stream else {
-            unreachable!("the fixture constructs a Circle stream")
+        let private_stream = private_stream();
+        let CommitStreamRef::Sidecar { sidecar_id, .. } = &private_stream else {
+            unreachable!("the fixture constructs a Sidecar stream")
         };
-        let mut circle_event = realm_event.clone();
-        circle_event.scope_ref = ScopeRef::Circle {
+        let mut private_event = realm_event.clone();
+        private_event.scope_ref = ScopeRef::Sidecar {
             realm_id: realm_id(),
-            circle_id: circle_id.clone(),
+            sidecar_id: sidecar_id.clone(),
         };
         state
             .apply(&delta(
-                circle_event.clone(),
-                commit(8, &circle_event, circle_stream.clone(), 0),
+                private_event.clone(),
+                commit(8, &private_event, private_stream.clone(), 0),
             ))
             .unwrap();
         assert_eq!(state.tail(&realm_stream()), Some(0));
-        assert_eq!(state.tail(&circle_stream), Some(0));
+        assert_eq!(state.tail(&private_stream), Some(0));
     }
 
     #[test]

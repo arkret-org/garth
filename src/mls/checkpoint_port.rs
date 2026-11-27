@@ -18,7 +18,7 @@ pub fn scope_checkpoint_key(scope: &ScopeRef) -> std::result::Result<String, Str
     .map_err(|error| format!("MLS scope key is not UTF-8: {error}"))
 }
 
-/// Preserve the v1 host keyspace: Realm/Circle are keyed by scope; Sidecar
+/// Preserve the v1 host keyspace: Realm are keyed by scope; Sidecar
 /// checkpoints additionally distinguish their group incarnation.
 pub fn scope_checkpoint_key_for_group(
     scope: &ScopeRef,

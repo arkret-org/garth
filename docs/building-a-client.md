@@ -32,7 +32,7 @@ no ordering pointer of its own.
 
 Create `RealmReplica` with the Realm ID. Install a verified current-authority
 bundle, then a signed `RealmStateSnapshot`. The snapshot supplies one visible
-head per independent stream. For every Realm, Circle, or Sidecar stream, issue
+head per independent stream. For every Realm or Sidecar stream, issue
 a `StreamScanRequestBody` starting at that stream's head and pass the validated
 result to `apply_scan`.
 
@@ -119,7 +119,7 @@ publish. The guard must release store borrows before awaiting, fence session
 replacement at publication, and keep pending consume intents out of delivery
 until the checkpoint/consume tuple is durable. Cancellation retains the exact
 tuple for recovery rather than erasing an already durable consume obligation.
-The host may recover an unpublished checkpoint on restart. Realm and Circle keys are their canonical scope keys; Sidecar keys
+The host may recover an unpublished checkpoint on restart. Realm keys are their canonical scope keys; Sidecar keys
 also distinguish the group incarnation. No storage key or envelope version
 changes when moving a host onto these ports.
 
