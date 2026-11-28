@@ -14,6 +14,7 @@ use crate::{Error, Result, SecureKeyStore};
 
 const CAS_ATTEMPTS: usize = 8;
 
+pub mod agent_sidecar_publication;
 mod native_root_publication;
 pub use native_root_publication::{
     NativeRootPublicationHistory, NativeRootPublicationOutcome, NativeRootPublicationParameters,
