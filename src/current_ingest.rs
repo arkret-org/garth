@@ -130,7 +130,6 @@ pub fn validate_floor_product_rows(
     let mut messages = Vec::new();
     let mut spaces = BTreeMap::new();
     let mut space_parents = BTreeMap::new();
-    let mut space_policies = BTreeSet::new();
     let mut positions = Vec::new();
     let mut selectors = BTreeSet::new();
     for row in rows {
@@ -411,7 +410,6 @@ pub fn validate_floor_product_rows(
                     || space.realm_id != *realm_id
 
                     || space.parent_space_id.is_some()
-                    || space.child_scope_policy.is_some()
                 {
                     return Err(protocol(
                         "signed Space metadata differs from its registered Realm subject",
@@ -430,12 +428,6 @@ pub fn validate_floor_product_rows(
                 let parent: Option<arkret_wire::SpaceId> =
                     serde_json::from_value(parent.clone()).map_err(protocol)?;
                 space_parents.insert(space_id.clone(), parent);
-            }
-            CurrentSelector::SpaceChildScopePolicy { space_id } => {
-                closed_current_value::<
-                    Option<bool>,
-                >(value, "space_child_scope_policy")?;
-                space_policies.insert(space_id.clone());
             }
             CurrentSelector::StrandPosition {
                 board_space_id,
@@ -653,7 +645,6 @@ pub fn validate_floor_product_rows(
         }
     }
     if spaces.keys().collect::<BTreeSet<_>>() != space_parents.keys().collect::<BTreeSet<_>>()
-        || spaces.keys().collect::<BTreeSet<_>>() != space_policies.iter().collect::<BTreeSet<_>>()
     {
         return Err(protocol(
             "signed Space cut omits a registered structural sibling",
