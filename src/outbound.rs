@@ -62,6 +62,9 @@ impl SendQueueStatus {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SendQueueItem {
     pub submission: QueuedSubmission,
+    /// Holder-local correlation key, persisted with the original request and never sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_operation_id: Option<String>,
     pub status: SendQueueStatus,
     pub attempts: u32,
     /// None on old records, whose attempts did not distinguish the host gate from IO.
@@ -99,6 +102,19 @@ impl SendQueueItem {
             },
             _ => None,
         }
+    }
+
+    /// A local failure or a retryable authority answer cannot release the
+    /// original request for re-authoring.
+    pub fn is_definitively_rejected(&self) -> bool {
+        self.status == SendQueueStatus::Rejected
+            && matches!(
+                self.submission.state,
+                SubmissionState::Rejected {
+                    status: arkret_wire::AuthorityRejectionStatus::Rejected,
+                    ..
+                }
+            )
     }
 
     pub fn rejection_reason_code(&self) -> Option<&str> {
@@ -150,6 +166,15 @@ impl SendQueue {
 
     /// Record one frozen submission. The same Event id is never queued twice.
     pub fn enqueue(&mut self, submission: QueuedSubmission, now: DateTime<Utc>) -> Result<()> {
+        self.enqueue_with_local_operation(submission, now, None)
+    }
+
+    pub fn enqueue_with_local_operation(
+        &mut self,
+        submission: QueuedSubmission,
+        now: DateTime<Utc>,
+        local_operation_id: Option<String>,
+    ) -> Result<()> {
         if !matches!(submission.state, SubmissionState::Queued) {
             return Err(Error::Protocol(
                 "an outbound item must be enqueued before it has an authority outcome".to_owned(),
@@ -159,6 +184,15 @@ impl SendQueue {
         if self.get(&submission.event_id).is_some() {
             return Err(Error::Protocol(
                 "this Event is already queued for authority submission".to_owned(),
+            ));
+        }
+        if let Some(owner) = &local_operation_id
+            && self.items.iter().any(|item| {
+                item.local_operation_id.as_ref() == Some(owner) && !item.is_definitively_rejected()
+            })
+        {
+            return Err(Error::Protocol(
+                "this local operation already owns a frozen submission".to_owned(),
             ));
         }
         let submitted_event = submission.primary_event();
@@ -176,6 +210,7 @@ impl SendQueue {
         }
         self.items.push(SendQueueItem {
             submission,
+            local_operation_id,
             status: SendQueueStatus::Queued,
             attempts: 0,
             transport_started: Some(false),
@@ -400,6 +435,10 @@ pub type BoxOutboundFuture<'a, T> = std::pin::Pin<Box<dyn Future<Output = Result
 /// Durable host boundary for the outbound queue. One mutation is one durable
 /// transaction: the store persists the mutated queue before it returns.
 pub trait OutboundQueueStore: Clone + MaybeSendSync + 'static {
+    fn outbound_snapshot(&self) -> BoxOutboundFuture<'_, SendQueueSnapshot> {
+        self.mutate_outbound(|queue| Ok(queue.snapshot()))
+    }
+
     fn mutate_outbound<'a, R>(
         &'a self,
         mutation: impl FnOnce(&mut SendQueue) -> Result<R> + MaybeSend + 'a,
@@ -504,9 +543,19 @@ where
     }
 
     pub async fn enqueue(&self, submission: QueuedSubmission) -> Result<()> {
+        self.enqueue_with_local_operation(submission, None).await
+    }
+
+    pub async fn enqueue_with_local_operation(
+        &self,
+        submission: QueuedSubmission,
+        local_operation_id: Option<String>,
+    ) -> Result<()> {
         let now = self.clock.now();
         self.store
-            .mutate_outbound(move |queue| queue.enqueue(submission, now))
+            .mutate_outbound(move |queue| {
+                queue.enqueue_with_local_operation(submission, now, local_operation_id)
+            })
             .await
     }
 
@@ -518,9 +567,7 @@ where
     }
 
     pub async fn snapshot(&self) -> Result<SendQueueSnapshot> {
-        self.store
-            .mutate_outbound(|queue| Ok(queue.snapshot()))
-            .await
+        self.store.outbound_snapshot().await
     }
 
     pub async fn compact_terminal_before(&self, cutoff: DateTime<Utc>) -> Result<usize> {
@@ -1566,6 +1613,53 @@ mod tests {
         let error = engine.enqueue(genesis_submission(4, 7)).await.unwrap_err();
         assert!(error.to_string().contains("active MLS genesis"));
         engine.enqueue(genesis_submission(5, 8)).await.unwrap();
+    }
+
+    #[test]
+    fn only_an_exact_authority_rejection_releases_a_holder_key_for_reauthoring() {
+        let mut queue = SendQueue::default();
+        let now = Utc::now();
+        let original = submission(1);
+        let replacement = submission(2);
+        let owner = Some("local-write".to_owned());
+        queue
+            .enqueue_with_local_operation(original.clone(), now, owner.clone())
+            .unwrap();
+        let mut persisted = queue.snapshot();
+        for status in [
+            SendQueueStatus::Queued,
+            SendQueueStatus::Forwarding,
+            SendQueueStatus::AwaitingConfirmation,
+            SendQueueStatus::Withdrawn,
+            SendQueueStatus::Failed,
+            SendQueueStatus::Cancelled,
+            SendQueueStatus::Committed,
+            SendQueueStatus::Rejected,
+        ] {
+            persisted.items[0].status = status;
+            let mut reopened = SendQueue::from_snapshot(persisted.clone());
+            assert!(
+                reopened
+                    .enqueue_with_local_operation(replacement.clone(), now, owner.clone())
+                    .is_err()
+            );
+            assert_eq!(reopened.items().len(), 1);
+            assert_eq!(reopened.items()[0].request(), &original.request);
+        }
+        persisted.items[0].submission.state = SubmissionState::Rejected {
+            status: AuthorityRejectionStatus::Rejected,
+            reason_code: "capability_denied".into(),
+        };
+        let mut reopened = SendQueue::from_snapshot(persisted);
+        reopened
+            .enqueue_with_local_operation(replacement.clone(), now, owner.clone())
+            .unwrap();
+        assert!(
+            reopened
+                .enqueue_with_local_operation(submission(3), now, owner)
+                .is_err()
+        );
+        assert_eq!(reopened.items()[1].request(), &replacement.request);
     }
 
     #[cfg(feature = "native")]

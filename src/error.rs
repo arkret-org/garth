@@ -21,6 +21,9 @@ pub enum Error {
     Http(String),
     #[error("Arkret API returned {status}: {error}")]
     Api { status: u16, error: Box<Problem> },
+    /// The refresh endpoint rejected the immutable possession proof for this grant.
+    #[error("session refresh proof rejected: {0}")]
+    SessionRefreshProofRejected(Box<Problem>),
     #[error("account stream interrupted: {0:?}")]
     AccountStreamInterrupt(AccountStreamInterrupt),
     /// An exact Realm Snapshot by-ref read was refused on a registered

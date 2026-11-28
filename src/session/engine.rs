@@ -224,6 +224,7 @@ pub const REFRESH_SUCCESS_COOLDOWN_SECS: i64 = 3;
 /// last-success timestamp backing the cooldown.
 #[derive(Debug, Default)]
 struct RefreshGate {
+    rejected_proof: Option<(u64, Box<arkret_wire::Problem>)>,
     in_flight: bool,
     last_success_at: Option<DateTime<Utc>>,
 }
@@ -511,6 +512,11 @@ where
             let live = self.state_lock();
             (live.0.clone().ok_or_else(no_active_grant)?, live.1)
         };
+        if let Some((epoch, problem)) = &self.gate_lock().rejected_proof
+            && *epoch == current_epoch
+        {
+            return Err(Error::SessionRefreshProofRejected(problem.clone()));
+        }
         let now = clock.now();
         let pending = if let Some(pending) = &current.pending_refresh {
             // A previous network send may already have committed at the issuer.
@@ -568,10 +574,19 @@ where
         }
         let request = pending.request;
         let expected_dpop_jkt = pending.expected_dpop_jkt;
-        let outcome = self
-            .transport
-            .refresh_session_grant(request.clone())
-            .await?;
+        let outcome = match self.transport.refresh_session_grant(request.clone()).await {
+            Err(Error::Api { status: 401, error })
+                if error.status == 401
+                    && error.code() == arkret_wire::ReasonCode::PROOF_INVALID =>
+            {
+                if self.state_lock().1 != current_epoch {
+                    return Err(Error::OwnStationSessionChanged);
+                }
+                self.gate_lock().rejected_proof = Some((current_epoch, error.clone()));
+                return Err(Error::SessionRefreshProofRejected(error));
+            }
+            result => result?,
+        };
         let now = clock.now();
         let state =
             state_from_refresh_outcome(&current, &request, &expected_dpop_jkt, outcome, now)?;
@@ -1381,6 +1396,38 @@ pub(super) mod tests {
                 grant_ref(if accepted { 2 } else { 1 })
             );
         }
+    }
+
+    #[tokio::test]
+    async fn rejected_refresh_proof_stops_replay_for_that_session_only() {
+        let rejection = || Error::Api {
+            status: 401,
+            error: Box::new(arkret_wire::Problem::new(
+                "proof_invalid",
+                401,
+                "proof rejected",
+            )),
+        };
+        let transport =
+            MockSessionTransport::with_refresh_responses(vec![Err(rejection()), Err(rejection())]);
+        let engine = SessionEngine::with_state(transport.clone(), active_state());
+        for _ in 0..3 {
+            assert!(matches!(
+                engine
+                    .refresh_once(refresh_options(), FixedClock(now()))
+                    .await,
+                Err(Error::SessionRefreshProofRejected(_))
+            ));
+        }
+        assert_eq!(transport.refresh_requests().len(), 1);
+        engine.replace_state(Some(active_state()));
+        assert!(matches!(
+            engine
+                .refresh_once(refresh_options(), FixedClock(now()))
+                .await,
+            Err(Error::SessionRefreshProofRejected(_))
+        ));
+        assert_eq!(transport.refresh_requests().len(), 2);
     }
 
     #[tokio::test]

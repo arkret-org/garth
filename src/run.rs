@@ -158,7 +158,7 @@ pub fn classify_error(error: &Error) -> RunErrorClass {
             RunErrorClass::RetryableTransport
         }
         Error::Api { status: 429, .. } => RunErrorClass::RateLimited,
-        Error::Api { status: 401, .. } => RunErrorClass::Unauthorized,
+        Error::Api { status: 401, .. } | Error::SessionRefreshProofRejected(_) => RunErrorClass::Unauthorized,
         Error::Api { error, .. }
             if matches!(
                 error.code(),
