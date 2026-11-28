@@ -360,7 +360,6 @@ pub fn validate_floor_product_rows(
                 if parsed.id.as_ref() != Some(strand_id)
                     || parsed.schema != arkret_wire::SchemaId::STRAND_V1
                     || parsed.realm_id != *realm_id
-
                 {
                     return Err(protocol(
                         "signed Strand row is not a Realm-scoped Strand of this Realm",
@@ -384,7 +383,9 @@ pub fn validate_floor_product_rows(
                     .validate_current_for_domain(realm_id, primary_conflict_domain)
                     .map_err(protocol)?;
                 if relation.effective_scope.as_ref() != Some(&source_stream_ref.scope_ref()) {
-                    return Err(protocol("Relation projection differs from its signed Realm stream"));
+                    return Err(protocol(
+                        "Relation projection differs from its signed Realm stream",
+                    ));
                 }
             }
             CurrentSelector::MlsGroup { scope_ref } => {
@@ -408,7 +409,6 @@ pub fn validate_floor_product_rows(
                 if space.id.as_ref() != Some(space_id)
                     || space.schema != arkret_wire::SchemaId::SPACE_V1
                     || space.realm_id != *realm_id
-
                     || space.parent_space_id.is_some()
                 {
                     return Err(protocol(
@@ -644,8 +644,7 @@ pub fn validate_floor_product_rows(
             }
         }
     }
-    if spaces.keys().collect::<BTreeSet<_>>() != space_parents.keys().collect::<BTreeSet<_>>()
-    {
+    if spaces.keys().collect::<BTreeSet<_>>() != space_parents.keys().collect::<BTreeSet<_>>() {
         return Err(protocol(
             "signed Space cut omits a registered structural sibling",
         ));

@@ -34,12 +34,12 @@ impl DirectStructureView {
                     }
                     require_source(realm, source_stream_ref)?;
                     if arkret_models_collaboration::objects::profiles::resolve_primary_track(
-                            &strand.tracks,
-                            None,
-                        )
-                        .ok()
-                        .flatten()
-                        .is_some_and(|(name, _)| name == "discussion")
+                        &strand.tracks,
+                        None,
+                    )
+                    .ok()
+                    .flatten()
+                    .is_some_and(|(name, _)| name == "discussion")
                     {
                         let bytes = arkret_wire::canonical::canonical_json_bytes(value)
                             .map_err(|e| e.to_string())?;
@@ -93,10 +93,7 @@ impl DirectStructureView {
     }
 }
 
-fn require_source(
-    realm: &RealmId,
-    source: &arkret_wire::CommitStreamRef,
-) -> Result<(), String> {
+fn require_source(realm: &RealmId, source: &arkret_wire::CommitStreamRef) -> Result<(), String> {
     match source {
         arkret_wire::CommitStreamRef::Realm { realm_id } if realm_id == realm => Ok(()),
         _ => Err("Structure current source does not match its scope".into()),
@@ -245,11 +242,19 @@ mod tests {
                 "principal_id":"ak:did_core:web:alice.example","station_id":"ak:did_core:web:station.example"}},
             "created_at":"2026-10-04T00:00:00.000Z"});
         let mut row = current(&realm, CurrentSelector::Strand { strand_id: chat }, value);
-        assert_eq!(DirectStructureView::from_current(&realm, &[row.clone()]).unwrap().chats.len(), 1);
+        assert_eq!(
+            DirectStructureView::from_current(&realm, &[row.clone()])
+                .unwrap()
+                .chats
+                .len(),
+            1
+        );
         let CurrentState::Value {
             source_stream_ref, ..
         } = &mut row;
-        *source_stream_ref = CommitStreamRef::Realm { realm_id: RealmId::from_event_id(&event(10)) };
+        *source_stream_ref = CommitStreamRef::Realm {
+            realm_id: RealmId::from_event_id(&event(10)),
+        };
         assert!(DirectStructureView::from_current(&realm, &[row]).is_err());
     }
 }

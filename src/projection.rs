@@ -661,8 +661,8 @@ mod tests {
     };
     use arkret_models_collaboration::sync_frames::current_states::AccountCurrentCoverage;
     use arkret_wire::{
-        SidecarId, CommittedEventFullView, CommittedEventWithheldView, EventDisclosure,
-        EventDisclosureStatus, EventId, RealmCommitId, RealmSnapshotId, ScopeRef, StrandId,
+        CommittedEventFullView, CommittedEventWithheldView, EventDisclosure, EventDisclosureStatus,
+        EventId, RealmCommitId, RealmSnapshotId, ScopeRef, SidecarId, StrandId,
     };
     use serde_json::json;
 
@@ -687,7 +687,10 @@ mod tests {
     fn private_stream() -> CommitStreamRef {
         CommitStreamRef::Sidecar {
             realm_id: realm_id(),
-            sidecar_id: SidecarId::from_event_id(&EventId::from_digest(DigestSuite::Sha256, [5; 32])),
+            sidecar_id: SidecarId::from_event_id(&EventId::from_digest(
+                DigestSuite::Sha256,
+                [5; 32],
+            )),
         }
     }
 

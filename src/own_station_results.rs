@@ -987,10 +987,7 @@ fn prepare_original(
         if actor.realm_id != event.realm_id
             || event.executed_by.is_some()
             || full.commit.producer_signer_fact_digest.is_none()
-            || !matches!(
-                event.scope_ref,
-                arkret_wire::ScopeRef::Realm { .. }
-            )
+            || !matches!(event.scope_ref, arkret_wire::ScopeRef::Realm { .. })
         {
             return Err(protocol(
                 "Realm Device original has no exact public committed source",
@@ -3096,108 +3093,108 @@ pub(crate) mod tests {
             realm_id: event.realm_id.clone(),
             sidecar_id: arkret_wire::SidecarId::from_event_id(&event.event_id),
         };
-            for failure in ["none", "withheld", "wrong_ref", "wrong_key"] {
-                let anchor = CommitStreamHead {
+        for failure in ["none", "withheld", "wrong_ref", "wrong_key"] {
+            let anchor = CommitStreamHead {
+                stream_ref: stream.clone(),
+                stream_position: 9,
+                commit_id: arkret_wire::RealmCommitId::from_digest([9; 32]),
+            };
+            let mut tail = commit(10, Some(anchor.commit_id.clone()));
+            tail.stream_ref = stream.clone();
+            tail = seal_native_fixture_commit(tail);
+            let old = historical_snapshot(
+                snapshot_at_floor(vec![head(accepted), anchor.clone()], 7),
+                &stream,
+                vec![reference.clone()],
+            );
+            let current = snapshot_at_floor(vec![head(accepted), head(&tail)], 7);
+            let mut dependency = reference.clone();
+            if failure == "wrong_ref" {
+                dependency.commit_id = arkret_wire::RealmCommitId::from_digest([90; 32]);
+            }
+            let basis = StreamWindowStartBasis {
+                anchor_position: anchor.stream_position,
+                anchor_commit_ref: anchor.commit_id,
+                snapshot_ref: old.snapshot_id.clone(),
+                governance_generation: 0,
+                accepted_dependency_refs: Some(vec![dependency]),
+            };
+            let window =
+                arkret_models_collaboration::sync_frames::account_sync::RealmStreamWindow {
                     stream_ref: stream.clone(),
-                    stream_position: 9,
-                    commit_id: arkret_wire::RealmCommitId::from_digest([9; 32]),
+                    head_commit_ref: tail.commit_id.clone(),
+                    next_position: 11,
+                    limited: true,
+                    max_window_event_count: 1,
+                    complete: true,
+                    preview_only: None,
+                    window_start_basis: Some(basis),
+                    e2ee_epoch: None,
                 };
-                let mut tail = commit(10, Some(anchor.commit_id.clone()));
-                tail.stream_ref = stream.clone();
-                tail = seal_native_fixture_commit(tail);
-                let old = historical_snapshot(
-                    snapshot_at_floor(vec![head(accepted), anchor.clone()], 7),
-                    &stream,
-                    vec![reference.clone()],
-                );
-                let current = snapshot_at_floor(vec![head(accepted), head(&tail)], 7);
-                let mut dependency = reference.clone();
-                if failure == "wrong_ref" {
-                    dependency.commit_id = arkret_wire::RealmCommitId::from_digest([90; 32]);
-                }
-                let basis = StreamWindowStartBasis {
-                    anchor_position: anchor.stream_position,
-                    anchor_commit_ref: anchor.commit_id,
-                    snapshot_ref: old.snapshot_id.clone(),
-                    governance_generation: 0,
-                    accepted_dependency_refs: Some(vec![dependency]),
-                };
-                let window =
-                    arkret_models_collaboration::sync_frames::account_sync::RealmStreamWindow {
-                        stream_ref: stream.clone(),
-                        head_commit_ref: tail.commit_id.clone(),
-                        next_position: 11,
-                        limited: true,
-                        max_window_event_count: 1,
-                        complete: true,
-                        preview_only: None,
-                        window_start_basis: Some(basis),
-                        e2ee_epoch: None,
-                    };
-                let original = serde_json::json!({"commit":accepted,"event":event});
-                let mut bodies = vec![
-                    serde_json::to_value(current).unwrap(),
-                    serde_json::to_value(old).unwrap(),
-                    if failure == "withheld" {
-                        withheld(accepted.clone())
-                    } else {
-                        original.clone()
-                    },
-                ];
-                if !matches!(failure, "withheld" | "wrong_ref") {
-                    bodies.push(serde_json::json!({"committed_events":[original],"readable_floor":{
-                        "oldest_position":7,"floor_commit_id":accepted.commit_id,"floor_reason":"membership_join"},"truncated":false}));
-                    let mut key = key.clone();
-                    if failure == "wrong_key" {
-                        key.public_key_base64url =
-                            arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(
-                                ed25519_dalek::SigningKey::from_bytes(&[42; 32])
-                                    .verifying_key()
-                                    .as_bytes(),
-                            ))
-                            .unwrap();
-                    }
-                    bodies.push(serde_json::json!({"__signer_key":key}));
-                }
-                if failure == "none" {
-                    bodies.push(serde_json::json!({"committed_events":[withheld(tail.clone())],"readable_floor":{
-                        "oldest_position":7,"floor_commit_id":arkret_wire::RealmCommitId::from_digest([7;32]),"floor_reason":"membership_join"},"truncated":false}));
-                }
-                let (source, server, observed) = observed_client(bodies);
-                let current = source.snapshot_head(&event.realm_id).await.unwrap();
-                let mut replica = OwnStationReplica::new(event.realm_id.clone());
-                let outcome = crate::history_recovery::window_pages(
-                    &source,
-                    &event.realm_id,
-                    &current,
-                    &mut replica,
-                    &window,
-                )
-                .await;
-                assert_eq!(outcome.is_ok(), failure == "none", "{stream:?} {failure}");
-                assert!(
-                    replica.head(&accepted.stream_ref).is_none(),
-                    "dependency admission must never advance another stream"
-                );
-                if failure == "none" {
-                    let pages = outcome.unwrap().unwrap();
-                    assert_eq!(pages.len(), 1);
-                    assert_eq!(pages[0].rows().unwrap()[0].commit(), &tail);
-                    assert_eq!(replica.head(&stream), Some(&head(&tail)));
+            let original = serde_json::json!({"commit":accepted,"event":event});
+            let mut bodies = vec![
+                serde_json::to_value(current).unwrap(),
+                serde_json::to_value(old).unwrap(),
+                if failure == "withheld" {
+                    withheld(accepted.clone())
                 } else {
-                    assert!(replica.head(&stream).is_none());
+                    original.clone()
+                },
+            ];
+            if !matches!(failure, "withheld" | "wrong_ref") {
+                bodies.push(serde_json::json!({"committed_events":[original],"readable_floor":{
+                        "oldest_position":7,"floor_commit_id":accepted.commit_id,"floor_reason":"membership_join"},"truncated":false}));
+                let mut key = key.clone();
+                if failure == "wrong_key" {
+                    key.public_key_base64url =
+                        arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(
+                            ed25519_dalek::SigningKey::from_bytes(&[42; 32])
+                                .verifying_key()
+                                .as_bytes(),
+                        ))
+                        .unwrap();
                 }
-                server.join().unwrap();
-                let requests = observed.lock().unwrap();
-                assert_eq!(
-                    requests.len(),
-                    match failure {
-                        "none" => 6,
-                        "wrong_key" => 5,
-                        _ => 3,
-                    },
-                    "exact dependency admission must stay bounded independently of the missing prefix: {requests:?}"
-                );
+                bodies.push(serde_json::json!({"__signer_key":key}));
+            }
+            if failure == "none" {
+                bodies.push(serde_json::json!({"committed_events":[withheld(tail.clone())],"readable_floor":{
+                        "oldest_position":7,"floor_commit_id":arkret_wire::RealmCommitId::from_digest([7;32]),"floor_reason":"membership_join"},"truncated":false}));
+            }
+            let (source, server, observed) = observed_client(bodies);
+            let current = source.snapshot_head(&event.realm_id).await.unwrap();
+            let mut replica = OwnStationReplica::new(event.realm_id.clone());
+            let outcome = crate::history_recovery::window_pages(
+                &source,
+                &event.realm_id,
+                &current,
+                &mut replica,
+                &window,
+            )
+            .await;
+            assert_eq!(outcome.is_ok(), failure == "none", "{stream:?} {failure}");
+            assert!(
+                replica.head(&accepted.stream_ref).is_none(),
+                "dependency admission must never advance another stream"
+            );
+            if failure == "none" {
+                let pages = outcome.unwrap().unwrap();
+                assert_eq!(pages.len(), 1);
+                assert_eq!(pages[0].rows().unwrap()[0].commit(), &tail);
+                assert_eq!(replica.head(&stream), Some(&head(&tail)));
+            } else {
+                assert!(replica.head(&stream).is_none());
+            }
+            server.join().unwrap();
+            let requests = observed.lock().unwrap();
+            assert_eq!(
+                requests.len(),
+                match failure {
+                    "none" => 6,
+                    "wrong_key" => 5,
+                    _ => 3,
+                },
+                "exact dependency admission must stay bounded independently of the missing prefix: {requests:?}"
+            );
         }
     }
 
@@ -4812,7 +4809,13 @@ pub(crate) mod tests {
             snapshot
         };
         let mut hidden = initial.clone();
-        let independent = CommitStreamRef::Sidecar { realm_id: initial.realm_id.clone(), sidecar_id: arkret_wire::SidecarId::from_event_id(&EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [71; 32])) };
+        let independent = CommitStreamRef::Sidecar {
+            realm_id: initial.realm_id.clone(),
+            sidecar_id: arkret_wire::SidecarId::from_event_id(&EventId::from_digest(
+                arkret_canonical::DigestSuite::Sha256,
+                [71; 32],
+            )),
+        };
         hidden.visible_stream_heads = vec![CommitStreamHead {
             stream_ref: independent.clone(),
             stream_position: 0,
@@ -4902,7 +4905,13 @@ pub(crate) mod tests {
         };
         let initial = signed(vec![head_at(8, 8)]);
         let advanced = signed(vec![head_at(9, 9)]);
-        let independent = CommitStreamRef::Sidecar { realm_id: initial.realm_id.clone(), sidecar_id: arkret_wire::SidecarId::from_event_id(&EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [65; 32])) };
+        let independent = CommitStreamRef::Sidecar {
+            realm_id: initial.realm_id.clone(),
+            sidecar_id: arkret_wire::SidecarId::from_event_id(&EventId::from_digest(
+                arkret_canonical::DigestSuite::Sha256,
+                [65; 32],
+            )),
+        };
         let other_head = CommitStreamHead {
             stream_ref: independent,
             stream_position: 0,

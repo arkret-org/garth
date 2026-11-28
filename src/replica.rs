@@ -1618,7 +1618,9 @@ mod tests {
             commit_id: arkret_wire::RealmCommitId::from_digest([0x55; 32]),
         };
         let first_private_row = CurrentState::Value {
-            selector: arkret_wire::CurrentSelector::MlsGroup { scope_ref: first_private_stream.scope_ref() },
+            selector: arkret_wire::CurrentSelector::MlsGroup {
+                scope_ref: first_private_stream.scope_ref(),
+            },
             source_stream_ref: first_private_stream.clone(),
             revision: arkret_wire::CurrentRevision {
                 commit_id: first_private_head.commit_id.clone(),
@@ -1663,8 +1665,11 @@ mod tests {
                 stream_ref: first_private_stream.clone(),
                 oldest_position: 0,
             });
-        multi.current_state_entries =
-            vec![parent_member.clone(), parent_first_private, first_private_row.clone()];
+        multi.current_state_entries = vec![
+            parent_member.clone(),
+            parent_first_private,
+            first_private_row.clone(),
+        ];
         multi.history_basis = Some(arkret_wire::RealmSnapshotHistoryBasis {
             account_id: history_account.clone(),
             stream_ref: first_private_stream.clone(),
@@ -1964,7 +1969,11 @@ mod tests {
             Some(&genesis_head)
         );
         for (seed, scoped_stream, scoped_floor) in [
-            (0x45, first_private_stream.clone(), first_private_floor.clone()),
+            (
+                0x45,
+                first_private_stream.clone(),
+                first_private_floor.clone(),
+            ),
             (
                 0x56,
                 sidecar_stream.clone(),
