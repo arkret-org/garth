@@ -215,6 +215,22 @@ pub trait SecureKeyStore: MaybeSendSync + 'static {
         })
     }
 
+    /// Atomically replace the primary record and update its owned secondary records.
+    /// A missing secondary value removes that record. All writers to these records
+    /// must compare the same primary key.
+    fn compare_exchange_records_durable<'a>(
+        &'a self,
+        key: &'a str,
+        expected: Option<&'a [u8]>,
+        replacement: &'a [u8],
+        records: &'a [(String, Option<Vec<u8>>)],
+    ) -> BoxSecureStoreFuture<'a, SecureKeyStoreResult<bool>> {
+        if records.is_empty() {
+            return self.compare_exchange_secret_bytes_durable(key, expected, replacement);
+        }
+        Box::pin(async { Err(SecureKeyStoreError::Unsupported("atomic record batch")) })
+    }
+
     fn delete_secret(&self, key: &str) -> SecureKeyStoreResult<()>;
     /// Wait for removal from persistent storage. Async backends must override
     /// this; synchronous keyrings and in-memory stores complete immediately.
@@ -305,6 +321,36 @@ impl SecureKeyStore for MemorySecureKeyStore {
             self.with_map(|map| {
                 if map.get(key).map(KeyBytes::as_slice) != expected {
                     return false;
+                }
+                map.insert(key.to_owned(), KeyBytes::new(replacement.to_vec()));
+                true
+            })
+        })
+    }
+
+    fn compare_exchange_records_durable<'a>(
+        &'a self,
+        key: &'a str,
+        expected: Option<&'a [u8]>,
+        replacement: &'a [u8],
+        records: &'a [(String, Option<Vec<u8>>)],
+    ) -> BoxSecureStoreFuture<'a, SecureKeyStoreResult<bool>> {
+        Box::pin(async move {
+            if records.iter().any(|(name, _)| name == key) {
+                return Err(SecureKeyStoreError::Backend(
+                    "secondary record aliases primary".into(),
+                ));
+            }
+            self.with_map(|map| {
+                if map.get(key).map(KeyBytes::as_slice) != expected {
+                    return false;
+                }
+                for (name, value) in records {
+                    if let Some(bytes) = value {
+                        map.insert(name.clone(), KeyBytes::new(bytes.clone()));
+                    } else {
+                        map.remove(name);
+                    }
                 }
                 map.insert(key.to_owned(), KeyBytes::new(replacement.to_vec()));
                 true

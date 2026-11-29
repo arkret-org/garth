@@ -156,6 +156,10 @@ impl SendQueue {
         }
     }
 
+    pub fn into_snapshot(self) -> SendQueueSnapshot {
+        SendQueueSnapshot { items: self.items }
+    }
+
     pub fn items(&self) -> &[SendQueueItem] {
         &self.items
     }
