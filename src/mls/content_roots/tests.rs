@@ -4,6 +4,9 @@
 use super::*;
 use crate::MemorySecureKeyStore;
 
+#[cfg(not(target_arch = "wasm32"))]
+mod process_restart;
+
 fn fixture() -> (
     ContentRootBackupEntry,
     KeyBackup,
@@ -219,6 +222,17 @@ async fn concurrent_exact_salt_intents_converge_and_changed_bindings_never_reuse
         .unwrap();
     assert_ne!(third, first);
     assert_ne!(third, second);
+    let mut other_track = serde_json::to_value(&intent).unwrap();
+    other_track["payload"]["track_name"] = serde_json::json!("updates");
+    let other_track = serde_json::from_value(other_track).unwrap();
+    binding.intent = &other_track;
+    assert_ne!(
+        vault
+            .reserve_salt("message", "/encrypted_content", &binding)
+            .await
+            .unwrap(),
+        third
+    );
     let mut changed_intent = serde_json::to_value(&intent).unwrap();
     changed_intent["external_ref"] = serde_json::json!({"app":"changed"});
     let changed_intent = serde_json::from_value(changed_intent).unwrap();

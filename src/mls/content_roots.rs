@@ -70,7 +70,9 @@ impl ContentSaltBinding<'_> {
                 "salt binding differs from its complete intent or root dependencies",
             ));
         }
-        let value = serde_json::json!({"outer_event":outer,
+        // The wire AAD omits the payload. The local decision to reuse a salt
+        // must also distinguish edits to other slots of the same draft.
+        let value = serde_json::json!({"outer_event":outer,"draft_payload":self.intent.payload(),
             "root_context":self.root_context,"root_ref":self.root_ref,
             "producer":self.producer,"content_type":self.content_type,
             "protection":self.protection,
