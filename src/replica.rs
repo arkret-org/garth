@@ -2530,6 +2530,7 @@ mod tests {
         let mut handoff = arkret_wire::RealmAuthorityHandoff {
             pcr_private_state_digest: None,
             management_private_state_digest: None,
+            mls_admission_floor_at: None,
             handoff_id: arkret_wire::RealmAuthorityHandoffId::from_digest([0x31; 32]),
             realm_id: request.realm_id.clone(),
             from_generation: 0,
