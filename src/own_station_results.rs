@@ -974,7 +974,8 @@ fn prepare_original(
         stream_position: full.commit.stream_position,
     };
     let selector = if matches!(event.actual_signer(), arkret_wire::ActorId::Service { .. })
-        && event.applet_id.is_some()
+        && (event.applet_id.is_some()
+            || arkret_models_collaboration::authority_commit::uses_compensation_delegation(event))
     {
         SignerKeyQuerySelector::HistoricalEvent {
             sender: HistoricalSignerKeyQuerySender::Service {
@@ -1062,70 +1063,141 @@ fn verify_original_signer(
             "historical signer result belongs to a different Event",
         ));
     }
-    let encoded_key = match &original.selector {
-        SignerKeyQuerySelector::HistoricalEvent {
-            sender: HistoricalSignerKeyQuerySender::Service { .. },
-        } => {
-            let SignerKeyResolution::HistoricalServiceResolved {
-                key, accepted_at, ..
-            } = resolution
-            else {
-                return Err(protocol(
-                    "exact historical Service signing key is unavailable",
-                ));
-            };
-            let fact = arkret_models_collaboration::authority_commit::ServiceHistoricalSignerFact {
-                event_id: event.event_id.clone(),
-                actor: event.actual_signer().clone(),
-                verification_method: proof.verification_method.clone(),
-                key: key.clone(),
-                accepted_at: *accepted_at,
-            };
-            fact.validate_commit_binding(full, suite)
-                .map_err(|error| protocol(&error.to_string()))?;
-            key.public_key_base64url.as_str()
+    use arkret_models_collaboration::authority_commit::{
+        AccountDeviceHistoricalSignerFact, CompensationExecutorSignerFact,
+        CompensationStationSigner, MembershipCompensationSignerFact, uses_compensation_delegation,
+    };
+    let encoded_key = if uses_compensation_delegation(event) {
+        let (fact, basis, encoded) = match (resolution, &original.selector) {
+            (
+                SignerKeyResolution::CompensationDeviceResolved {
+                    key,
+                    accepted_at,
+                    compensation_basis_digest,
+                    ..
+                },
+                SignerKeyQuerySelector::HistoricalEvent {
+                    sender:
+                        HistoricalSignerKeyQuerySender::AccountDevice {
+                            actor,
+                            device_id,
+                            verification_method,
+                            ..
+                        },
+                },
+            ) => (
+                CompensationExecutorSignerFact::AccountDevice(AccountDeviceHistoricalSignerFact {
+                    event_id: event.event_id.clone(),
+                    actor: actor.clone(),
+                    device_id: device_id.clone(),
+                    verification_method: verification_method.clone(),
+                    key: key.clone(),
+                    accepted_at: *accepted_at,
+                }),
+                compensation_basis_digest,
+                key.public_key_base64url.as_str(),
+            ),
+            (
+                SignerKeyResolution::CompensationStationResolved {
+                    key,
+                    accepted_at,
+                    compensation_basis_digest,
+                    ..
+                },
+                SignerKeyQuerySelector::HistoricalEvent {
+                    sender:
+                        HistoricalSignerKeyQuerySender::Service {
+                            actor,
+                            verification_method,
+                            ..
+                        },
+                },
+            ) => (
+                CompensationExecutorSignerFact::Station(CompensationStationSigner {
+                    event_id: event.event_id.clone(),
+                    actor: actor.clone(),
+                    verification_method: verification_method.clone(),
+                    public_key_base64url: key.public_key_base64url.clone(),
+                    accepted_at: *accepted_at,
+                }),
+                compensation_basis_digest,
+                key.public_key_base64url.as_str(),
+            ),
+            _ => return Err(protocol("missing exact compensation executor result")),
+        };
+        MembershipCompensationSignerFact {
+            compensation_basis_digest: basis.clone(),
+            executor_signer_fact: fact,
         }
-        SignerKeyQuerySelector::HistoricalRealmDevice { .. } => {
-            let SignerKeyResolution::HistoricalRealmDeviceResolved {
-                key, accepted_at, ..
-            } = resolution
-            else {
-                return Err(protocol("exact historical Realm Device key is unavailable"));
-            };
-            if *accepted_at != full.commit.committed_at {
-                return Err(protocol(
-                    "Realm Device key belongs to a different acceptance coordinate",
-                ));
+        .validate_commit_binding(full, suite)
+        .map_err(|err| protocol(&err.to_string()))?;
+        encoded
+    } else {
+        match &original.selector {
+            SignerKeyQuerySelector::HistoricalEvent {
+                sender: HistoricalSignerKeyQuerySender::Service { .. },
+            } => {
+                let SignerKeyResolution::HistoricalServiceResolved {
+                    key, accepted_at, ..
+                } = resolution
+                else {
+                    return Err(protocol(
+                        "exact historical Service signing key is unavailable",
+                    ));
+                };
+                let fact =
+                    arkret_models_collaboration::authority_commit::ServiceHistoricalSignerFact {
+                        event_id: event.event_id.clone(),
+                        actor: event.actual_signer().clone(),
+                        verification_method: proof.verification_method.clone(),
+                        key: key.clone(),
+                        accepted_at: *accepted_at,
+                    };
+                fact.validate_commit_binding(full, suite)
+                    .map_err(|error| protocol(&error.to_string()))?;
+                key.public_key_base64url.as_str()
             }
-            // The bound query verifies the private fact at this exact Commit.
-            key.public_key_base64url.as_str()
-        }
-        SignerKeyQuerySelector::HistoricalEvent { .. } => {
-            let SignerKeyResolution::HistoricalResolved {
-                key, accepted_at, ..
-            } = resolution
-            else {
-                return Err(protocol(
-                    "exact historical producer signing key is unavailable",
-                ));
-            };
-            // accepted_at belongs to authorization_ref, not the target Event's Commit.
-            if matches!(
-                original.source,
-                OriginalSource::BoundSelfHumanPcr | OriginalSource::HumanPcrHistory
-            ) && (key.authorization_ref.stream_ref != full.commit.stream_ref
-                || key.governance_generation != 0)
-            {
-                return Err(protocol(
-                    "Human PCR original lacks same-PCR authorization at its original generation",
-                ));
+            SignerKeyQuerySelector::HistoricalRealmDevice { .. } => {
+                let SignerKeyResolution::HistoricalRealmDeviceResolved {
+                    key, accepted_at, ..
+                } = resolution
+                else {
+                    return Err(protocol("exact historical Realm Device key is unavailable"));
+                };
+                if *accepted_at != full.commit.committed_at {
+                    return Err(protocol(
+                        "Realm Device key belongs to a different acceptance coordinate",
+                    ));
+                }
+                // The bound query verifies the private fact at this exact Commit.
+                key.public_key_base64url.as_str()
             }
-            if let Some(human) = original
-                .human
-                .as_ref()
-                .filter(|_| original.source == OriginalSource::Ordinary)
-            {
-                let fact = arkret_models_collaboration::authority_commit::AccountDeviceHistoricalSignerFact {
+            SignerKeyQuerySelector::HistoricalEvent { .. } => {
+                let SignerKeyResolution::HistoricalResolved {
+                    key, accepted_at, ..
+                } = resolution
+                else {
+                    return Err(protocol(
+                        "exact historical producer signing key is unavailable",
+                    ));
+                };
+                // accepted_at belongs to authorization_ref, not the target Event's Commit.
+                if matches!(
+                    original.source,
+                    OriginalSource::BoundSelfHumanPcr | OriginalSource::HumanPcrHistory
+                ) && (key.authorization_ref.stream_ref != full.commit.stream_ref
+                    || key.governance_generation != 0)
+                {
+                    return Err(protocol(
+                        "Human PCR original lacks same-PCR authorization at its original generation",
+                    ));
+                }
+                if let Some(human) = original
+                    .human
+                    .as_ref()
+                    .filter(|_| original.source == OriginalSource::Ordinary)
+                {
+                    let fact = arkret_models_collaboration::authority_commit::AccountDeviceHistoricalSignerFact {
                     event_id: event.event_id.clone(),
                     actor: event.actual_signer().clone(),
                     device_id: human.device_id.clone(),
@@ -1133,26 +1205,27 @@ fn verify_original_signer(
                     key: key.clone(),
                     accepted_at: *accepted_at,
                 };
-                fact.validate_event_binding(event, suite)
-                    .map_err(|error| protocol(&error.to_string()))?;
-                if full.commit.producer_signer_fact_digest.as_ref()
-                    != Some(
-                        &fact
-                            .digest()
-                            .map_err(|error| protocol(&error.to_string()))?,
-                    )
-                {
-                    return Err(protocol(
-                        "ordinary Human source differs from original Commit fact digest",
-                    ));
+                    fact.validate_event_binding(event, suite)
+                        .map_err(|error| protocol(&error.to_string()))?;
+                    if full.commit.producer_signer_fact_digest.as_ref()
+                        != Some(
+                            &fact
+                                .digest()
+                                .map_err(|error| protocol(&error.to_string()))?,
+                        )
+                    {
+                        return Err(protocol(
+                            "ordinary Human source differs from original Commit fact digest",
+                        ));
+                    }
                 }
+                key.public_key_base64url.as_str()
             }
-            key.public_key_base64url.as_str()
-        }
-        _ => {
-            return Err(protocol(
-                "original does not have an exact historical signer selector",
-            ));
+            _ => {
+                return Err(protocol(
+                    "original does not have an exact historical signer selector",
+                ));
+            }
         }
     };
     let material = arkret_signatures::PublicKeyMaterial::Ed25519Raw {
@@ -2012,6 +2085,48 @@ pub(crate) mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn readable_membership_compensation_verifies_original_device_or_station() {
+        let fixture = arkret_schema_conformance::spec_json_artifact(
+            "fixtures/mls-roster-authority-fixture.json",
+        )
+        .unwrap();
+        let replica = &fixture["compensation_replica"];
+        let results = &replica["client_results"];
+        for (sender, committed) in [
+            ("account_device", &results["device_committed_event"]),
+            ("service", &replica["replica"]["committed_event"]),
+        ] {
+            let row = CommittedEventView::Full(arkret_wire::CommittedEventFullView {
+                event: serde_json::from_value(committed["event_submission"]["event"].clone())
+                    .unwrap(),
+                commit: serde_json::from_value(committed["source_commit"].clone()).unwrap(),
+            });
+            let original = prepare_original(&row, OriginalSource::Ordinary)
+                .unwrap()
+                .unwrap();
+            let response = &results[sender];
+            let resolution = serde_json::from_value(response.clone()).unwrap();
+            verify_original_signer(&original, &resolution).unwrap();
+            assert_eq!(serde_json::to_value(&resolution).unwrap(), *response);
+            for (field, replacement) in [
+                ("accepted_at", serde_json::json!("2020-01-01T00:00:00.000Z")),
+                (
+                    "compensation_basis_digest",
+                    serde_json::json!(format!("sha256:{}", "00".repeat(32))),
+                ),
+            ] {
+                let mut changed = response.clone();
+                changed[field] = replacement;
+                let resolution = serde_json::from_value(changed).unwrap();
+                assert!(
+                    verify_original_signer(&original, &resolution).is_err(),
+                    "{sender} {field}"
+                );
+            }
+        }
+    }
 
     fn verified_test_submission(
         request: &SelfAuthoritySubmitRequestBody,

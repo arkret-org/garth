@@ -147,6 +147,7 @@ mod tests {
         (
             id.to_owned(),
             LocalMlsKeyPackageInventoryEntry {
+                publication_owner: None,
                 keypackage_id: id.to_owned(),
                 keypackage_ref: Hash::new(format!("sha256:{}", "d".repeat(64))).unwrap(),
                 state,

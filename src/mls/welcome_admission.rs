@@ -13,7 +13,7 @@ use arkret_models_crypto::{
     RecipientMlsDurableReceipt, RecipientMlsDurableSigner, keypackages_consume_signing_input,
 };
 use arkret_wire::{
-    ActorId, Base64UrlString, DeviceId, DidCoreId, DidUrl, DomainSeparationId, Event, EventId,
+    ActorId, Base64UrlString, DeviceId, DidCoreId, DidUrl, DomainSeparationId, EventId,
     EventKind, MlsGroupId, MlsWelcomeDelivery, MlsWelcomeRecipientEndpoint, NonEmptyString,
     RealmId, ScopeRef,
 };
@@ -149,8 +149,12 @@ pub fn verify_welcome_claim<'a>(
 ) -> Result<KeyPackageClaimRecord> {
     let refused = |detail: &str| Error::Protocol(format!("MLS Welcome claim: {detail}"));
     let accepted_commit = &winning.event;
-    if winning.commit.event_ref != accepted_commit.event_id || winning.commit.realm_id != welcome.realm_id {
-        return Err(refused("the winning RealmCommit does not name this Event and Realm"));
+    if winning.commit.event_ref != accepted_commit.event_id
+        || winning.commit.realm_id != welcome.realm_id
+    {
+        return Err(refused(
+            "the winning RealmCommit does not name this Event and Realm",
+        ));
     }
     admit_welcome(welcome, endpoint, &accepted_commit.event_id)?;
     outcome
@@ -186,7 +190,9 @@ pub fn verify_welcome_claim<'a>(
         .find(|record| record.claim_id == welcome.keypackage_claim_ref.as_str())
         .ok_or_else(|| refused("the outcome does not hold the Welcome's claim"))?;
     if winning.commit.committed_at >= record.claim_attestation.expires_at {
-        return Err(refused("the winning Add was first admitted after the claim window closed"));
+        return Err(refused(
+            "the winning Add was first admitted after the claim window closed",
+        ));
     }
     let (endpoint_matches, authorization) = match &welcome.recipient_endpoint {
         MlsWelcomeRecipientEndpoint::Device { device_id } => (
@@ -512,10 +518,15 @@ mod tests {
 
     /// The accepted Commit whose inline Add carries `added`.
     fn winning(event: &Event) -> arkret_wire::CommittedEventFullView {
-        let stream = arkret_wire::CommitStreamRef::Realm { realm_id: event.realm_id.clone() };
+        let stream = arkret_wire::CommitStreamRef::Realm {
+            realm_id: event.realm_id.clone(),
+        };
         let mut commit = crate::test_fixtures::commit(31, event, stream, 1);
         commit.committed_at = at(20);
-        arkret_wire::CommittedEventFullView { commit, event: event.clone() }
+        arkret_wire::CommittedEventFullView {
+            commit,
+            event: event.clone(),
+        }
     }
 
     fn accepted_commit(added: &[u8]) -> Event {
@@ -570,6 +581,41 @@ mod tests {
 
     fn claim_record() -> KeyPackageClaimRecord {
         KeyPackageClaimRecord {
+            claim_attestation: arkret_wire::KeyPackageClaimAttestation {
+                leaf_allocation_digest: None,
+                issuer_station_id: station(),
+                source_station_id: committer().station_id,
+                claim_request_id: Base64UrlString::new("Y2xhaW0tcmVxdWVzdC1pZC0x").unwrap(),
+                request_digest: arkret_wire::Hash::new(format!("sha256:{}", "1".repeat(64)))
+                    .unwrap(),
+                claim_id: welcome("0").keypackage_claim_ref,
+                intended_realm_id: realm_id(),
+                effective_scope: ScopeRef::Realm {
+                    realm_id: realm_id(),
+                },
+                mls_group_id: mls_group_id_for_realm(&realm_id()).unwrap(),
+                target_membership_commit_id: None,
+                requester_actor_id: ActorId::account(committer()),
+                actor_id: recipient(),
+                endpoint: MlsWelcomeRecipientEndpoint::Device {
+                    device_id: device_id(),
+                },
+                authorization_event_ref: authorization(),
+                keypackage_ref: NonEmptyString::new(arkret_canonical::sha256_digest(KEYPACKAGE))
+                    .unwrap(),
+                leaf_signature_key_base64url: Base64UrlString::new(
+                    arkret_canonical::base64url_encode([19; 32]),
+                )
+                .unwrap(),
+                claim_authority_ref: None,
+                claimed_at: at(10),
+                expires_at: at(30),
+                signature: KeyOperationSignature {
+                    kid: NonEmptyString::new("did:web:recipient-station.example#service").unwrap(),
+                    signature_algorithm: None,
+                    signature: Base64UrlString::new("AA").unwrap(),
+                },
+            },
             claim_id: "ak:keypackage_claim:0196419b-0000-7000-8000-000000000050".to_owned(),
             keypackage_ref: arkret_canonical::sha256_digest(KEYPACKAGE),
             actor_id: recipient(),
@@ -590,9 +636,10 @@ mod tests {
     /// The claim outcome as the recipient's Station first serialized it,
     /// with the receipt's `claims_digest` over `claims`.
     fn outcome(claims: Vec<KeyPackageClaimRecord>) -> KeyPackagesClaimResponseBody {
-        let claim_request_id = Base64UrlString::new("Y2xhaW0tcmVxdWVzdA").unwrap();
+        let claim_request_id = Base64UrlString::new("Y2xhaW0tcmVxdWVzdC1pZC0x").unwrap();
         let request = arkret_models_crypto::PeerKeyPackagesClaimFields {
-            first_join_evidence_digest: None,
+            leaf_allocation_digest: None,
+            join_admission_receipt_digest: None,
             target_membership_commit_id: None,
             claim_request_id: claim_request_id.clone(),
             target_account_id: recipient().as_account_id().cloned(),
@@ -644,6 +691,26 @@ mod tests {
             },
             claims,
         }
+    }
+
+    fn bind_test_attestation(outcome: &mut KeyPackagesClaimResponseBody) {
+        let receipt = &mut outcome.claim_receipt;
+        let request = &receipt.request;
+        for record in &mut outcome.claims {
+            let attestation = &mut record.claim_attestation;
+            attestation.actor_id = record.actor_id.clone();
+            attestation.requester_actor_id = request
+                .requester_actor_id
+                .clone()
+                .unwrap_or_else(|| ActorId::account(request.requester_account_id.clone().unwrap()));
+            attestation.claim_authority_ref = receipt.claim_authority_ref.clone();
+            attestation.intended_realm_id = request.intended_realm_id.clone();
+            attestation.effective_scope = request.effective_scope.clone();
+            attestation.mls_group_id = request.mls_group_id.clone();
+        }
+        receipt.claims_digest =
+            arkret_wire::Hash::new(arkret_canonical::canonical_sha256(&outcome.claims).unwrap())
+                .unwrap();
     }
 
     fn recipient_welcome(commit: &Event) -> MlsWelcomeDelivery {
@@ -760,6 +827,7 @@ mod tests {
         let mut claims = outcome(vec![claim_record()]);
         claims.claim_receipt.request.requester_account_id = None;
         claims.claim_receipt.request.requester_actor_id = Some(commit.actor_id.clone());
+        bind_test_attestation(&mut claims);
         verify_welcome_claim(
             &welcome,
             &recipient_endpoint(),
@@ -832,6 +900,7 @@ mod tests {
         claims.claim_receipt.claim_authority_ref = Some(
             arkret_wire::RealmCommitAuthorityRef::GenesisOrChangeEvent(authorization()),
         );
+        bind_test_attestation(&mut claims);
         let endpoint = LocalMlsEndpoint::device(realm_id(), actor.clone(), device_id());
         assert!(
             verify_welcome_claim(
@@ -1029,6 +1098,8 @@ mod tests {
         claims.claim_receipt.claim_authority_ref = Some(
             arkret_wire::RealmCommitAuthorityRef::GenesisOrChangeEvent(genesis),
         );
+        claims.claim_receipt.request.effective_scope = commit.scope_ref.clone();
+        bind_test_attestation(&mut claims);
         let endpoint = LocalMlsEndpoint::device(realm, actor, device_id());
         let current = station();
         let verify = |claims: &KeyPackagesClaimResponseBody, current_station: &DidCoreId| {
