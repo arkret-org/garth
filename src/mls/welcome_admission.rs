@@ -142,12 +142,16 @@ impl<'a> From<&'a DidCoreId> for WelcomeClaimAuthority<'a> {
 pub fn verify_welcome_claim<'a>(
     welcome: &MlsWelcomeDelivery,
     endpoint: &LocalMlsEndpoint,
-    accepted_commit: &Event,
+    winning: &arkret_wire::CommittedEventFullView,
     outcome: &KeyPackagesClaimResponseBody,
     authority: impl Into<WelcomeClaimAuthority<'a>>,
     endpoint_authorization: &EventId,
 ) -> Result<KeyPackageClaimRecord> {
     let refused = |detail: &str| Error::Protocol(format!("MLS Welcome claim: {detail}"));
+    let accepted_commit = &winning.event;
+    if winning.commit.event_ref != accepted_commit.event_id || winning.commit.realm_id != welcome.realm_id {
+        return Err(refused("the winning RealmCommit does not name this Event and Realm"));
+    }
     admit_welcome(welcome, endpoint, &accepted_commit.event_id)?;
     outcome
         .validate_shape()
@@ -181,6 +185,9 @@ pub fn verify_welcome_claim<'a>(
         .iter()
         .find(|record| record.claim_id == welcome.keypackage_claim_ref.as_str())
         .ok_or_else(|| refused("the outcome does not hold the Welcome's claim"))?;
+    if winning.commit.committed_at >= record.claim_attestation.expires_at {
+        return Err(refused("the winning Add was first admitted after the claim window closed"));
+    }
     let (endpoint_matches, authorization) = match &welcome.recipient_endpoint {
         MlsWelcomeRecipientEndpoint::Device { device_id } => (
             record.device_id.as_ref() == Some(device_id)
@@ -222,17 +229,7 @@ pub fn verify_welcome_claim<'a>(
         }
         _ => false,
     };
-    let requester_matches = match (
-        &request.requester_account_id,
-        &request.requester_actor_id,
-        &accepted_commit.actor_id,
-    ) {
-        (Some(account), None, ActorId::Account { account_id }) => account == account_id,
-        (None, Some(actor), ActorId::Realm { realm_actor_id }) => {
-            actor == &accepted_commit.actor_id && realm_actor_id.realm_id == welcome.realm_id
-        }
-        _ => false,
-    };
+    let requester_matches = record.claim_attestation.requester_actor_id == accepted_commit.actor_id;
     if accepted_commit.kind != EventKind::MlsCommit
         || request.intended_realm_id != welcome.realm_id
         || request.mls_group_id != mls_group_id_for_scope(&welcome.effective_scope)?
@@ -514,6 +511,13 @@ mod tests {
     const KEYPACKAGE: &[u8] = b"exact KeyPackage TLS bytes";
 
     /// The accepted Commit whose inline Add carries `added`.
+    fn winning(event: &Event) -> arkret_wire::CommittedEventFullView {
+        let stream = arkret_wire::CommitStreamRef::Realm { realm_id: event.realm_id.clone() };
+        let mut commit = crate::test_fixtures::commit(31, event, stream, 1);
+        commit.committed_at = at(20);
+        arkret_wire::CommittedEventFullView { commit, event: event.clone() }
+    }
+
     fn accepted_commit(added: &[u8]) -> Event {
         accepted_commit_in(realm_id(), added)
     }
@@ -588,6 +592,7 @@ mod tests {
     fn outcome(claims: Vec<KeyPackageClaimRecord>) -> KeyPackagesClaimResponseBody {
         let claim_request_id = Base64UrlString::new("Y2xhaW0tcmVxdWVzdA").unwrap();
         let request = arkret_models_crypto::PeerKeyPackagesClaimFields {
+            first_join_evidence_digest: None,
             target_membership_commit_id: None,
             claim_request_id: claim_request_id.clone(),
             target_account_id: recipient().as_account_id().cloned(),
@@ -664,7 +669,7 @@ mod tests {
         let record = verify_welcome_claim(
             &welcome,
             &recipient_endpoint(),
-            &commit,
+            &winning(&commit),
             &outcome(vec![claim_record()]),
             &station(),
             &authorization(),
@@ -685,7 +690,7 @@ mod tests {
             verify_welcome_claim(
                 &welcome,
                 &recipient_endpoint(),
-                &commit,
+                &winning(&commit),
                 outcome,
                 &station(),
                 &authorization(),
@@ -712,7 +717,7 @@ mod tests {
             verify_welcome_claim(
                 &welcome,
                 &recipient_endpoint(),
-                &commit,
+                &winning(&commit),
                 &outcome(vec![claim_record()]),
                 &station(),
                 &EventId::from_digest(DigestSuite::Sha256, [9; 32]),
@@ -731,7 +736,7 @@ mod tests {
         let error = verify_welcome_claim(
             &welcome,
             &recipient_endpoint(),
-            &commit,
+            &winning(&commit),
             &outcome(vec![claim_record()]),
             &station(),
             &authorization(),
@@ -758,7 +763,7 @@ mod tests {
         verify_welcome_claim(
             &welcome,
             &recipient_endpoint(),
-            &commit,
+            &winning(&commit),
             &claims,
             &station(),
             &authorization(),
@@ -770,7 +775,7 @@ mod tests {
             verify_welcome_claim(
                 &welcome,
                 &recipient_endpoint(),
-                &commit,
+                &winning(&commit),
                 &wrong,
                 &station(),
                 &authorization()
@@ -783,7 +788,7 @@ mod tests {
             verify_welcome_claim(
                 &welcome,
                 &recipient_endpoint(),
-                &commit,
+                &winning(&commit),
                 &mixed,
                 &station(),
                 &authorization()
@@ -803,7 +808,7 @@ mod tests {
             verify_welcome_claim(
                 &welcome,
                 &recipient_endpoint(),
-                &commit,
+                &winning(&commit),
                 &wrong_realm,
                 &station(),
                 &authorization()
@@ -832,7 +837,7 @@ mod tests {
             verify_welcome_claim(
                 &welcome,
                 &endpoint,
-                &commit,
+                &winning(&commit),
                 &claims,
                 &station(),
                 &authorization()
@@ -1030,7 +1035,7 @@ mod tests {
             verify_welcome_claim(
                 &welcome,
                 &endpoint,
-                &commit,
+                &winning(&commit),
                 claims,
                 WelcomeClaimAuthority::Realm {
                     current_station,
