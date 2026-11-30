@@ -588,6 +588,7 @@ mod tests {
     fn outcome(claims: Vec<KeyPackageClaimRecord>) -> KeyPackagesClaimResponseBody {
         let claim_request_id = Base64UrlString::new("Y2xhaW0tcmVxdWVzdA").unwrap();
         let request = arkret_models_crypto::PeerKeyPackagesClaimFields {
+            target_membership_commit_id: None,
             claim_request_id: claim_request_id.clone(),
             target_account_id: recipient().as_account_id().cloned(),
             target_actor_id: None,
