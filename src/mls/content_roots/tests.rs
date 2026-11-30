@@ -30,6 +30,49 @@ fn fixture() -> (
 }
 
 #[tokio::test]
+async fn recovery_blob_reopen_checks_the_original_address_and_endpoint() {
+    let (_, _, producer, _) = fixture();
+    let store = MemorySecureKeyStore::default();
+    let bytes = b"original PCR avatar";
+    let reference = arkret_wire::BlobRef::from_bytes(bytes);
+    let vault = ContentRootVault::new(&store, &producer.actor_id, &producer.endpoint);
+    assert!(
+        vault
+            .retain_recovery_blob(&reference, b"other avatar")
+            .await
+            .is_err()
+    );
+    assert!(vault.recovered_blob(&reference).await.unwrap().is_none());
+    vault.retain_recovery_blob(&reference, bytes).await.unwrap();
+    let reopened = ContentRootVault::new(&store, &producer.actor_id, &producer.endpoint);
+    assert_eq!(
+        reopened
+            .recovered_blob(&reference)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some(bytes.as_slice())
+    );
+    let other = MlsWelcomeRecipientEndpoint::Device {
+        device_id: arkret_wire::DeviceId::new("ak:device:01904100-0000-7000-8000-000000000099")
+            .unwrap(),
+    };
+    assert_ne!(other, producer.endpoint);
+    assert!(
+        ContentRootVault::new(&store, &producer.actor_id, &other)
+            .recovered_blob(&reference)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let key = reopened.key("content-history-blob", &reference).unwrap();
+    store
+        .store_secret_bytes(&key, b"corrupt durable bytes")
+        .unwrap();
+    assert!(reopened.recovered_blob(&reference).await.is_err());
+}
+
+#[tokio::test]
 async fn only_exact_native_put_results_make_a_root_available_for_offline_preparation() {
     let (root, backup, ..) = fixture();
     let store = MemorySecureKeyStore::default();

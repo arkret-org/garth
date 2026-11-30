@@ -30,7 +30,7 @@ pub use device_replica::{
 
 mod pcr_genesis;
 pub use pcr_genesis::{
-    OwnStationHumanPcrEvent, OwnStationHumanPcrGenesis, PcrHistoryBackupReader,
+    HumanPcrCoverage, OwnStationHumanPcrEvent, OwnStationHumanPcrGenesis, PcrHistoryBackupReader,
     read_own_station_human_pcr_genesis,
 };
 

@@ -28,6 +28,9 @@ pub fn is_content_root_vault_key(key: &str) -> bool {
         "content-root-state/v1/",
         "content-root-backup/v1/",
         "content-root-download/v1/",
+        "content-history-original/v1/",
+        "content-history-blob/v1/",
+        "content-history-checkpoint/v1/",
         "content-salt/v1/",
     ]
     .iter()
@@ -147,6 +150,212 @@ impl<'a> ContentRootVault<'a> {
         arkret_models_crypto::SecretStorageEntry::ContentRoot(root.clone())
             .validate()
             .map_err(rejected)
+    }
+
+    /// Keep verified private history in the same endpoint-only durable store
+    /// as the keys that will be used to open it after a cold restart.
+    pub async fn retain_recovery_original(
+        &self,
+        full: &arkret_wire::CommittedEventFullView,
+    ) -> Result<()> {
+        full.validate_shape()?;
+        full.commit.validate_content_address()?;
+        full.event
+            .verify_event_id_matches_content_with_digest_suite(
+                full.event.event_id.digest_suite_code().digest_suite(),
+            )?;
+        let key = self.key("content-history-original", &full.commit.commit_id)?;
+        let bytes = arkret_canonical::canonical_json_bytes(full)?;
+        self.retain_recovery_bytes(&key, &bytes).await
+    }
+
+    /// Reopen the specific original previously retained after local decryption.
+    pub async fn recovered_original(
+        &self,
+        reference: &arkret_wire::CommittedEventRef,
+    ) -> Result<Option<arkret_wire::CommittedEventFullView>> {
+        let key = self.key("content-history-original", &reference.commit_id)?;
+        let Some(bytes) = self
+            .store
+            .read_secret_bytes_durable(&key)
+            .await
+            .map_err(rejected)?
+        else {
+            return Ok(None);
+        };
+        let full: arkret_wire::CommittedEventFullView = serde_json::from_slice(&bytes)?;
+        full.validate_shape()?;
+        full.commit.validate_content_address()?;
+        full.event
+            .verify_event_id_matches_content_with_digest_suite(
+                full.event.realm_id.digest_suite_code().digest_suite(),
+            )?;
+        if full.event.event_id != reference.event_id
+            || full.commit.commit_id != reference.commit_id
+            || full.commit.stream_position != reference.stream_position
+            || full.commit.stream_ref != reference.stream_ref
+        {
+            return Err(rejected(
+                "retained original differs from the signed coverage entry",
+            ));
+        }
+        Ok(Some(full))
+    }
+
+    pub async fn retain_recovery_blob(
+        &self,
+        reference: &arkret_wire::BlobRef,
+        bytes: &[u8],
+    ) -> Result<()> {
+        if &arkret_wire::BlobRef::from_bytes(bytes) != reference {
+            return Err(rejected(
+                "historical Blob differs from its original reference",
+            ));
+        }
+        let key = self.key("content-history-blob", reference)?;
+        self.retain_recovery_bytes(&key, bytes).await
+    }
+
+    pub async fn recovered_blob(
+        &self,
+        reference: &arkret_wire::BlobRef,
+    ) -> Result<Option<Vec<u8>>> {
+        let key = self.key("content-history-blob", reference)?;
+        let Some(bytes) = self
+            .store
+            .read_secret_bytes_durable(&key)
+            .await
+            .map_err(rejected)?
+        else {
+            return Ok(None);
+        };
+        if &arkret_wire::BlobRef::from_bytes(&bytes) != reference {
+            return Err(rejected(
+                "durable historical Blob differs from its original reference",
+            ));
+        }
+        Ok(Some(bytes.to_vec()))
+    }
+
+    /// Competing tabs and restarted clients submit the same signed original
+    /// for the same progress on this replacement Device.
+    pub async fn freeze_recovery_checkpoint(
+        &self,
+        event: &arkret_wire::Event,
+    ) -> Result<arkret_wire::Event> {
+        use arkret_event_draft::EventPayloadExt as _;
+        let checkpoint = event.as_mls_history_recovery()?;
+        if &checkpoint.replacement.actor_id != self.subject
+            || &checkpoint.replacement.endpoint != self.endpoint
+        {
+            return Err(rejected("checkpoint differs from local replacement"));
+        }
+        let verify = |candidate: &arkret_wire::Event| -> Result<()> {
+            let suite = event.realm_id.digest_suite_code().digest_suite();
+            if candidate.realm_id != event.realm_id
+                || candidate.scope_ref != ScopeRef::realm(event.realm_id.clone())
+                || candidate.as_mls_history_recovery()? != checkpoint
+                || &candidate.actor_id != self.subject
+                || candidate.actual_signer() != self.subject
+            {
+                return Err(rejected(
+                    "checkpoint does not bind the replacement or its personal stream",
+                ));
+            }
+            candidate.verify_event_id_matches_content_with_digest_suite(suite)?;
+            candidate.verify_producer_proof_self_consistency(suite)?;
+            arkret_signatures::verify_ed25519_detached_jws_proof_with_digest_suite(
+                candidate
+                    .producer_proof
+                    .as_ref()
+                    .ok_or_else(|| rejected("missing replacement signature"))?,
+                &arkret_signatures::EventProofBuilder::new()
+                    .envelope_bytes(candidate)
+                    .map_err(rejected)?,
+                self.subject,
+                &arkret_signatures::PublicKeyMaterial::Ed25519Raw {
+                    bytes: arkret_canonical::base64url_decode(
+                        &checkpoint.replacement.signature_key_base64url,
+                    )?,
+                },
+                suite,
+            )
+            .map_err(rejected)
+        };
+        verify(event)?;
+        let key = self.key("content-history-checkpoint", &checkpoint)?;
+        let encoded = arkret_canonical::canonical_json_bytes(event)?;
+        self.store
+            .compare_exchange_secret_bytes_durable(&key, None, &encoded)
+            .await
+            .map_err(rejected)?;
+        let bytes = self
+            .store
+            .read_secret_bytes_durable(&key)
+            .await
+            .map_err(rejected)?
+            .ok_or_else(|| rejected("signed checkpoint was not retained"))?;
+        let winner: arkret_wire::Event = serde_json::from_slice(&bytes)?;
+        verify(&winner)?;
+        Ok(winner)
+    }
+
+    /// Record the accepted original after the local reader verified history and all scope outcomes.
+    pub async fn retain_ready_checkpoint(
+        &self,
+        full: &arkret_wire::CommittedEventFullView,
+    ) -> Result<()> {
+        use arkret_event_draft::EventPayloadExt as _;
+        let checkpoint = full.event.as_mls_history_recovery()?;
+        if checkpoint.state != arkret_models_crypto::ContentRecoveryState::Ready
+            || self.freeze_recovery_checkpoint(&full.event).await? != full.event
+        {
+            return Err(rejected(
+                "ready receipt differs from the frozen signed checkpoint",
+            ));
+        }
+        self.retain_recovery_original(full).await?;
+        let key = self.key(
+            "content-history-checkpoint",
+            ("accepted", &checkpoint.replacement.authorization_event_ref),
+        )?;
+        self.retain_recovery_bytes(&key, &serde_json::to_vec(&full.event.event_id)?)
+            .await
+    }
+
+    pub async fn ready_checkpoint(&self, authorization: &EventId) -> Result<Option<EventId>> {
+        let key = self.key("content-history-checkpoint", ("accepted", authorization))?;
+        self.store
+            .read_secret_bytes_durable(&key)
+            .await
+            .map_err(rejected)?
+            .map(|bytes| serde_json::from_slice(&bytes).map_err(Error::from))
+            .transpose()
+    }
+
+    async fn retain_recovery_bytes(&self, key: &str, bytes: &[u8]) -> Result<()> {
+        let mut retained = self
+            .store
+            .read_secret_bytes_durable(key)
+            .await
+            .map_err(rejected)?;
+        if retained.is_none() {
+            self.store
+                .compare_exchange_secret_bytes_durable(key, None, bytes)
+                .await
+                .map_err(rejected)?;
+            retained = self
+                .store
+                .read_secret_bytes_durable(key)
+                .await
+                .map_err(rejected)?;
+        }
+        if !retained.is_some_and(|prior| prior.as_slice() == bytes) {
+            return Err(rejected(
+                "immutable recovered history differs from durable storage",
+            ));
+        }
+        Ok(())
     }
 
     /// Retain only authenticated R and its public context, never an MLS private
