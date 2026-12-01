@@ -13,9 +13,8 @@ use arkret_models_crypto::{
     RecipientMlsDurableReceipt, RecipientMlsDurableSigner, keypackages_consume_signing_input,
 };
 use arkret_wire::{
-    ActorId, Base64UrlString, DeviceId, DidCoreId, DidUrl, DomainSeparationId, EventId,
-    EventKind, MlsGroupId, MlsWelcomeDelivery, MlsWelcomeRecipientEndpoint, NonEmptyString,
-    RealmId, ScopeRef,
+    ActorId, Base64UrlString, DeviceId, DidCoreId, DidUrl, DomainSeparationId, EventId, EventKind,
+    MlsGroupId, MlsWelcomeDelivery, MlsWelcomeRecipientEndpoint, NonEmptyString, RealmId, ScopeRef,
 };
 use chrono::{DateTime, Utc};
 
@@ -417,7 +416,7 @@ pub fn signed_welcome_consume(
 mod tests {
     use arkret_canonical::DigestSuite;
     use arkret_wire::{
-        Base64UrlString, DetachedSignatureContext, KeypackageClaimId, MlsWelcomeDeliveryId,
+        Base64UrlString, DetachedSignatureContext, Event, KeypackageClaimId, MlsWelcomeDeliveryId,
     };
 
     use super::*;
