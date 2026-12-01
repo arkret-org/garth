@@ -112,6 +112,15 @@ pub fn retain_admissible_welcomes(
 /// Realm authority must already have passed fresh, nonce-bound chain verification.
 pub enum WelcomeClaimAuthority<'a> {
     AccountStation(&'a DidCoreId),
+    /// The paired runtime's locally verified provision and previously
+    /// accepted MLS Genesis. Only its first controller-authored Add uses
+    /// the controller as claim requester for the Agent's Event.
+    AgentPcr {
+        station: &'a DidCoreId,
+        own_pcr: &'a RealmId,
+        controller: &'a ActorId,
+        accepted_genesis: &'a arkret_wire::Event,
+    },
     Realm {
         current_station: &'a DidCoreId,
         authority: &'a arkret_identity::VerifiedRealmAuthority,
@@ -160,9 +169,55 @@ pub fn verify_welcome_claim<'a>(
         .validate_shape()
         .map_err(|error| refused(&format!("claim outcome is invalid: {error}")))?;
     let receipt = &outcome.claim_receipt;
-    match (&welcome.recipient_actor_id, authority.into()) {
-        (ActorId::Account { account_id }, WelcomeClaimAuthority::AccountStation(station))
-            if &receipt.destination_id == station && &account_id.station_id == station => {}
+    let payload: MlsCommitPayload = serde_json::from_value(serde_json::Value::Object(
+        accepted_commit.payload.clone().into_iter().collect(),
+    ))
+    .map_err(|error| refused(&format!("the accepted Commit payload is invalid: {error}")))?;
+    payload.validate()?;
+    let authority = authority.into();
+    let expected_requester = match &authority {
+        WelcomeClaimAuthority::AgentPcr {
+            station,
+            own_pcr,
+            controller,
+            accepted_genesis,
+        } => {
+            if accepted_genesis.kind != EventKind::MlsGenesis
+                || accepted_genesis.realm_id != **own_pcr
+                || !matches!(&accepted_genesis.scope_ref, ScopeRef::Realm {realm_id} if realm_id == *own_pcr)
+                || accepted_genesis.scope_ref != welcome.effective_scope
+                || accepted_genesis.actor_id != welcome.recipient_actor_id
+                || accepted_commit.actor_id != accepted_genesis.actor_id
+                || accepted_genesis.executed_by.as_ref() != Some(*controller)
+                || accepted_commit.executed_by.as_ref() != Some(*controller)
+                || accepted_genesis.authorization_ref.is_none()
+                || accepted_commit.authorization_ref != accepted_genesis.authorization_ref
+                || *controller == &accepted_commit.actor_id
+                || !controller
+                    .as_account_id()
+                    .is_some_and(|a| &a.station_id == *station)
+                || payload.base_group_state_ref() != &accepted_genesis.event_id
+                || payload.base_epoch() != 0
+                || payload.next_epoch() != 1
+                || !matches!(
+                    endpoint.endpoint,
+                    MlsWelcomeRecipientEndpoint::AgentRuntime { .. }
+                )
+            {
+                return Err(refused(
+                    "Agent PCR Welcome differs from its paired controller and original Genesis",
+                ));
+            }
+            *controller
+        }
+        _ => &accepted_commit.actor_id,
+    };
+    match (&welcome.recipient_actor_id, authority) {
+        (
+            ActorId::Account { account_id },
+            WelcomeClaimAuthority::AccountStation(station)
+            | WelcomeClaimAuthority::AgentPcr { station, .. },
+        ) if &receipt.destination_id == station && &account_id.station_id == station => {}
         (
             ActorId::Realm { realm_actor_id },
             WelcomeClaimAuthority::Realm {
@@ -234,7 +289,7 @@ pub fn verify_welcome_claim<'a>(
         }
         _ => false,
     };
-    let requester_matches = record.claim_attestation.requester_actor_id == accepted_commit.actor_id;
+    let requester_matches = &record.claim_attestation.requester_actor_id == expected_requester;
     if accepted_commit.kind != EventKind::MlsCommit
         || request.intended_realm_id != welcome.realm_id
         || request.mls_group_id != mls_group_id_for_scope(&welcome.effective_scope)?
@@ -245,11 +300,6 @@ pub fn verify_welcome_claim<'a>(
             "the claim receipt does not bind the Commit's committer, this recipient, Realm and group",
         ));
     }
-    let payload: MlsCommitPayload = serde_json::from_value(serde_json::Value::Object(
-        accepted_commit.payload.clone().into_iter().collect(),
-    ))
-    .map_err(|error| refused(&format!("the accepted Commit payload is invalid: {error}")))?;
-    payload.validate()?;
     if payload.governance_binding().effective_scope() != &welcome.effective_scope
         || accepted_commit.scope_ref != welcome.effective_scope
     {
