@@ -1,6 +1,8 @@
 //! Encrypted, endpoint-separated custody for exact history exchanges.
 //! These records never establish native read, issuer or original authority.
 
+mod agent_custody;
+pub use agent_custody::seal_agent_pcr_root_for_replacement;
 use arkret_event_draft::EventPayloadExt as _;
 use arkret_models_crypto::{
     AttachmentContentKeyContext, ContentEndpoint, ContentRootContext, EventContentMaterial,
