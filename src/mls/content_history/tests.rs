@@ -19,6 +19,7 @@ fn request() -> (PendingHistoryRequest, chrono::DateTime<chrono::Utc>) {
         realm_id: grant.history_cut.stream_ref.realm_id().clone(),
     };
     let payload = arkret_models_crypto::HistoryRequest {
+        current_list_space_ids: None,
         recipient: grant.recipient,
         recipient_hpke_key_base64url: arkret_canonical::base64url_encode(hpke.public_key()),
         history_cut: grant.history_cut,
@@ -63,6 +64,7 @@ async fn concurrent_endpoints_keep_one_frozen_request_and_one_durable_private_ke
     let reader = reopened.request(&scope).await.unwrap().unwrap();
     let request = reader.event.as_mls_history_request().unwrap();
     let mut grant = HistoryGrant {
+        sealed_list_titles_base64url: None,
         recipient: request.recipient,
         recipient_hpke_key_base64url: request.recipient_hpke_key_base64url,
         recipient_key_event_ref: reader.event.event_id.clone(),

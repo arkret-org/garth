@@ -24,6 +24,8 @@ pub fn is_history_exchange_vault_key(key: &str) -> bool {
         "history-request/v1/",
         "history-content-key/v1/",
         "history-grant-outbox/v1/",
+        "current-list-title/v1/",
+        "current-list-title-request/v1/",
     ]
     .iter()
     .any(|prefix| key.starts_with(prefix) || key.contains(&format!(".{prefix}")))
@@ -101,6 +103,29 @@ impl PendingHistoryRequest {
     }
     pub fn has_private_key(&self) -> bool {
         self.private_key_base64url.is_some()
+    }
+
+    pub fn open_list_titles(
+        &self,
+        grant: &HistoryGrant,
+        at: chrono::DateTime<chrono::Utc>,
+    ) -> Result<Vec<arkret_models_crypto::CurrentListTitle>> {
+        self.validate()?;
+        let request = self.event.as_mls_history_request().map_err(rejected)?;
+        request
+            .validate_at(self.event.created_at, at)
+            .map_err(rejected)?;
+        grant
+            .validate_for_request(&self.event.event_id, &request)
+            .map_err(rejected)?;
+        let private = self
+            .private_key_base64url
+            .as_ref()
+            .ok_or_else(|| rejected("request consumed"))?;
+        let private =
+            Zeroizing::new(arkret_canonical::base64url_decode(private).map_err(rejected)?);
+        arkret_crypto::content_history::open_list_titles(grant, &request, &private)
+            .map_err(rejected)
     }
 
     pub fn open_entry(
@@ -258,6 +283,7 @@ pub struct HistoryExchangeVault<'a> {
     store: &'a dyn SecureKeyStore,
     actor: &'a ActorId,
     endpoint: &'a MlsWelcomeRecipientEndpoint,
+    list_selection: Option<&'a [arkret_wire::SpaceId]>,
 }
 
 impl<'a> HistoryExchangeVault<'a> {
@@ -270,6 +296,24 @@ impl<'a> HistoryExchangeVault<'a> {
             store,
             actor,
             endpoint,
+            list_selection: None,
+        }
+    }
+
+    /// Independent title batches must not retire a request awaiting historical DEKs.
+    pub fn for_list_selection(&self, ids: &'a [arkret_wire::SpaceId]) -> Self {
+        Self {
+            store: self.store,
+            actor: self.actor,
+            endpoint: self.endpoint,
+            list_selection: Some(ids),
+        }
+    }
+
+    fn request_key(&self, scope: &ScopeRef) -> Result<String> {
+        match self.list_selection {
+            Some(ids) => self.key("current-list-title-request", (scope, ids)),
+            None => self.key("history-request", scope),
         }
     }
 
@@ -294,7 +338,7 @@ impl<'a> HistoryExchangeVault<'a> {
     pub async fn request(&self, scope: &ScopeRef) -> Result<Option<PendingHistoryRequest>> {
         let bytes = self
             .store
-            .read_secret_bytes_durable(&self.key("history-request", scope)?)
+            .read_secret_bytes_durable(&self.request_key(scope)?)
             .await
             .map_err(rejected)?;
         let value: Option<PendingHistoryRequest> = bytes
@@ -302,13 +346,11 @@ impl<'a> HistoryExchangeVault<'a> {
             .transpose()?;
         if let Some(value) = &value {
             value.validate()?;
-            self.require_recipient(
-                &value
-                    .event
-                    .as_mls_history_request()
-                    .map_err(rejected)?
-                    .recipient,
-            )?;
+            let request = value.event.as_mls_history_request().map_err(rejected)?;
+            self.require_recipient(&request.recipient)?;
+            if request.current_list_space_ids.as_deref() != self.list_selection {
+                return Err(rejected("history request selection differs from custody"));
+            }
         }
         Ok(value)
     }
@@ -323,10 +365,13 @@ impl<'a> HistoryExchangeVault<'a> {
         candidate.validate()?;
         let request = candidate.event.as_mls_history_request().map_err(rejected)?;
         self.require_recipient(&request.recipient)?;
+        if request.current_list_space_ids.as_deref() != self.list_selection {
+            return Err(rejected("history request selection differs from custody"));
+        }
         request
             .validate_at(candidate.event.created_at, at)
             .map_err(rejected)?;
-        let key = self.key("history-request", &candidate.event.scope_ref)?;
+        let key = self.request_key(&candidate.event.scope_ref)?;
         let replacement = Zeroizing::new(serde_json::to_vec(&candidate)?);
         for _ in 0..8 {
             let previous = self
@@ -362,7 +407,7 @@ impl<'a> HistoryExchangeVault<'a> {
     }
 
     pub async fn consume_request(&self, scope: &ScopeRef, expected_event: &EventId) -> Result<()> {
-        let key = self.key("history-request", scope)?;
+        let key = self.request_key(scope)?;
         for _ in 0..8 {
             let Some(previous) = self
                 .store
@@ -500,6 +545,17 @@ impl<'a> HistoryExchangeVault<'a> {
             }
         }
         Err(rejected("history key retention contended"))
+    }
+
+    pub fn list_title_key(
+        &self,
+        realm: &arkret_wire::RealmId,
+        board: &arkret_wire::SpaceId,
+        list: &arkret_wire::SpaceId,
+        revision: &arkret_wire::CurrentRevision,
+        digest: &Hash,
+    ) -> Result<String> {
+        self.key("current-list-title", (realm, board, list, revision, digest))
     }
 
     pub async fn frozen_grant(
