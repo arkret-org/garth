@@ -207,13 +207,114 @@ impl<'a> ContentRootVault<'a> {
         reference: &arkret_wire::BlobRef,
         bytes: &[u8],
     ) -> Result<()> {
-        if &arkret_wire::BlobRef::from_bytes(bytes) != reference {
+        if !reference.matches_bytes(bytes) {
             return Err(rejected(
                 "historical Blob differs from its original reference",
             ));
         }
         let key = self.key("content-history-blob", reference)?;
         self.retain_recovery_bytes(&key, bytes).await
+    }
+
+    /// Authenticate the original ciphertext, including a durable nonce binding
+    /// for whole-file objects, before returning any recovered plaintext.
+    pub async fn open_history_attachment(
+        &self,
+        ciphertext: &[u8],
+        descriptor: &arkret_models_crypto::EncryptedAttachment,
+        object_key: &[u8; 32],
+        epoch: &ContentRootContext,
+    ) -> Result<Zeroizing<Vec<u8>>> {
+        use arkret_crypto::blob_aead::{
+            ResolvedAttachmentGroupState, decrypt_stream, open_whole_file_attachment,
+        };
+        use arkret_models_crypto::{EncryptedAttachment, EncryptedAttachmentGroupStateRef};
+        match descriptor {
+            EncryptedAttachment::Stream(_) => {
+                let resolver = |reference: &EncryptedAttachmentGroupStateRef| {
+                    (reference.event_id().ok().as_ref() == Some(&epoch.group_state_ref)).then(
+                        || ResolvedAttachmentGroupState {
+                            effective_scope: epoch.effective_scope.clone(),
+                            genesis_event_ref: epoch.genesis_event_ref.clone(),
+                            epoch: epoch.epoch,
+                        },
+                    )
+                };
+                Ok(Zeroizing::new(
+                    decrypt_stream(ciphertext, descriptor, object_key, &resolver)
+                        .map_err(rejected)?,
+                ))
+            }
+            EncryptedAttachment::WholeFile(_) => {
+                let (plaintext, counter) =
+                    open_whole_file_attachment(ciphertext, descriptor, object_key, epoch)
+                        .map_err(rejected)?;
+                let plaintext = Zeroizing::new(plaintext);
+                let context = descriptor.content_key_context(
+                    epoch.effective_scope.clone(),
+                    epoch.genesis_event_ref.clone(),
+                    epoch.epoch,
+                );
+                self.bind_attachment_nonce(&context, &epoch.cipher_suite, counter, ciphertext)
+                    .await?;
+                Ok(plaintext)
+            }
+        }
+    }
+
+    async fn bind_attachment_nonce(
+        &self,
+        context: &arkret_models_crypto::AttachmentContentKeyContext,
+        profile: &str,
+        counter: u64,
+        ciphertext: &[u8],
+    ) -> Result<()> {
+        let key = self.key(
+            "content-history-attachment-nonces",
+            (context, "blob-attachment", profile),
+        )?;
+        let digest = arkret_canonical::sha256_digest(ciphertext);
+        for _ in 0..CAS_ATTEMPTS {
+            let prior = self
+                .store
+                .read_secret_bytes_durable(&key)
+                .await
+                .map_err(rejected)?;
+            let mut bindings: std::collections::BTreeMap<u64, String> = prior
+                .as_deref()
+                .map(|bytes| serde_json::from_slice(bytes))
+                .transpose()?
+                .unwrap_or_default();
+            if let Some(bound) = bindings.get(&counter) {
+                return if bound == &digest {
+                    Ok(())
+                } else {
+                    Err(rejected(arkret_wire::ReasonCode::AEAD_NONCE_COUNTER_REPLAY))
+                };
+            }
+            if bindings
+                .last_key_value()
+                .is_some_and(|(highest, _)| *highest > counter)
+            {
+                return Err(rejected(
+                    arkret_wire::ReasonCode::AEAD_NONCE_DERIVATION_INVALID,
+                ));
+            }
+            bindings.insert(counter, digest.clone());
+            if self
+                .store
+                .compare_exchange_secret_bytes_durable(
+                    &key,
+                    prior.as_ref().map(|v| v.as_slice()),
+                    &serde_json::to_vec(&bindings)?,
+                )
+                .await
+                .map_err(rejected)?
+            {
+                return Ok(());
+            }
+        }
+        Err(rejected("attachment nonce binding contended"))
     }
 
     pub async fn recovered_blob(
@@ -229,7 +330,7 @@ impl<'a> ContentRootVault<'a> {
         else {
             return Ok(None);
         };
-        if &arkret_wire::BlobRef::from_bytes(&bytes) != reference {
+        if !reference.matches_bytes(&bytes) {
             return Err(rejected(
                 "durable historical Blob differs from its original reference",
             ));

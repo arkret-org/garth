@@ -154,6 +154,7 @@ dependencies = [
  "aes-gcm",
  "argon2",
  "arkret-canonical",
+ "arkret-models-collaboration",
  "arkret-models-crypto",
  "arkret-signatures",
  "arkret-wire",

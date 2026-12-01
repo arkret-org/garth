@@ -30,6 +30,137 @@ fn fixture() -> (
 }
 
 #[tokio::test]
+async fn individual_attachment_grant_opens_only_the_selected_object_and_replays_after_reopen() {
+    use arkret_crypto::content_history::{open_content_from_granted_key, open_history_key};
+    use arkret_models_crypto::{
+        ContentContext, EncryptedAttachment, EncryptedEnvelope, EventContentMaterial,
+        EventContentPreEncryptionHeader, EventContentRoutingContext, HistoryGrant,
+    };
+
+    let f = arkret_schema_conformance::spec_json_artifact("fixtures/content-history-fixture.json")
+        .unwrap();
+    let input = &f["attachment_key_receive"];
+    let grant: HistoryGrant = serde_json::from_value(input["grant"].clone()).unwrap();
+    let private = hex::decode(f["hpke_grant"]["recipient_private_hex"].as_str().unwrap()).unwrap();
+    let open = |index: usize| {
+        let entry = &grant.entries[index];
+        open_history_key(
+            &grant,
+            &entry.selector,
+            &private,
+            &entry.sealed_key_base64url,
+        )
+        .unwrap()
+    };
+    let parent = open(0);
+    let individual = open(1);
+    let object_key: &[u8; 32] = individual.as_slice().try_into().unwrap();
+    let original = &input["original"];
+    let mut outer = original.clone();
+    for field in ["event_id", "payload", "producer_proof", "unsigned"] {
+        outer.as_object_mut().unwrap().remove(field);
+    }
+    let raw = &original["payload"]["encrypted_content"];
+    let envelope: EncryptedEnvelope = serde_json::from_value(raw.clone()).unwrap();
+    let context: ContentContext = serde_json::from_value(input["parent_context"].clone()).unwrap();
+    let epoch = context.root_context.clone();
+    let header = EventContentPreEncryptionHeader::reconstruct(
+        &envelope.version,
+        envelope.content_type,
+        envelope.encryption_scheme,
+        epoch.effective_scope.clone(),
+        original["kind"].as_str().unwrap(),
+        epoch.epoch,
+        epoch.group_state_ref.clone(),
+        arkret_canonical::canonical_json_string(&context.producer.actor_id).unwrap(),
+        EventContentRoutingContext::None,
+        EventContentMaterial {
+            content_context: context,
+            outer_event: outer,
+            protection: serde_json::from_value(raw["encryption_context"]["protection"].clone())
+                .unwrap(),
+            key_commitment: serde_json::from_value(
+                raw["encryption_context"]["key_commitment"].clone(),
+            )
+            .unwrap(),
+        },
+    )
+    .unwrap();
+    let bytes = open_content_from_granted_key(
+        parent.as_slice().try_into().unwrap(),
+        &header,
+        &envelope.ciphertext,
+    )
+    .unwrap();
+    let block: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(block, input["parent_plaintext"]);
+    let selected: EncryptedAttachment =
+        serde_json::from_value(block["attachments"][0].clone()).unwrap();
+    let sibling: EncryptedAttachment =
+        serde_json::from_value(block["attachments"][1].clone()).unwrap();
+    let cipher = |index: usize| {
+        arkret_canonical::base64url_decode(
+            input["objects"][index]["ciphertext_base64url"]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap()
+    };
+    let store = MemorySecureKeyStore::default();
+    let reopen =
+        || ContentRootVault::new(&store, &grant.recipient.actor_id, &grant.recipient.endpoint);
+    for _ in 0..2 {
+        let clear = reopen()
+            .open_history_attachment(&cipher(0), &selected, object_key, &epoch)
+            .await
+            .unwrap();
+        assert_eq!(
+            hex::encode(clear.as_slice()),
+            input["objects"][0]["plaintext_hex"]
+        );
+    }
+    assert!(
+        reopen()
+            .open_history_attachment(&cipher(1), &sibling, object_key, &epoch)
+            .await
+            .is_err()
+    );
+    let mut changed = selected.clone();
+    if let EncryptedAttachment::WholeFile(file) = &mut changed {
+        file.media_type = "image/png".into();
+    }
+    assert!(
+        reopen()
+            .open_history_attachment(&cipher(0), &changed, object_key, &epoch)
+            .await
+            .is_err()
+    );
+    let context = selected.content_key_context(
+        epoch.effective_scope.clone(),
+        epoch.genesis_event_ref.clone(),
+        epoch.epoch,
+    );
+    let conflict = reopen()
+        .bind_attachment_nonce(&context, &epoch.cipher_suite, 1, b"different ciphertext")
+        .await
+        .unwrap_err();
+    assert!(
+        conflict
+            .to_string()
+            .contains(arkret_wire::ReasonCode::AEAD_NONCE_COUNTER_REPLAY)
+    );
+    let rollback = reopen()
+        .bind_attachment_nonce(&context, &epoch.cipher_suite, 0, b"older counter")
+        .await
+        .unwrap_err();
+    assert!(
+        rollback
+            .to_string()
+            .contains(arkret_wire::ReasonCode::AEAD_NONCE_DERIVATION_INVALID)
+    );
+}
+
+#[tokio::test]
 async fn recovery_blob_reopen_checks_the_original_address_and_endpoint() {
     let (_, _, producer, _) = fixture();
     let store = MemorySecureKeyStore::default();
@@ -52,6 +183,26 @@ async fn recovery_blob_reopen_checks_the_original_address_and_endpoint() {
             .unwrap()
             .as_deref(),
         Some(bytes.as_slice())
+    );
+    let alternate = arkret_wire::BlobRef::new(format!(
+        "ak:blob:{}",
+        arkret_canonical::canonical::blake3_digest(bytes)
+    ))
+    .unwrap();
+    vault.retain_recovery_blob(&alternate, bytes).await.unwrap();
+    assert_eq!(
+        reopened
+            .recovered_blob(&alternate)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some(bytes.as_slice())
+    );
+    assert!(
+        vault
+            .retain_recovery_blob(&alternate, b"other original")
+            .await
+            .is_err()
     );
     let other = MlsWelcomeRecipientEndpoint::Device {
         device_id: arkret_wire::DeviceId::new("ak:device:01904100-0000-7000-8000-000000000099")
