@@ -1,6 +1,9 @@
 //! Native Device consumption shares the ordinary continuity/current engine.
 
-use std::sync::Arc;
+#[cfg(target_arch = "wasm32")]
+use std::rc::Rc as SharedResponse;
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::Arc as SharedResponse;
 
 use arkret_http_client::own_station_device_results::{
     BoundOwnStationDeviceResponse as NativeResponse, OwnStationDeviceClient as NativeClient,
@@ -12,8 +15,8 @@ use super::*;
 
 #[derive(Clone)]
 enum DeviceLease {
-    Snapshot(Arc<NativeResponse<RealmId, RealmStateSnapshot>>),
-    Scan(Arc<NativeResponse<StreamScanRequestBody, StreamScanResponseBody>>),
+    Snapshot(SharedResponse<NativeResponse<RealmId, RealmStateSnapshot>>),
+    Scan(SharedResponse<NativeResponse<StreamScanRequestBody, StreamScanResponseBody>>),
 }
 impl DeviceLease {
     fn check(&self) -> Result<()> {
@@ -39,7 +42,7 @@ pub struct OwnStationDeviceReplica {
 }
 
 pub struct OwnStationDeviceScanPage {
-    response: Arc<NativeResponse<StreamScanRequestBody, StreamScanResponseBody>>,
+    response: SharedResponse<NativeResponse<StreamScanRequestBody, StreamScanResponseBody>>,
 }
 impl OwnStationDeviceScanPage {
     pub fn rows(&self) -> Result<&[CommittedEventView]> {
@@ -135,7 +138,7 @@ impl OwnStationDeviceReplica {
         response.value()?;
         candidate.context = Some(ReplicaContext::Device(response.context().clone()));
         self.inner = candidate;
-        self.lease = Some(DeviceLease::Snapshot(Arc::new(response)));
+        self.lease = Some(DeviceLease::Snapshot(SharedResponse::new(response)));
         Ok(())
     }
     pub async fn bootstrap_current_head(&mut self, client: &NativeClient) -> Result<()> {
@@ -185,7 +188,7 @@ impl OwnStationDeviceReplica {
         client.check_context()?;
         candidate.context = Some(ReplicaContext::Device(response.context().clone()));
         self.inner = candidate;
-        self.lease = Some(DeviceLease::Scan(Arc::new(response)));
+        self.lease = Some(DeviceLease::Scan(SharedResponse::new(response)));
         Ok(())
     }
     pub async fn apply_bound_scan(
@@ -212,7 +215,7 @@ impl OwnStationDeviceReplica {
         client.check_context()?;
         candidate.context = Some(ReplicaContext::Device(response.context().clone()));
         self.inner = candidate;
-        let response = Arc::new(response);
+        let response = SharedResponse::new(response);
         self.lease = Some(DeviceLease::Scan(response.clone()));
         Ok(OwnStationDeviceScanPage { response })
     }

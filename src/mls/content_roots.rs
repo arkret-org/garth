@@ -282,7 +282,7 @@ impl<'a> ContentRootVault<'a> {
                 .map_err(rejected)?;
             let mut bindings: std::collections::BTreeMap<u64, String> = prior
                 .as_deref()
-                .map(|bytes| serde_json::from_slice(bytes))
+                .map(serde_json::from_slice)
                 .transpose()?
                 .unwrap_or_default();
             if let Some(bound) = bindings.get(&counter) {
