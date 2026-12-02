@@ -100,7 +100,7 @@ mod tests {
     }
 
     #[test]
-    fn retired_one_hour_profile_cap_is_not_a_generic_trigger() {
+    fn epoch_age_triggers_at_the_self_preservation_limit() {
         let started = at(0);
         assert!(!should_force_epoch_advance(
             started,
