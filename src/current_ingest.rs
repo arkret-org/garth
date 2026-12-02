@@ -289,13 +289,10 @@ pub fn validate_floor_product_rows(
                 }
             }
             CurrentSelector::Pin { pin_scope } => {
-                // Assertions retain payloads, not the effective roster. Event
-                // kinds and causal history still determine add/remove/reorder.
-                closed_current_value::<
-                    arkret_models_collaboration::objects::productivity::PinCurrentValue,
-                >(value, "pin")?
-                .validate_for_scope(pin_scope)
-                .map_err(protocol)?;
+                if !pin_home_visible(pin_scope, realm_id, rows) {
+                    return Err(protocol("signed Pin home is outside the disclosed Realm"));
+                }
+                checked_pin_value(value, source_stream_ref, revision)?;
             }
             CurrentSelector::MessageReactions { .. } => {
                 validate_reaction_current(row, rows, signed_head, None)?;
@@ -735,6 +732,31 @@ pub fn committed_views_to_client_events(
 fn current_selector(row: &arkret_wire::CurrentState) -> &arkret_wire::CurrentSelector {
     let arkret_wire::CurrentState::Value { selector, .. } = row;
     selector
+}
+
+pub(crate) fn checked_pin_value(
+    value: &serde_json::Value,
+    stream: &CommitStreamRef,
+    revision: &arkret_wire::CurrentRevision,
+) -> crate::Result<arkret_models_collaboration::objects::productivity::PinCurrentValue> {
+    let roster = closed_current_value::<
+        arkret_models_collaboration::objects::productivity::PinCurrentValue,
+    >(value, "pin")?;
+    roster.validate_at(stream, revision).map_err(protocol)?;
+    Ok(roster)
+}
+
+pub(crate) fn pin_home_visible(
+    scope: &arkret_wire::PinScope,
+    realm_id: &arkret_wire::RealmId,
+    rows: &[arkret_wire::CurrentState],
+) -> bool {
+    use arkret_wire::{CurrentSelector, PinScope};
+    match scope {
+        PinScope::Realm { id } => id == realm_id,
+        PinScope::Strand { id } => rows.iter().any(|row| matches!(current_selector(row), CurrentSelector::Strand { strand_id } if strand_id == id)),
+        PinScope::Space { id } => rows.iter().any(|row| matches!(current_selector(row), CurrentSelector::Space { space_id } if space_id == id)),
+    }
 }
 
 fn validate_reaction_current(
@@ -1219,6 +1241,51 @@ mod tests {
             });
         }
         rows
+    }
+
+    #[test]
+    fn signed_pin_floor_installs_the_roster_without_the_add_or_an_epoch_key() {
+        let fixture = floor_product_fixture();
+        let mut rows = fixture.rows.clone();
+        let target = arkret_wire::MessageId::from_event_id(&fixture.realm.event_id());
+        let selector = CurrentSelector::Pin {
+            pin_scope: arkret_wire::PinScope::Realm {
+                id: fixture.realm.clone(),
+            },
+        };
+        let revision = CurrentRevision {
+            stream_position: fixture.head.stream_position,
+            commit_id: fixture.head.commit_id.clone(),
+        };
+        for value in [
+            json!({"entries":[{"target_ref":target,"rank":"a0"}]}),
+            json!({"entries":[]}),
+        ] {
+            rows.push(CurrentState::Value {
+                selector: selector.clone(),
+                source_stream_ref: fixture.head.stream_ref.clone(),
+                revision: revision.clone(),
+                value,
+            });
+            fixture.validate(&rows).unwrap();
+            rows.pop();
+        }
+        for value in [
+            json!({"assertions":[]}),
+            json!({"entries":[{"target_ref":target, "rank":"a0","note_source":{
+                "event_id":fixture.realm.event_id(), "commit_id":revision.commit_id, "stream_ref":fixture.head.stream_ref,
+                "stream_position":revision.stream_position + 1
+            }}]}),
+        ] {
+            rows.push(CurrentState::Value {
+                selector: selector.clone(),
+                source_stream_ref: fixture.head.stream_ref.clone(),
+                revision: revision.clone(),
+                value,
+            });
+            assert!(fixture.validate(&rows).is_err());
+            rows.pop();
+        }
     }
 
     #[test]

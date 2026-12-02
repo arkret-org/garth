@@ -314,7 +314,11 @@ impl RealmProjectionState {
             .map_err(|error| Error::Protocol(error.to_string()))?;
         crate::replica::validate_snapshot(&snapshot, &snapshot.realm_id)?;
         if let Some(previous) = &self.snapshot {
-            crate::replica::validate_snapshot_coordinate_continuity(previous, &snapshot)?;
+            crate::replica::validate_snapshot_coordinate_continuity(
+                previous,
+                &snapshot,
+                crate::replica::SnapshotAudience::Unbound,
+            )?;
         }
         if self.snapshot.as_ref().is_some_and(|old| {
             old.realm_id != snapshot.realm_id

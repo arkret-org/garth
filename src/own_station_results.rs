@@ -617,7 +617,11 @@ impl OwnStationReplica {
             .map_err(|e| protocol(&e.to_string()))?;
         validate_snapshot(snapshot, &self.realm_id)?;
         if let Some(previous) = &self.snapshot {
-            crate::replica::validate_snapshot_coordinate_continuity(previous, snapshot)?;
+            crate::replica::validate_snapshot_coordinate_continuity(
+                previous,
+                snapshot,
+                crate::replica::SnapshotAudience::SameReader,
+            )?;
         }
         crate::current_ingest::validate_reaction_current_continuity(
             snapshot,
@@ -4839,6 +4843,92 @@ pub(crate) mod tests {
         );
         assert_eq!(state(&replica), installed_state);
         server.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn signed_pin_floor_changes_only_on_a_new_reader_bound_cut() {
+        use serde_json::json;
+        let original = commit(3, None);
+        let target = arkret_wire::MessageId::from_event_id(&original.event_ref);
+        let note = json!({"event_id":original.event_ref, "stream_ref":original.stream_ref,
+            "stream_position":original.stream_position, "commit_id":original.commit_id});
+        let entry = json!({"target_ref":target,"rank":"a0"});
+        let mut noted = entry.clone();
+        noted["note_source"] = note;
+        let cut = |position, floor, entries: Vec<serde_json::Value>| {
+            let mut cut = snapshot_at_floor(vec![head(&commit(position, None))], floor);
+            cut.current_state_entries.push(CurrentState::Value {
+                selector: arkret_wire::CurrentSelector::Pin {
+                    pin_scope: arkret_wire::PinScope::Realm {
+                        id: cut.realm_id.clone(),
+                    },
+                },
+                source_stream_ref: original.stream_ref.clone(),
+                revision: arkret_wire::CurrentRevision {
+                    commit_id: original.commit_id.clone(),
+                    stream_position: original.stream_position,
+                },
+                value: json!({"entries":entries}),
+            });
+            let body =
+                arkret_canonical::unsigned_value(&cut, &["snapshot_id", "signature"]).unwrap();
+            cut.snapshot_id = RealmSnapshotId::from_digest(arkret_canonical::sha256_bytes(
+                arkret_canonical::canonical_json_bytes(&body).unwrap(),
+            ));
+            cut
+        };
+        let initial = cut(4, 0, vec![noted.clone()]);
+        let concealed = cut(5, 0, vec![entry.clone()]);
+        let changed_rank = json!({"target_ref":target,"rank":"b0"});
+        let cases = [
+            (initial.clone(), true),
+            (cut(4, 0, vec![entry.clone()]), false),
+            (cut(5, 0, vec![changed_rank]), false),
+            (concealed.clone(), true),
+            (cut(5, 0, vec![noted.clone()]), false),
+            (cut(6, 0, vec![noted]), true),
+            (cut(6, 4, vec![entry]), true),
+            (cut(7, 4, vec![]), true),
+        ];
+        let (client, server) = client(
+            cases
+                .iter()
+                .map(|(cut, _)| serde_json::to_value(cut).unwrap())
+                .collect(),
+        );
+        let mut replica = OwnStationReplica::new(initial.realm_id.clone());
+        for (cut, accepted) in cases {
+            let before = replica.snapshot().cloned();
+            let response = client.snapshot_head(&initial.realm_id).await.unwrap();
+            assert_eq!(replica.install_bound_snapshot(&response).is_ok(), accepted);
+            if accepted {
+                assert_eq!(replica.snapshot(), Some(&cut));
+            } else {
+                assert_eq!(replica.snapshot(), before.as_ref());
+            }
+        }
+        server.join().unwrap();
+
+        let bob = arkret_wire::AccountId::new(
+            arkret_wire::DidCoreId::new("ak:did_core:web:bob.example").unwrap(),
+            arkret_wire::DidCoreId::new("ak:did_core:web:station.example").unwrap(),
+        );
+        let (other, other_server, _) = observed_client_for_account(
+            vec![serde_json::to_value(cut(8, 4, vec![])).unwrap()],
+            bob,
+            Arc::new(std::sync::atomic::AtomicBool::new(true)),
+        );
+        let before = replica.snapshot().cloned();
+        assert!(
+            replica
+                .install_bound_snapshot(&other.snapshot_head(&initial.realm_id).await.unwrap())
+                .is_err()
+        );
+        assert_eq!(replica.snapshot(), before.as_ref());
+        other_server.join().unwrap();
+        let mut unbound = crate::RealmProjectionState::default();
+        unbound.install_snapshot(initial).unwrap();
+        assert!(unbound.install_snapshot(concealed).is_err());
     }
 
     #[tokio::test]
