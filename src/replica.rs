@@ -896,8 +896,12 @@ fn compare_disclosed_rows(
         old_rows.insert(key, row);
     }
     let head_advanced = incoming.visible_stream_heads.iter().any(|next| {
-        previous.visible_stream_heads.binary_search_by(|old| old.stream_ref.cmp(&next.stream_ref))
-            .is_ok_and(|index| previous.visible_stream_heads[index].stream_position < next.stream_position)
+        previous
+            .visible_stream_heads
+            .binary_search_by(|old| old.stream_ref.cmp(&next.stream_ref))
+            .is_ok_and(|index| {
+                previous.visible_stream_heads[index].stream_position < next.stream_position
+            })
     });
     for row in &incoming.current_state_entries {
         let CurrentState::Value {
