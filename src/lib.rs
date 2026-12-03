@@ -103,7 +103,10 @@ pub use mls::{
     select_active_series_tail, select_active_series_tail_for_recipient_method,
     should_force_epoch_advance, verify_series_chain,
 };
-pub use notification_projection::{NotificationProjection, NotificationProjectionUpdate};
+pub use notification_projection::{
+    NotificationBaseline, NotificationProjection, NotificationProjectionUpdate,
+    NotificationRowChanges,
+};
 pub use outbound::{
     MemoryOutboundQueueStore, OutboundEngine, OutboundEngineOutcome, OutboundQueueStore, SendQueue,
     SendQueueItem, SendQueueSnapshot, SendQueueStatus,
