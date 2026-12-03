@@ -3,6 +3,7 @@
 //! in `replica` and is deliberately not weakened by this module.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use arkret_http_client::own_station_results::{
     BoundOwnStationResponse, OwnStationSessionSnapshot, OwnStationStateClient,
@@ -1918,9 +1919,9 @@ pub struct OwnStationAgentInteraction {
 }
 
 enum OwnStationAgentInteractionSource {
-    Snapshot(Box<BoundOwnStationResponse<RealmId, RealmStateSnapshot>>),
+    Snapshot(Arc<BoundOwnStationResponse<RealmId, RealmStateSnapshot>>),
     Exact {
-        before: Box<BoundOwnStationResponse<RealmId, RealmStateSnapshot>>,
+        before: Arc<BoundOwnStationResponse<RealmId, RealmStateSnapshot>>,
         response: Box<BoundOwnStationResponse<
             (arkret_models_collaboration::exact_current_state::ExactCurrentStateReadRequestBody, u64),
             arkret_models_collaboration::exact_current_state::ExactCurrentStateReadResponseBody,
@@ -1971,24 +1972,32 @@ pub async fn read_own_station_agent_interaction(
     agent: &arkret_wire::AccountId,
 ) -> Result<OwnStationAgentInteraction> {
     for _ in 0..3 {
-        if let Some(value) = read_agent_interaction_at_cut(client, realm, agent).await? {
+        let before = Arc::new(client.snapshot_head(realm).await?);
+        if let Some(value) = read_agent_interaction_at_cut(client, realm, agent, before).await? {
             return Ok(value);
         }
     }
     Err(protocol("ordinary Agent mode read crossed a current cut"))
 }
 
-async fn read_agent_interaction_at_cut(
+/// Read one Agent against an authenticated snapshot shared by this batch.
+/// A concurrently advancing cut returns None so the caller can retry at a new head.
+pub async fn read_agent_interaction_at_cut(
     client: &OwnStationStateClient,
     realm: &RealmId,
     agent: &arkret_wire::AccountId,
+    before: Arc<BoundOwnStationResponse<RealmId, RealmStateSnapshot>>,
 ) -> Result<Option<OwnStationAgentInteraction>> {
     use arkret_models_collaboration::agent_interaction::AgentInteractionExactCurrentSelector;
     use arkret_models_collaboration::exact_current_state::{
         ExactCurrentStateReadRequestBody, ExactCurrentStateReadResponseBody,
         ExactCurrentStateSelector,
     };
-    let before = client.snapshot_head(realm).await?;
+    if before.session() != client.session()? {
+        return Err(protocol(
+            "Agent mode snapshot belongs to a different session",
+        ));
+    }
     consume_bound_snapshot(&before, realm)?;
     let request = ExactCurrentStateReadRequestBody {
         realm_id: realm.clone(),
@@ -2001,7 +2010,7 @@ async fn read_agent_interaction_at_cut(
         before.value()?;
         return Ok(Some(OwnStationAgentInteraction {
             value,
-            source: OwnStationAgentInteractionSource::Snapshot(Box::new(before)),
+            source: OwnStationAgentInteractionSource::Snapshot(before),
         }));
     }
     let stream = CommitStreamRef::Realm {
@@ -2068,7 +2077,7 @@ async fn read_agent_interaction_at_cut(
     Ok(Some(OwnStationAgentInteraction {
         value: result.value()?.clone(),
         source: OwnStationAgentInteractionSource::Exact {
-            before: Box::new(before),
+            before,
             response: Box::new(result),
             after: Box::new(after),
         },
