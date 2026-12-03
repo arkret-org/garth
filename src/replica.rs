@@ -26,7 +26,6 @@ pub struct StreamReplica {
 #[derive(Clone, Debug, PartialEq)]
 pub struct VerifiedScanPage {
     rows: Vec<CommittedEventView>,
-    authority_context: [u8; 32],
 }
 
 /// Current rows committed by one exact signed snapshot whose head is the
@@ -86,21 +85,6 @@ pub struct RealmReplica {
 }
 
 impl RealmReplica {
-    fn authority_context(&self) -> Result<[u8; 32]> {
-        let bundle = self
-            .authority
-            .as_ref()
-            .ok_or_else(|| Error::Protocol("missing verified authority".to_owned()))?;
-        let request = self
-            .authority_request
-            .as_ref()
-            .ok_or_else(|| Error::Protocol("missing authority request".to_owned()))?;
-        let value = serde_json::to_value((request, bundle))
-            .map_err(|error| Error::Protocol(error.to_string()))?;
-        let bytes = arkret_canonical::canonical_json_bytes(&value)
-            .map_err(|error| Error::Protocol(error.to_string()))?;
-        Ok(arkret_canonical::sha256_bytes(&bytes))
-    }
     pub fn new(realm_id: RealmId) -> Self {
         Self {
             realm_id,
@@ -251,6 +235,17 @@ impl RealmReplica {
         }
         let verified = verify_realm_authority_bundle(authority, freshness, keys)
             .map_err(|error| Error::Protocol(error.to_string()))?;
+        // Personal history originates in a Human PCR. Its native H authority
+        // is private and cannot be established by a public Realm bundle.
+        if snapshot
+            .history_basis
+            .as_ref()
+            .is_some_and(|basis| matches!(basis.stream_ref, CommitStreamRef::Sidecar { .. }))
+        {
+            return Err(Error::Protocol(
+                "personal Sidecar history requires its authenticated home Station".into(),
+            ));
+        }
         validate_snapshot(snapshot, &self.realm_id)?;
         if &snapshot.snapshot_id != expected_snapshot_id || snapshot.created_at > freshness.now {
             return Err(Error::Protocol(
@@ -365,9 +360,8 @@ impl RealmReplica {
     /// lie before the caller's readable floor. The subsequent verified scan
     /// resumes after the signed head and must extend its exact Commit. A
     /// position-0 window and a window starting exactly at a nonzero readable
-    /// floor carry no basis; the latter stays preview-only. Nonempty accepted
-    /// dependencies require complete verified genesis-to-signed-head scans
-    /// under this replica's exact nonce-bound authority context.
+    /// floor carry no basis; the latter stays preview-only. A public Realm
+    /// authority bundle cannot serve as the home authority for private history.
     pub fn install_verified_floor_predecessor(
         &mut self,
         account: &arkret_wire::AccountId,
@@ -393,7 +387,12 @@ impl RealmReplica {
                 "history basis belongs to another Account".into(),
             ));
         }
-        let (freshness, keys, dependency_pages) = verification;
+        let (freshness, keys, dependencies) = verification;
+        if !dependencies.is_empty() {
+            return Err(Error::Protocol(
+                "public Realm history cannot depend on private originals".into(),
+            ));
+        }
         // Verify the whole signed object, including all visible heads and
         // rows, on an isolated replica. Only this stream's predecessor is
         // imported: another stream may name another historical snapshot and
@@ -407,14 +406,7 @@ impl RealmReplica {
             freshness,
             keys,
         )?;
-        self.finish_floor_predecessor(
-            candidate,
-            stream_ref,
-            basis,
-            floor,
-            snapshot,
-            dependency_pages,
-        )
+        self.finish_floor_predecessor(candidate, stream_ref, basis, floor, snapshot)
     }
 
     fn finish_floor_predecessor(
@@ -424,7 +416,6 @@ impl RealmReplica {
         basis: &StreamWindowStartBasis,
         floor: &ReadableFloor,
         snapshot: &RealmStateSnapshot,
-        dependency_pages: &BTreeMap<CommitStreamRef, Vec<VerifiedScanPage>>,
     ) -> Result<VerifiedFloorSnapshot> {
         snapshot
             .validate_purpose()
@@ -452,7 +443,17 @@ impl RealmReplica {
             .ok_or_else(|| Error::Protocol("snapshot omits the floor stream head".to_owned()))?;
         let anchored = basis.anchor_position == head.stream_position
             && basis.anchor_commit_ref == head.commit_id
-            && floor.oldest_position <= head.stream_position;
+            && floor.oldest_position <= head.stream_position
+            && (floor.oldest_position != head.stream_position
+                || floor.floor_commit_id == head.commit_id)
+            && snapshot
+                .retention_and_history_floor
+                .stream_floors
+                .iter()
+                .any(|signed| {
+                    signed.stream_ref == *stream_ref
+                        && signed.oldest_position == floor.oldest_position
+                });
         if !anchored
             || basis.snapshot_ref != snapshot.snapshot_id
             || basis.governance_generation != snapshot.governance_generation
@@ -465,71 +466,6 @@ impl RealmReplica {
             return Err(Error::Protocol(
                 "floor snapshot cannot replace an established verified stream head".to_owned(),
             ));
-        }
-        for dependency in basis.accepted_dependency_refs.iter().flatten() {
-            if dependency.stream_ref == *stream_ref
-                || dependency.stream_ref.realm_id() != &self.realm_id
-            {
-                return Err(Error::Protocol(
-                    "floor dependency names the wrong stream or Realm".to_owned(),
-                ));
-            }
-            let signed_head = snapshot
-                .visible_stream_heads
-                .iter()
-                .find(|head| head.stream_ref == dependency.stream_ref)
-                .ok_or_else(|| {
-                    Error::Protocol("floor dependency has no signed stream head".to_owned())
-                })?;
-            let pages = dependency_pages
-                .get(&dependency.stream_ref)
-                .ok_or_else(|| {
-                    Error::Protocol("floor dependency has no verified scan".to_owned())
-                })?;
-            let authority_context = self.authority_context()?;
-            if pages
-                .iter()
-                .any(|page| page.authority_context != authority_context)
-            {
-                return Err(Error::Protocol(
-                    "floor dependency uses another authority context".to_owned(),
-                ));
-            }
-            let mut previous: Option<(arkret_wire::RealmCommitId, u64)> = None;
-            let mut found = false;
-            let mut reached_head = false;
-            for row in pages.iter().flat_map(|page| page.rows()) {
-                let commit = row.commit();
-                let expected_position = match &previous {
-                    Some((_, position)) => position.checked_add(1).ok_or_else(|| {
-                        Error::Protocol("floor dependency position overflow".to_owned())
-                    })?,
-                    None => 0,
-                };
-                if commit.realm_id != self.realm_id
-                    || commit.stream_ref != dependency.stream_ref
-                    || commit.stream_position != expected_position
-                    || commit.previous_commit_ref != previous.as_ref().map(|(id, _)| id.clone())
-                    || commit.governance_generation > basis.governance_generation
-                {
-                    return Err(Error::Protocol(
-                        "floor dependency scan is not a verified prefix".to_owned(),
-                    ));
-                }
-                if commit.stream_position == dependency.stream_position {
-                    found = matches!(row, CommittedEventView::Full(_)) && dependency.matches(row);
-                }
-                if commit.stream_position == signed_head.stream_position {
-                    reached_head = commit.commit_id == signed_head.commit_id;
-                    break;
-                }
-                previous = Some((commit.commit_id.clone(), commit.stream_position));
-            }
-            if !found || !reached_head {
-                return Err(Error::Protocol(
-                    "floor dependency is not in the signed accepted prefix".to_owned(),
-                ));
-            }
         }
         let predecessor = candidate
             .verified_streams
@@ -714,7 +650,6 @@ impl RealmReplica {
             };
             result.map_err(|error| Error::Protocol(error.to_string()))?;
         }
-        let authority_context = self.authority_context()?;
         let accepted = outcome.committed_events;
         let replica = self
             .verified_streams
@@ -731,10 +666,7 @@ impl RealmReplica {
             });
         }
         replica.items.extend(accepted.iter().cloned());
-        Ok(VerifiedScanPage {
-            rows: accepted,
-            authority_context,
-        })
+        Ok(VerifiedScanPage { rows: accepted })
     }
 
     /// The locally verified tail for one independent stream. Shape-only
@@ -1118,19 +1050,29 @@ pub(crate) fn validate_snapshot(snapshot: &RealmStateSnapshot, realm_id: &RealmI
                 (selector, source_stream_ref, revision)
             }
         };
-        if source_stream_ref.realm_id() != realm_id
-            || snapshot
-                .visible_stream_heads
-                .iter()
-                .find(|head| &head.stream_ref == source_stream_ref)
-                .is_none_or(|head| {
-                    revision.stream_position > head.stream_position
-                        || (revision.stream_position == head.stream_position
-                            && revision.commit_id != head.commit_id)
+        let covering_head = snapshot
+            .visible_stream_heads
+            .iter()
+            .find(|head| &head.stream_ref == source_stream_ref);
+        // validate_purpose has already matched the complete signed dependency
+        // set to the target definition and rejected any extraneous sources.
+        let covered = match covering_head {
+            Some(head) => {
+                revision.stream_position < head.stream_position
+                    || (revision.stream_position == head.stream_position
+                        && revision.commit_id == head.commit_id)
+            }
+            None => snapshot.history_basis.as_ref().is_some_and(|basis| {
+                basis.accepted_dependency_refs.iter().any(|dependency| {
+                    &dependency.stream_ref == source_stream_ref
+                        && dependency.commit_id == revision.commit_id
+                        && dependency.stream_position == revision.stream_position
                 })
-        {
+            }),
+        };
+        if source_stream_ref.realm_id() != realm_id || !covered {
             return Err(Error::Protocol(
-                "Realm snapshot current row has no visible covering stream head".to_owned(),
+                "Realm snapshot current row has no signed source coverage".to_owned(),
             ));
         }
         // One stream position names exactly one accepted Commit.
@@ -1617,6 +1559,8 @@ mod tests {
         );
         let history_account = genesis.actor_id.as_account_id().unwrap().clone();
         snapshot.purpose = arkret_wire::RealmSnapshotPurpose::StreamHistory;
+        snapshot.retention_and_history_floor.stream_floors[0].oldest_position =
+            snapshot_head.stream_position;
         snapshot.history_basis = Some(arkret_wire::RealmSnapshotHistoryBasis {
             account_id: history_account.clone(),
             stream_ref: stream_ref.clone(),
@@ -1640,6 +1584,7 @@ mod tests {
             floor_reason: ReadableFloorReason::MembershipJoin,
         };
         let mut current_snapshot = snapshot.clone();
+        current_snapshot.retention_and_history_floor.stream_floors[0].oldest_position = 0;
         let genesis_head = CommitStreamHead {
             stream_ref: stream_ref.clone(),
             stream_position: 0,
@@ -1774,479 +1719,99 @@ mod tests {
             prefix_replica.verified_head(&stream_ref),
             Some(&genesis_head)
         );
-        let first_sidecar = arkret_wire::SidecarId::from_event_id(&ordinary.event_id);
-        let first_private_stream = CommitStreamRef::Sidecar {
+        let mut multi_replica = replica.fork_verified_authority().unwrap();
+        let mut multi = snapshot.clone();
+        multi.purpose = arkret_wire::RealmSnapshotPurpose::FullRecovery;
+        multi.history_basis = None;
+        // A valid signature by a project governor cannot turn a collaboration
+        // Realm (even at epoch zero on the same Station) into a Human PCR.
+        let target = CommitStreamRef::Sidecar {
             realm_id: realm_id.clone(),
-            sidecar_id: first_sidecar.clone(),
+            sidecar_id: arkret_wire::SidecarId::from_event_id(&ordinary.event_id),
         };
-        let first_private_head = CommitStreamHead {
-            stream_ref: first_private_stream.clone(),
-            stream_position: 0,
-            commit_id: arkret_wire::RealmCommitId::from_digest([0x44; 32]),
+        let target_head = CommitStreamHead {
+            stream_ref: target.clone(),
+            stream_position: 1,
+            commit_id: arkret_wire::RealmCommitId::from_digest([0x41; 32]),
         };
-        let sidecar_stream = CommitStreamRef::Sidecar {
-            realm_id: realm_id.clone(),
-            sidecar_id: arkret_wire::SidecarId::from_event_id(&genesis.event_id),
-        };
-        let sidecar_head = CommitStreamHead {
-            stream_ref: sidecar_stream.clone(),
-            stream_position: 0,
-            commit_id: arkret_wire::RealmCommitId::from_digest([0x55; 32]),
-        };
-        let first_private_row = CurrentState::Value {
-            selector: arkret_wire::CurrentSelector::MlsGroup {
-                scope_ref: first_private_stream.scope_ref(),
-            },
-            source_stream_ref: first_private_stream.clone(),
-            revision: arkret_wire::CurrentRevision {
-                commit_id: first_private_head.commit_id.clone(),
-                stream_position: 0,
-            },
-            value: serde_json::json!({"state": "active"}),
-        };
-        let genesis_ref = arkret_wire::CommittedEventRef {
-            event_id: genesis.event_id.clone(),
-            commit_id: genesis_commit.commit_id.clone(),
-            stream_ref: stream_ref.clone(),
-            stream_position: 0,
-        };
-        let parent_member = CurrentState::Value {
-            selector: arkret_wire::CurrentSelector::MemberState {
-                actor_id: genesis.actor_id.clone(),
-            },
-            source_stream_ref: stream_ref.clone(),
-            revision: arkret_wire::CurrentRevision {
-                commit_id: genesis_commit.commit_id.clone(),
-                stream_position: 0,
-            },
-            value: serde_json::json!({"membership":"join"}),
-        };
-        let parent_first_private = CurrentState::Value {
-            selector: arkret_wire::CurrentSelector::Sidecar {
-                sidecar_id: first_sidecar.clone(),
-            },
-            source_stream_ref: stream_ref.clone(),
-            revision: arkret_wire::CurrentRevision {
-                commit_id: genesis_commit.commit_id.clone(),
-                stream_position: 0,
-            },
-            value: serde_json::json!({"state":"active"}),
-        };
-        let mut multi = current_snapshot.clone();
-        multi.visible_stream_heads.push(first_private_head.clone());
+        let mut forged = snapshot.clone();
+        forged.history_basis.as_mut().unwrap().stream_ref = target.clone();
+        sign_snapshot(&mut forged);
+        let before = multi_replica.clone();
+        let error = multi_replica
+            .install_verified_snapshot_heads(&forged, &forged.snapshot_id, &freshness, &keys)
+            .unwrap_err();
+        assert!(error.to_string().contains("authenticated home Station"));
+        assert_eq!(multi_replica, before);
+        multi.visible_stream_heads.push(target_head.clone());
         multi
             .retention_and_history_floor
             .stream_floors
             .push(arkret_wire::StreamHistoryFloor {
-                stream_ref: first_private_stream.clone(),
+                stream_ref: target.clone(),
                 oldest_position: 0,
             });
-        multi.current_state_entries = vec![
-            parent_member.clone(),
-            parent_first_private,
-            first_private_row.clone(),
-        ];
-        multi.history_basis = Some(arkret_wire::RealmSnapshotHistoryBasis {
-            account_id: history_account.clone(),
-            stream_ref: first_private_stream.clone(),
-            anchor_position: 0,
-            anchor_commit_ref: first_private_head.commit_id.clone(),
-            accepted_dependency_refs: vec![genesis_ref.clone()],
-        });
+        multi
+            .visible_stream_heads
+            .sort_by(|a, b| a.stream_ref.cmp(&b.stream_ref));
+        // Full recovery still installs the other independently signed heads.
         sign_snapshot(&mut multi);
-        let first_private_basis = StreamWindowStartBasis {
-            anchor_position: 0,
-            anchor_commit_ref: first_private_head.commit_id.clone(),
-            snapshot_ref: multi.snapshot_id.clone(),
-            governance_generation: multi.governance_generation,
-            accepted_dependency_refs: Some(vec![genesis_ref.clone()]),
-        };
-        let first_private_floor = ReadableFloor {
-            oldest_position: 0,
-            floor_commit_id: first_private_head.commit_id.clone(),
-            floor_reason: ReadableFloorReason::StreamStart,
-        };
-        let mut dependency_replica = replica.fork_verified_authority().unwrap();
-        let genesis_page = dependency_replica
-            .apply_verified_scan(
-                &StreamScanRequestBody {
-                    realm_id: realm_id.clone(),
-                    stream_ref: stream_ref.clone(),
-                    direction: StreamScanDirection::After(None),
-                    limit: 2,
-                },
-                StreamScanResponseBody {
-                    committed_events: vec![CommittedEventView::Full(CommittedEventFullView {
-                        commit: genesis_commit.clone(),
-                        event: genesis.clone(),
-                    })],
-                    readable_floor: Some(prefix_floor.clone()),
-                    truncated: true,
-                },
-                &freshness,
-                &keys,
-            )
+        multi_replica
+            .install_verified_current_snapshot_heads(&multi, &freshness, &keys)
             .unwrap();
-        let ordinary_page = dependency_replica
+        let scoped_event = arkret_wire::test_support::raw_event_at(
+            EventKind::MessageCreate.as_str(),
+            target.scope_ref(),
+            history_account.principal_id.clone(),
+            history_account.station_id.clone(),
+            crate::test_fixtures::message_payload(91),
+            now - Duration::seconds(1),
+        )
+        .unwrap();
+        let scoped_event = arkret_test_kit::sign_verifiable_event(
+            scoped_event,
+            &producer,
+            arkret_canonical::DigestSuite::Sha256,
+        )
+        .unwrap()
+        .event()
+        .clone();
+        let mut successor = crate::test_fixtures::commit(91, &scoped_event, target.clone(), 2);
+        successor.authority_ref = genesis_commit.authority_ref.clone();
+        successor.previous_commit_ref = Some(target_head.commit_id);
+        let successor = seal(successor, &route.signing_key);
+        multi_replica
             .apply_verified_scan(
                 &StreamScanRequestBody {
                     realm_id: realm_id.clone(),
-                    stream_ref: stream_ref.clone(),
-                    direction: StreamScanDirection::After(Some(0)),
+                    stream_ref: target.clone(),
+                    direction: StreamScanDirection::After(Some(1)),
                     limit: 1,
                 },
                 StreamScanResponseBody {
                     committed_events: vec![CommittedEventView::Full(CommittedEventFullView {
-                        commit: ordinary_commit.clone(),
-                        event: ordinary.clone(),
+                        commit: successor.clone(),
+                        event: scoped_event,
                     })],
-                    readable_floor: Some(prefix_floor.clone()),
+                    readable_floor: Some(ReadableFloor {
+                        oldest_position: 0,
+                        floor_commit_id: arkret_wire::RealmCommitId::from_digest([0x40; 32]),
+                        floor_reason: ReadableFloorReason::StreamStart,
+                    }),
                     truncated: false,
                 },
                 &freshness,
                 &keys,
             )
             .unwrap();
-        let proof = BTreeMap::from([(
-            stream_ref.clone(),
-            vec![genesis_page.clone(), ordinary_page.clone()],
-        )]);
-        let accepted_ref = arkret_wire::CommittedEventRef {
-            event_id: ordinary.event_id.clone(),
-            commit_id: ordinary_commit.commit_id.clone(),
-            stream_ref: stream_ref.clone(),
-            stream_position: 1,
-        };
-        let mut dependency_snapshot = multi.clone();
-        dependency_snapshot.visible_stream_heads[0] = snapshot_head.clone();
-        dependency_snapshot
-            .history_basis
-            .as_mut()
-            .unwrap()
-            .accepted_dependency_refs = vec![accepted_ref.clone()];
-        for row in &mut dependency_snapshot.current_state_entries {
-            let CurrentState::Value {
-                source_stream_ref,
-                revision,
-                ..
-            } = row;
-            if source_stream_ref == &stream_ref {
-                revision.commit_id = ordinary_commit.commit_id.clone();
-                revision.stream_position = 1;
-            }
-        }
-        sign_snapshot(&mut dependency_snapshot);
-        let mut dependent_basis = first_private_basis.clone();
-        dependent_basis.snapshot_ref = dependency_snapshot.snapshot_id.clone();
-        dependent_basis.accepted_dependency_refs = Some(vec![accepted_ref.clone()]);
-        let mut dependency_install = replica.clone();
-        dependency_install
-            .install_verified_floor_predecessor(
-                &history_account,
-                &first_private_stream,
-                &dependent_basis,
-                &first_private_floor,
-                &dependency_snapshot,
-                (&freshness, &keys, &proof),
-            )
-            .unwrap();
         assert_eq!(
-            dependency_install.verified_head(&first_private_stream),
-            Some(&first_private_head)
-        );
-        for wrong in [
-            {
-                let mut value = accepted_ref.clone();
-                value.commit_id = arkret_wire::RealmCommitId::from_digest([0xee; 32]);
-                value
-            },
-            {
-                let mut value = accepted_ref.clone();
-                value.stream_position = 0;
-                value
-            },
-            {
-                let mut value = accepted_ref.clone();
-                value.stream_ref = first_private_stream.clone();
-                value
-            },
-        ] {
-            let mut basis = first_private_basis.clone();
-            basis.snapshot_ref = dependency_snapshot.snapshot_id.clone();
-            basis.accepted_dependency_refs = Some(vec![wrong.clone()]);
-            let mut candidate = replica.clone();
-            let before = candidate.clone();
-            assert!(
-                candidate
-                    .install_verified_floor_predecessor(
-                        &history_account,
-                        &first_private_stream,
-                        &basis,
-                        &first_private_floor,
-                        &multi,
-                        (&freshness, &keys, &proof),
-                    )
-                    .is_err()
-            );
-            assert_eq!(candidate, before);
-        }
-        let short_proof = BTreeMap::from([(stream_ref.clone(), vec![genesis_page])]);
-        assert!(
-            replica
-                .clone()
-                .install_verified_floor_predecessor(
-                    &history_account,
-                    &first_private_stream,
-                    &dependent_basis,
-                    &first_private_floor,
-                    &dependency_snapshot,
-                    (&freshness, &keys, &short_proof),
-                )
-                .is_err()
-        );
-        let mut wrong_context = proof.clone();
-        wrong_context.get_mut(&stream_ref).unwrap()[0].authority_context = [0xff; 32];
-        assert!(
-            replica
-                .clone()
-                .install_verified_floor_predecessor(
-                    &history_account,
-                    &first_private_stream,
-                    &dependent_basis,
-                    &first_private_floor,
-                    &dependency_snapshot,
-                    (&freshness, &keys, &wrong_context),
-                )
-                .is_err()
-        );
-        let mut multi_replica = replica.clone();
-        let mut invented_dependency = first_private_basis.clone();
-        invented_dependency.accepted_dependency_refs = Some(vec![arkret_wire::CommittedEventRef {
-            event_id: genesis.event_id.clone(),
-            commit_id: arkret_wire::RealmCommitId::from_digest([0xee; 32]),
-            stream_ref: stream_ref.clone(),
-            stream_position: 999,
-        }]);
-        let before_dependency = multi_replica.clone();
-        assert!(
-            multi_replica
-                .install_verified_floor_predecessor(
-                    &history_account,
-                    &first_private_stream,
-                    &invented_dependency,
-                    &first_private_floor,
-                    &dependency_snapshot,
-                    (&freshness, &keys, &BTreeMap::new()),
-                )
-                .is_err()
-        );
-        assert_eq!(multi_replica, before_dependency);
-        let first_private_slice = multi_replica
-            .install_verified_floor_predecessor(
-                &history_account,
-                &first_private_stream,
-                &first_private_basis,
-                &first_private_floor,
-                &multi,
-                (&freshness, &keys, &proof),
-            )
-            .unwrap();
-        assert_eq!(first_private_slice.rows(), &[first_private_row]);
-        assert_eq!(
-            multi_replica.verified_head(&first_private_stream),
-            Some(&first_private_head)
-        );
-        assert_eq!(multi_replica.verified_head(&stream_ref), None);
-        assert_eq!(multi_replica.verified_head(&sidecar_stream), None);
-        let mut sidecar_snapshot = current_snapshot.clone();
-        sidecar_snapshot
-            .visible_stream_heads
-            .push(sidecar_head.clone());
-        sidecar_snapshot
-            .retention_and_history_floor
-            .stream_floors
-            .push(arkret_wire::StreamHistoryFloor {
-                stream_ref: sidecar_stream.clone(),
-                oldest_position: 0,
-            });
-        let CommitStreamRef::Sidecar { sidecar_id, .. } = &sidecar_stream else {
-            unreachable!()
-        };
-        sidecar_snapshot.current_state_entries = vec![
-            parent_member,
-            CurrentState::Value {
-                selector: arkret_wire::CurrentSelector::Sidecar {
-                    sidecar_id: sidecar_id.clone(),
-                },
-                source_stream_ref: stream_ref.clone(),
-                revision: arkret_wire::CurrentRevision {
-                    commit_id: genesis_commit.commit_id.clone(),
-                    stream_position: 0,
-                },
-                value: serde_json::json!({"state":"active"}),
-            },
-        ];
-        sidecar_snapshot.history_basis = Some(arkret_wire::RealmSnapshotHistoryBasis {
-            account_id: history_account.clone(),
-            stream_ref: sidecar_stream.clone(),
-            anchor_position: 0,
-            anchor_commit_ref: sidecar_head.commit_id.clone(),
-            accepted_dependency_refs: vec![genesis_ref.clone()],
-        });
-        sign_snapshot(&mut sidecar_snapshot);
-        let sidecar_slice = multi_replica
-            .install_verified_floor_predecessor(
-                &history_account,
-                &sidecar_stream,
-                &StreamWindowStartBasis {
-                    anchor_position: 0,
-                    anchor_commit_ref: sidecar_head.commit_id.clone(),
-                    snapshot_ref: sidecar_snapshot.snapshot_id.clone(),
-                    governance_generation: sidecar_snapshot.governance_generation,
-                    accepted_dependency_refs: Some(vec![genesis_ref.clone()]),
-                },
-                &ReadableFloor {
-                    oldest_position: 0,
-                    floor_commit_id: sidecar_head.commit_id.clone(),
-                    floor_reason: ReadableFloorReason::StreamStart,
-                },
-                &sidecar_snapshot,
-                (&freshness, &keys, &proof),
-            )
-            .unwrap();
-        assert!(sidecar_slice.rows().is_empty());
-        assert_eq!(
-            multi_replica.verified_head(&sidecar_stream),
-            Some(&sidecar_head)
-        );
-        let mut realm_basis = prefix_basis.clone();
-        realm_basis.snapshot_ref = current_snapshot.snapshot_id.clone();
-        let realm_slice = multi_replica
-            .install_verified_floor_predecessor(
-                &history_account,
-                &stream_ref,
-                &realm_basis,
-                &prefix_floor,
-                &current_snapshot,
-                (&freshness, &keys, &BTreeMap::new()),
-            )
-            .unwrap();
-        assert_eq!(realm_slice.rows(), signed_rows);
-        assert_eq!(
-            multi_replica.verified_head(&first_private_stream),
-            Some(&first_private_head)
-        );
-        assert_eq!(
-            multi_replica.verified_head(&sidecar_stream),
-            Some(&sidecar_head)
+            multi_replica.verified_head(&target).unwrap().commit_id,
+            successor.commit_id
         );
         assert_eq!(
             multi_replica.verified_head(&stream_ref),
-            Some(&genesis_head)
+            Some(&snapshot_head)
         );
-        for (seed, scoped_stream, scoped_floor) in [
-            (
-                0x45,
-                first_private_stream.clone(),
-                first_private_floor.clone(),
-            ),
-            (
-                0x56,
-                sidecar_stream.clone(),
-                ReadableFloor {
-                    oldest_position: 0,
-                    floor_commit_id: sidecar_head.commit_id.clone(),
-                    floor_reason: ReadableFloorReason::StreamStart,
-                },
-            ),
-        ] {
-            let scoped_scope = match &scoped_stream {
-                CommitStreamRef::Sidecar {
-                    realm_id,
-                    sidecar_id,
-                } => ScopeRef::Sidecar {
-                    realm_id: realm_id.clone(),
-                    sidecar_id: sidecar_id.clone(),
-                },
-                _ => unreachable!(),
-            };
-            let scoped_event = arkret_wire::test_support::raw_event_at(
-                EventKind::MessageCreate.as_str(),
-                scoped_scope,
-                arkret_wire::DidCoreId::new("ak:did_core:web:founder.example").unwrap(),
-                project_did_to_core_id(&Did::new("did:web:station-a.example").unwrap()).unwrap(),
-                crate::test_fixtures::message_payload(seed),
-                now - Duration::seconds(1),
-            )
-            .unwrap();
-            let scoped_event = arkret_test_kit::sign_verifiable_event(
-                scoped_event,
-                &producer,
-                arkret_canonical::DigestSuite::Sha256,
-            )
-            .unwrap()
-            .event()
-            .clone();
-            let mut scoped_commit =
-                crate::test_fixtures::commit(seed, &scoped_event, scoped_stream.clone(), 1);
-            scoped_commit.authority_ref =
-                RealmCommitAuthorityRef::GenesisOrChangeEvent(genesis.event_id.clone());
-            scoped_commit.previous_commit_ref = Some(scoped_floor.floor_commit_id.clone());
-            let scoped_commit = seal(scoped_commit, &route.signing_key);
-            let page = multi_replica
-                .apply_verified_scan(
-                    &StreamScanRequestBody {
-                        realm_id: realm_id.clone(),
-                        stream_ref: scoped_stream.clone(),
-                        direction: StreamScanDirection::After(Some(0)),
-                        limit: 1,
-                    },
-                    StreamScanResponseBody {
-                        committed_events: vec![CommittedEventView::Full(CommittedEventFullView {
-                            commit: scoped_commit.clone(),
-                            event: scoped_event,
-                        })],
-                        readable_floor: Some(scoped_floor.clone()),
-                        truncated: false,
-                    },
-                    &freshness,
-                    &keys,
-                )
-                .unwrap();
-            assert_eq!(page.rows()[0].commit().commit_id, scoped_commit.commit_id);
-            if scoped_stream == first_private_stream {
-                let verified_tail = dependency_install
-                    .apply_verified_scan(
-                        &StreamScanRequestBody {
-                            realm_id: realm_id.clone(),
-                            stream_ref: first_private_stream.clone(),
-                            direction: StreamScanDirection::After(Some(0)),
-                            limit: 1,
-                        },
-                        StreamScanResponseBody {
-                            committed_events: page.rows().to_vec(),
-                            readable_floor: Some(scoped_floor.clone()),
-                            truncated: false,
-                        },
-                        &freshness,
-                        &keys,
-                    )
-                    .unwrap();
-                assert_eq!(verified_tail.rows().len(), 1);
-                assert_eq!(
-                    dependency_install
-                        .verified_head(&first_private_stream)
-                        .map(|head| head.stream_position),
-                    Some(1)
-                );
-            }
-            assert_eq!(
-                multi_replica
-                    .verified_head(&scoped_stream)
-                    .map(|head| head.stream_position),
-                Some(1)
-            );
-        }
         let prefix_tail = StreamScanRequestBody {
             realm_id: realm_id.clone(),
             stream_ref: stream_ref.clone(),

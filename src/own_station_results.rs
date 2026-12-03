@@ -8,6 +8,7 @@ use std::sync::Arc;
 use arkret_http_client::own_station_results::{
     BoundOwnStationResponse, OwnStationSessionSnapshot, OwnStationStateClient,
 };
+use arkret_models_collaboration::agent_sidecar::SidecarHistorySnapshotExt as _;
 use arkret_models_collaboration::authority_commit::{
     SelfAuthoritySubmitRequestBody, SelfAuthoritySubmitResponseBody,
 };
@@ -64,6 +65,58 @@ pub async fn read_window_dependency(
     let response = client.committed_event_get(&reference.event_id).await?;
     let response = consume_bound_event(client, reference, response).await?;
     Ok(OwnStationWindowDependency { response })
+}
+
+/// Read the one PCR original explicitly covered by this recipient's signed
+/// history basis. It confers no scan capability on the source stream.
+pub(crate) async fn read_sidecar_history_create(
+    client: &OwnStationStateClient,
+    snapshot: &BoundOwnStationResponse<(RealmId, RealmSnapshotId), RealmStateSnapshot>,
+    reference: &CommittedEventRef,
+) -> Result<OwnStationWindowDependency> {
+    let signed = snapshot.value()?;
+    if snapshot.session() != client.session()?
+        || signed.history_basis.as_ref().is_none_or(|basis| {
+            &basis.account_id != snapshot.session().account_id()
+                || !matches!(basis.stream_ref, CommitStreamRef::Sidecar { .. })
+                || basis.accepted_dependency_refs.as_slice() != std::slice::from_ref(reference)
+        })
+    {
+        return Err(protocol(
+            "private creation reference is outside the signed history basis",
+        ));
+    }
+    let response = client.committed_event_get(&reference.event_id).await?;
+    let dependency = OwnStationWindowDependency { response };
+    if dependency.session()? != snapshot.session()
+        || dependency.response.request() != &reference.event_id
+    {
+        return Err(protocol(
+            "private creation original belongs to another request or session",
+        ));
+    }
+    let row = dependency.response.value()?;
+    if !reference.matches(row) || !matches!(row, CommittedEventView::Full(_)) {
+        return Err(protocol(
+            "ordinary exact Event differs from requested original",
+        ));
+    }
+    signed
+        .validate_sidecar_history_create(dependency.full()?)
+        .map_err(|error| protocol(&error.to_string()))?;
+    // Only the controller's signed cut also covers a readable PCR head and floor.
+    if signed
+        .visible_stream_heads
+        .iter()
+        .any(|head| head.stream_ref == reference.stream_ref)
+    {
+        verify_get_candidate(client, reference, row, OriginalSource::SidecarHistoryCreate).await?;
+    } else {
+        verify_row_from_source(client, row, OriginalSource::SidecarHistoryCreate).await?;
+    }
+    snapshot.value()?;
+    dependency.response.value()?;
+    Ok(dependency)
 }
 
 /// Resolve a cited Event id through its original stream row and native
@@ -160,6 +213,7 @@ pub struct OwnStationReplica {
     current_heads: BTreeMap<CommitStreamRef, CommitStreamHead>,
     generations: BTreeMap<CommitStreamRef, u64>,
     complete_sidecar_heads: BTreeMap<CommitStreamRef, CommitStreamHead>,
+    history_floors: BTreeMap<CommitStreamRef, ReadableFloor>,
     snapshot: Option<RealmStateSnapshot>,
     call_axis_stamps: BTreeMap<Vec<u8>, (CommitStreamRef, arkret_wire::CurrentRevision, String)>,
 }
@@ -173,6 +227,7 @@ impl OwnStationReplica {
             current_heads: BTreeMap::new(),
             generations: BTreeMap::new(),
             complete_sidecar_heads: BTreeMap::new(),
+            history_floors: BTreeMap::new(),
             snapshot: None,
             call_axis_stamps: BTreeMap::new(),
         }
@@ -394,6 +449,16 @@ impl OwnStationReplica {
         }
         verify_row_from_source(client, row, OriginalSource::Ordinary).await?;
         self.check_head(row.commit())?;
+        // A re-read durable private head can resume the same authorized target
+        // above its floor without loading an unrelated Realm current snapshot.
+        if self.snapshot.is_none()
+            && matches!(expected.stream_ref, CommitStreamRef::Sidecar { .. })
+            && row.commit().governance_generation == 0
+            && let Some(floor) = &outcome.readable_floor
+        {
+            self.history_floors
+                .insert(expected.stream_ref.clone(), floor.clone());
+        }
         self.generations.insert(
             expected.stream_ref.clone(),
             row.commit().governance_generation,
@@ -438,7 +503,7 @@ impl OwnStationReplica {
                 "withheld anchor cannot supply an MLS historical base",
             ));
         }
-        verify_get_candidate(client, expected, row).await?;
+        verify_get_candidate(client, expected, row, OriginalSource::Ordinary).await?;
         let commit = row.commit();
         if commit.realm_id != self.realm_id {
             return Err(protocol("ordinary anchor belongs to another Realm"));
@@ -511,6 +576,12 @@ impl OwnStationReplica {
             .get(&request.stream_ref)
             .copied()
             .unwrap_or(0);
+        let historical_floor = self.history_floors.get(&request.stream_ref);
+        if historical_floor
+            .is_some_and(|expected| outcome.readable_floor.as_ref() != Some(expected))
+        {
+            return Err(protocol("historical scan no longer has the admitted floor"));
+        }
         let cap = if let Some(snapshot) = &self.snapshot {
             let cap = snapshot
                 .visible_stream_heads
@@ -534,10 +605,11 @@ impl OwnStationReplica {
             }
             Some((cap, snapshot.governance_generation))
         } else {
-            if outcome
-                .readable_floor
-                .as_ref()
-                .is_some_and(|floor| floor.oldest_position > 0)
+            if historical_floor.is_none()
+                && outcome
+                    .readable_floor
+                    .as_ref()
+                    .is_some_and(|floor| floor.oldest_position > 0)
             {
                 return Err(protocol("limited history requires an exact snapshot basis"));
             }
@@ -548,6 +620,9 @@ impl OwnStationReplica {
             if commit.stream_position != position
                 || commit.previous_commit_ref != previous_id
                 || commit.governance_generation < generation
+                || (historical_floor.is_some()
+                    && matches!(request.stream_ref, CommitStreamRef::Sidecar { .. })
+                    && commit.governance_generation != 0)
             {
                 return Err(protocol(
                     "ordinary scan has a fork, gap, mixed generation or rollback",
@@ -773,6 +848,8 @@ impl OwnStationReplica {
         if target.commit_id != basis.anchor_commit_ref
             || target.stream_position != basis.anchor_position
             || floor.oldest_position > target.stream_position
+            || (floor.oldest_position == target.stream_position
+                && floor.floor_commit_id != target.commit_id)
             || !snapshot
                 .retention_and_history_floor
                 .stream_floors
@@ -784,49 +861,33 @@ impl OwnStationReplica {
         {
             return Err(protocol("ordinary floor basis mixes head, floor or stream"));
         }
-        for dependency in basis.accepted_dependency_refs.iter().flatten() {
-            if dependency.stream_ref == *stream_ref
-                || dependency.stream_ref.realm_id() != &self.realm_id
-            {
-                return Err(protocol("floor dependency has wrong scope"));
-            }
-            let cap = snapshot
-                .visible_stream_heads
-                .iter()
-                .find(|head| head.stream_ref == dependency.stream_ref)
-                .ok_or_else(|| protocol("dependency has no current covering head"))?;
+        if dependencies.len() != signed.accepted_dependency_refs.len() {
+            return Err(protocol(
+                "history dependencies differ from the signed basis",
+            ));
+        }
+        for dependency in &signed.accepted_dependency_refs {
             let original = dependencies
                 .get(dependency)
-                .ok_or_else(|| protocol("floor dependency lacks original accepted history"))?;
-            let row = original.response.value()?;
-            let commit = row.commit();
-            if original.response.session() != response.session()
+                .ok_or_else(|| protocol("floor dependency lacks its accepted original"))?;
+            if original.session()? != response.session()
                 || original.response.request() != &dependency.event_id
-                || !dependency.matches(row)
-                || !matches!(row, CommittedEventView::Full(_))
-                || commit.governance_generation > basis.governance_generation
-                || commit.stream_position > cap.stream_position
-                || (commit.stream_position == cap.stream_position
-                    && commit.commit_id != cap.commit_id)
-                || !snapshot
-                    .retention_and_history_floor
-                    .stream_floors
-                    .iter()
-                    .any(|floor| {
-                        floor.stream_ref == dependency.stream_ref
-                            && floor.oldest_position <= commit.stream_position
-                    })
             {
                 return Err(protocol(
-                    "floor dependency is not covered by its exact snapshot",
+                    "history dependency belongs to another session or request",
                 ));
             }
+            snapshot
+                .validate_sidecar_history_create(original.full()?)
+                .map_err(|error| protocol(&error.to_string()))?;
         }
         response.value()?;
         self.context = Some(ReplicaContext::Session(response.session().clone()));
         self.generations
             .insert(stream_ref.clone(), snapshot.governance_generation);
         self.heads.insert(stream_ref.clone(), target.clone());
+        self.history_floors
+            .insert(stream_ref.clone(), floor.clone());
         Ok(OwnStationFloorSnapshot {
             response,
             stream_ref: stream_ref.clone(),
@@ -885,6 +946,9 @@ enum OriginalSource {
     // An actual Full scan row of the recipient's independently registered PCR.
     // Its original self-admission fact remains holder-private at the Station.
     HumanPcrHistory,
+    // A Full Human create selected by the recipient's signed Sidecar definition.
+    // Its native PCR authorization may predate ordinary signer-fact digests.
+    SidecarHistoryCreate,
     BoundSelfAgentPcrGenesis,
     BoundSelfAgentPcrController,
 }
@@ -1189,7 +1253,9 @@ fn verify_original_signer(
                 // accepted_at belongs to authorization_ref, not the target Event's Commit.
                 if matches!(
                     original.source,
-                    OriginalSource::BoundSelfHumanPcr | OriginalSource::HumanPcrHistory
+                    OriginalSource::BoundSelfHumanPcr
+                        | OriginalSource::HumanPcrHistory
+                        | OriginalSource::SidecarHistoryCreate
                 ) && (key.authorization_ref.stream_ref != full.commit.stream_ref
                     || key.governance_generation != 0)
                 {
@@ -1197,27 +1263,29 @@ fn verify_original_signer(
                         "Human PCR original lacks same-PCR authorization at its original generation",
                     ));
                 }
-                if let Some(human) = original
-                    .human
-                    .as_ref()
-                    .filter(|_| original.source == OriginalSource::Ordinary)
-                {
-                    let fact = arkret_models_collaboration::authority_commit::AccountDeviceHistoricalSignerFact {
-                    event_id: event.event_id.clone(),
-                    actor: event.actual_signer().clone(),
-                    device_id: human.device_id.clone(),
-                    verification_method: proof.verification_method.clone(),
-                    key: key.clone(),
-                    accepted_at: *accepted_at,
-                };
+                if let Some(human) = original.human.as_ref().filter(|_| {
+                    matches!(
+                        original.source,
+                        OriginalSource::Ordinary | OriginalSource::SidecarHistoryCreate
+                    )
+                }) {
+                    let fact = AccountDeviceHistoricalSignerFact {
+                        event_id: event.event_id.clone(),
+                        actor: event.actual_signer().clone(),
+                        device_id: human.device_id.clone(),
+                        verification_method: proof.verification_method.clone(),
+                        key: key.clone(),
+                        accepted_at: *accepted_at,
+                    };
                     fact.validate_event_binding(event, suite)
                         .map_err(|error| protocol(&error.to_string()))?;
-                    if full.commit.producer_signer_fact_digest.as_ref()
-                        != Some(
-                            &fact
+                    // Ordinary Human commits require this digest in prepare_original.
+                    // A native PCR create can instead have its private fact resolved by H.
+                    if let Some(digest) = &full.commit.producer_signer_fact_digest
+                        && digest
+                            != &fact
                                 .digest()
-                                .map_err(|error| protocol(&error.to_string()))?,
-                        )
+                                .map_err(|error| protocol(&error.to_string()))?
                     {
                         return Err(protocol(
                             "ordinary Human source differs from original Commit fact digest",
@@ -1836,7 +1904,13 @@ pub async fn consume_bound_event(
             "ordinary exact Event differs from requested original",
         ));
     }
-    verify_get_candidate(client, expected, response.value()?).await?;
+    verify_get_candidate(
+        client,
+        expected,
+        response.value()?,
+        OriginalSource::Ordinary,
+    )
+    .await?;
     response.value()?;
     Ok(response)
 }
@@ -1845,6 +1919,7 @@ async fn verify_get_candidate(
     client: &OwnStationStateClient,
     expected: &CommittedEventRef,
     candidate: &CommittedEventView,
+    source: OriginalSource,
 ) -> Result<()> {
     let before = expected
         .stream_position
@@ -1857,7 +1932,7 @@ async fn verify_get_candidate(
         limit: 1,
     };
     let scan = client.scan_commit_stream(&request).await?;
-    let scan = consume_bound_scan_row(client, expected, scan).await?;
+    let scan = verify_bound_scan_row(client, expected, scan, source).await?;
     if scan.value()?.committed_events.first() != Some(candidate) {
         return Err(protocol(
             "GET candidate differs from exact accepted stream original",
@@ -1872,6 +1947,15 @@ pub async fn consume_bound_scan_row(
     client: &OwnStationStateClient,
     expected: &CommittedEventRef,
     response: BoundOwnStationResponse<StreamScanRequestBody, StreamScanResponseBody>,
+) -> Result<BoundOwnStationResponse<StreamScanRequestBody, StreamScanResponseBody>> {
+    verify_bound_scan_row(client, expected, response, OriginalSource::Ordinary).await
+}
+
+async fn verify_bound_scan_row(
+    client: &OwnStationStateClient,
+    expected: &CommittedEventRef,
+    response: BoundOwnStationResponse<StreamScanRequestBody, StreamScanResponseBody>,
+    source: OriginalSource,
 ) -> Result<BoundOwnStationResponse<StreamScanRequestBody, StreamScanResponseBody>> {
     let request = response.request();
     let before = expected
@@ -1898,7 +1982,7 @@ pub async fn consume_bound_scan_row(
             "historical stream row is withheld or differs from exact reference",
         ));
     }
-    verify_row(client, row).await?;
+    verify_row_from_source(client, row, source).await?;
     response.value()?;
     Ok(response)
 }
@@ -2855,7 +2939,24 @@ pub(crate) mod tests {
             server.join().unwrap();
         }
         assert_batched_page_signers(&event, &accepted, &original_fact, &signing_key).await;
-        assert_bounded_window_dependencies(&event, &accepted, &original_fact.key).await;
+        let mut private_key = original_fact.key.clone();
+        private_key.authorization_ref.stream_ref = accepted.stream_ref.clone();
+        let (create, fact, definition) = crate::test_fixtures::personal_sidecar_create(
+            &event.realm_id,
+            event.actor_id.as_account_id().unwrap(),
+            RealmId::from_event_id(&arkret_wire::EventId::from_digest(
+                arkret_canonical::DigestSuite::Sha256,
+                [31; 32],
+            )),
+            original_fact.verification_method.clone(),
+            private_key,
+            &signing_key,
+        );
+        let mut create_commit = accepted.clone();
+        create_commit.event_ref = create.event_id.clone();
+        create_commit.producer_signer_fact_digest = Some(fact.digest().unwrap());
+        let create_commit = seal_native_fixture_commit(create_commit);
+        assert_bounded_window_dependencies(&create, &create_commit, &fact.key, &definition).await;
         let mut legacy = accepted.clone();
         legacy.producer_signer_fact_digest = None;
         let mut legacy_body = serde_json::to_value(&legacy).unwrap();
@@ -3210,18 +3311,39 @@ pub(crate) mod tests {
         event: &arkret_wire::Event,
         accepted: &arkret_wire::RealmCommit,
         key: &arkret_models_identity::ResolvedSignerKey,
+        definition: &serde_json::Value,
     ) {
-        let reference = CommittedEventRef {
-            event_id: event.event_id.clone(),
-            commit_id: accepted.commit_id.clone(),
-            stream_ref: accepted.stream_ref.clone(),
-            stream_position: accepted.stream_position,
-        };
         let stream = CommitStreamRef::Sidecar {
             realm_id: event.realm_id.clone(),
             sidecar_id: arkret_wire::SidecarId::from_event_id(&event.event_id),
         };
-        for failure in ["none", "withheld", "wrong_ref", "wrong_key"] {
+        let agent = arkret_wire::AccountId::new(
+            arkret_wire::DidCoreId::new("ak:did_core:web:agent.example").unwrap(),
+            event.actor_id.as_account_id().unwrap().station_id.clone(),
+        );
+        for failure in [
+            "none",
+            "native",
+            "wrong_native_key",
+            "wrong_native_pcr",
+            "withheld",
+            "wrong_ref",
+            "wrong_key",
+            "wrong_project",
+            "wrong_floor",
+            "wrong_tail",
+        ] {
+            let mut accepted = accepted.clone();
+            if matches!(failure, "native" | "wrong_native_key" | "wrong_native_pcr") {
+                accepted.producer_signer_fact_digest = None;
+                accepted = seal_native_fixture_commit(accepted);
+            }
+            let reference = CommittedEventRef {
+                event_id: event.event_id.clone(),
+                commit_id: accepted.commit_id.clone(),
+                stream_ref: accepted.stream_ref.clone(),
+                stream_position: accepted.stream_position,
+            };
             let anchor = CommitStreamHead {
                 stream_ref: stream.clone(),
                 stream_position: 9,
@@ -3230,19 +3352,54 @@ pub(crate) mod tests {
             let mut tail = commit(10, Some(anchor.commit_id.clone()));
             tail.stream_ref = stream.clone();
             tail = seal_native_fixture_commit(tail);
-            let old = historical_snapshot(
-                snapshot_at_floor(vec![head(accepted), anchor.clone()], 7),
+            let floor_position = if failure == "wrong_floor" {
+                anchor.stream_position
+            } else {
+                7
+            };
+            let mut old = historical_snapshot(
+                snapshot_at_floor(vec![anchor.clone()], floor_position),
                 &stream,
-                vec![reference.clone()],
+                vec![],
             );
-            let current = snapshot_at_floor(vec![head(accepted), head(&tail)], 7);
+            old.signature.verification_method =
+                arkret_wire::DidUrl::new("did:web:station.example#notary").unwrap();
+            let signed = old.history_basis.as_mut().unwrap();
+            signed.account_id = agent.clone();
+            signed.accepted_dependency_refs = vec![reference.clone()];
+            let mut value = definition.clone();
+            if failure == "wrong_project" {
+                value["source_realm_id"] = serde_json::to_value(RealmId::from_event_id(
+                    &EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [99; 32]),
+                ))
+                .unwrap();
+            }
+            let CommitStreamRef::Sidecar { sidecar_id, .. } = &stream else {
+                unreachable!()
+            };
+            old.current_state_entries.push(CurrentState::Value {
+                selector: arkret_wire::CurrentSelector::Sidecar {
+                    sidecar_id: sidecar_id.clone(),
+                },
+                source_stream_ref: reference.stream_ref.clone(),
+                revision: arkret_wire::CurrentRevision {
+                    commit_id: reference.commit_id.clone(),
+                    stream_position: reference.stream_position,
+                },
+                value,
+            });
+            let body =
+                arkret_canonical::unsigned_value(&old, &["snapshot_id", "signature"]).unwrap();
+            old.snapshot_id = RealmSnapshotId::from_digest(arkret_canonical::sha256_bytes(
+                arkret_canonical::canonical_json_bytes(&body).unwrap(),
+            ));
             let mut dependency = reference.clone();
             if failure == "wrong_ref" {
                 dependency.commit_id = arkret_wire::RealmCommitId::from_digest([90; 32]);
             }
             let basis = StreamWindowStartBasis {
                 anchor_position: anchor.stream_position,
-                anchor_commit_ref: anchor.commit_id,
+                anchor_commit_ref: anchor.commit_id.clone(),
                 snapshot_ref: old.snapshot_id.clone(),
                 governance_generation: 0,
                 accepted_dependency_refs: Some(vec![dependency]),
@@ -3250,7 +3407,11 @@ pub(crate) mod tests {
             let window =
                 arkret_models_collaboration::sync_frames::account_sync::RealmStreamWindow {
                     stream_ref: stream.clone(),
-                    head_commit_ref: tail.commit_id.clone(),
+                    head_commit_ref: if failure == "wrong_tail" {
+                        anchor.commit_id.clone()
+                    } else {
+                        tail.commit_id.clone()
+                    },
                     next_position: 11,
                     limited: true,
                     max_window_event_count: 1,
@@ -3260,20 +3421,20 @@ pub(crate) mod tests {
                     e2ee_epoch: None,
                 };
             let original = serde_json::json!({"commit":accepted,"event":event});
-            let mut bodies = vec![
-                serde_json::to_value(current).unwrap(),
-                serde_json::to_value(old).unwrap(),
-                if failure == "withheld" {
+            let mut bodies = vec![serde_json::to_value(old).unwrap()];
+            if failure != "wrong_ref" {
+                bodies.push(if failure == "withheld" {
                     withheld(accepted.clone())
                 } else {
-                    original.clone()
-                },
-            ];
-            if !matches!(failure, "withheld" | "wrong_ref") {
-                bodies.push(serde_json::json!({"committed_events":[original],"readable_floor":{
-                        "oldest_position":7,"floor_commit_id":accepted.commit_id,"floor_reason":"membership_join"},"truncated":false}));
+                    original
+                });
+            }
+            if !matches!(failure, "withheld" | "wrong_ref" | "wrong_project") {
                 let mut key = key.clone();
-                if failure == "wrong_key" {
+                if failure == "wrong_native_pcr" {
+                    key.authorization_ref.stream_ref = stream.clone();
+                }
+                if matches!(failure, "wrong_key" | "wrong_native_key") {
                     key.public_key_base64url =
                         arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(
                             ed25519_dalek::SigningKey::from_bytes(&[42; 32])
@@ -3284,27 +3445,34 @@ pub(crate) mod tests {
                 }
                 bodies.push(serde_json::json!({"__signer_key":key}));
             }
-            if failure == "none" {
+            if matches!(failure, "none" | "native" | "wrong_tail" | "wrong_floor") {
                 bodies.push(serde_json::json!({"committed_events":[withheld(tail.clone())],"readable_floor":{
-                        "oldest_position":7,"floor_commit_id":arkret_wire::RealmCommitId::from_digest([7;32]),"floor_reason":"membership_join"},"truncated":false}));
+                        "oldest_position":floor_position,"floor_commit_id":arkret_wire::RealmCommitId::from_digest([7;32]),"floor_reason":"membership_join"},"truncated":false}));
             }
-            let (source, server, observed) = observed_client(bodies);
-            let current = source.snapshot_head(&event.realm_id).await.unwrap();
+            let (source, server, observed) = observed_client_for_account(
+                bodies,
+                agent.clone(),
+                Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            );
             let mut replica = OwnStationReplica::new(event.realm_id.clone());
             let outcome = crate::history_recovery::window_pages(
                 &source,
                 &event.realm_id,
-                &current,
+                None,
                 &mut replica,
                 &window,
             )
             .await;
-            assert_eq!(outcome.is_ok(), failure == "none", "{stream:?} {failure}");
+            assert_eq!(
+                outcome.is_ok(),
+                matches!(failure, "none" | "native"),
+                "{stream:?} {failure}"
+            );
             assert!(
                 replica.head(&accepted.stream_ref).is_none(),
                 "dependency admission must never advance another stream"
             );
-            if failure == "none" {
+            if matches!(failure, "none" | "native") {
                 let pages = outcome.unwrap().unwrap();
                 assert_eq!(pages.len(), 1);
                 assert_eq!(pages[0].rows().unwrap()[0].commit(), &tail);
@@ -3315,11 +3483,22 @@ pub(crate) mod tests {
             server.join().unwrap();
             let requests = observed.lock().unwrap();
             assert_eq!(
+                requests
+                    .iter()
+                    .filter(|line| line.contains("/scan "))
+                    .count(),
+                usize::from(matches!(
+                    failure,
+                    "none" | "native" | "wrong_tail" | "wrong_floor"
+                ))
+            );
+            assert_eq!(
                 requests.len(),
                 match failure {
-                    "none" => 6,
-                    "wrong_key" => 5,
-                    _ => 3,
+                    "none" | "native" | "wrong_tail" | "wrong_floor" => 4,
+                    "wrong_key" | "wrong_native_key" | "wrong_native_pcr" => 3,
+                    "wrong_ref" => 1,
+                    _ => 2,
                 },
                 "exact dependency admission must stay bounded independently of the missing prefix: {requests:?}"
             );
@@ -4666,32 +4845,6 @@ pub(crate) mod tests {
             anchor_commit_ref: head.commit_id,
             accepted_dependency_refs: dependencies.clone(),
         });
-        if let Some(dependency) = dependencies.first() {
-            let selector = match stream {
-                CommitStreamRef::Sidecar { sidecar_id, .. } => {
-                    arkret_wire::CurrentSelector::Sidecar {
-                        sidecar_id: sidecar_id.clone(),
-                    }
-                }
-                _ => panic!("unexpected dependency"),
-            };
-            for selector in [
-                selector,
-                arkret_wire::CurrentSelector::MemberState {
-                    actor_id: arkret_wire::ActorId::account(account),
-                },
-            ] {
-                snapshot.current_state_entries.push(CurrentState::Value {
-                    selector,
-                    source_stream_ref: dependency.stream_ref.clone(),
-                    revision: arkret_wire::CurrentRevision {
-                        commit_id: dependency.commit_id.clone(),
-                        stream_position: dependency.stream_position,
-                    },
-                    value: serde_json::json!({"membership":"join"}),
-                });
-            }
-        }
         let mut body = serde_json::to_value(&snapshot).unwrap();
         body.as_object_mut().unwrap().remove("snapshot_id");
         body.as_object_mut().unwrap().remove("signature");

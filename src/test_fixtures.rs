@@ -67,6 +67,66 @@ pub fn event(seed: u8, kind: EventKind, payload: Value) -> Event {
     event
 }
 
+pub fn personal_sidecar_create(
+    realm: &RealmId,
+    controller: &arkret_wire::AccountId,
+    source: RealmId,
+    method: DidUrl,
+    key: arkret_models_identity::ResolvedSignerKey,
+    signing_key: &ed25519_dalek::SigningKey,
+) -> (
+    Event,
+    arkret_models_collaboration::authority_commit::AccountDeviceHistoricalSignerFact,
+    Value,
+) {
+    use arkret_signatures::{Ed25519DetachedJwsSigner, SignEventOptions, sign_event};
+    let mut create = event(
+        1,
+        EventKind::SidecarCreate,
+        serde_json::json!({"source_realm_id": source}),
+    );
+    create.realm_id = realm.clone();
+    create.scope_ref = ScopeRef::Realm {
+        realm_id: realm.clone(),
+    };
+    create.actor_id = ActorId::account(controller.clone());
+    create.producer_proof = None;
+    let mut create = arkret_wire::AuthoredEvent::finalize_with_digest_suite(
+        create,
+        realm.digest_suite_code().digest_suite(),
+    )
+    .unwrap();
+    sign_event(
+        &mut create,
+        &Ed25519DetachedJwsSigner::new(signing_key.clone(), method.to_string()),
+        SignEventOptions::new().with_created_at(at(0)),
+    )
+    .unwrap();
+    let create = create.into_event();
+    let fact = arkret_models_collaboration::authority_commit::AccountDeviceHistoricalSignerFact {
+        event_id: create.event_id.clone(),
+        actor: create.actor_id.clone(),
+        device_id: device_id(),
+        verification_method: method,
+        key,
+        accepted_at: at(1),
+    };
+    let definition =
+        serde_json::to_value(arkret_models_collaboration::agent_sidecar::AgentSidecar {
+            id: arkret_wire::SidecarId::from_event_id(&create.event_id),
+            schema: "ak.schema.agent_sidecar.v1".into(),
+            realm_id: realm.clone(),
+            source_realm_id: source,
+            controller_account_id: controller.clone(),
+            state: arkret_models_collaboration::agent_sidecar::AgentSidecarState::Active,
+            state_changed_at: None,
+            created_at: create.created_at,
+            updated_at: None,
+        })
+        .unwrap();
+    (create, fact, definition)
+}
+
 pub fn message_payload(seed: u8) -> Value {
     serde_json::json!({
         "strand_id": arkret_wire::StrandId::from_event_id(&EventId::from_digest(DigestSuite::Sha256, [2; 32])),

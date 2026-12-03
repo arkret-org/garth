@@ -20,14 +20,22 @@ fn protocol(error: impl std::fmt::Display) -> crate::Error {
     crate::Error::Protocol(error.to_string())
 }
 
-pub async fn window_pages(
+pub async fn window_pages<'a>(
     client: &OwnStationStateClient,
     realm: &arkret_wire::RealmId,
-    current: &SnapshotResponse,
+    current: impl Into<Option<&'a SnapshotResponse>>,
     replica: &mut OwnStationReplica,
     window: &arkret_models_collaboration::sync_frames::account_sync::RealmStreamWindow,
 ) -> crate::Result<Option<Vec<OwnStationScanPage>>> {
-    replica.install_bound_snapshot(current)?;
+    let mut candidate = replica.clone();
+    let current = current.into();
+    if let Some(current) = current {
+        candidate.install_bound_snapshot(current)?;
+    } else if !matches!(window.stream_ref, CommitStreamRef::Sidecar { .. })
+        || snapshot_window_basis(window).is_none()
+    {
+        return Err(protocol("private history needs an exact Sidecar basis"));
+    }
     let mut after = None;
     let mut pages = Vec::new();
     let mut retained_bytes = 0usize;
@@ -38,17 +46,31 @@ pub async fn window_pages(
         basis.validate().map_err(protocol)?;
         let response = client.snapshot_by_ref(realm, &basis.snapshot_ref).await?;
         crate::own_station_results::consume_bound_snapshot(&response, realm)?;
-        for dependency in basis.accepted_dependency_refs.iter().flatten() {
-            if dependency.stream_ref == window.stream_ref
-                || dependency.stream_ref.realm_id() != realm
-            {
-                return Err(protocol("own Station floor dependency has wrong scope"));
-            }
-            if dependencies.contains_key(dependency) {
-                continue;
-            }
-            let original =
-                crate::own_station_results::read_window_dependency(client, dependency).await?;
+        let snapshot = response.value()?;
+        let signed = snapshot
+            .history_basis
+            .as_ref()
+            .ok_or_else(|| protocol("missing signed history basis"))?;
+        if snapshot.snapshot_id != basis.snapshot_ref
+            || response.request() != &(realm.clone(), basis.snapshot_ref.clone())
+            || signed.account_id != *response.session().account_id()
+            || signed.stream_ref != window.stream_ref
+            || signed.anchor_position != basis.anchor_position
+            || signed.anchor_commit_ref != basis.anchor_commit_ref
+            || snapshot.governance_generation != basis.governance_generation
+            || signed.accepted_dependency_refs.as_slice()
+                != basis
+                    .accepted_dependency_refs
+                    .as_deref()
+                    .unwrap_or_default()
+        {
+            return Err(protocol("window does not match signed history coverage"));
+        }
+        for dependency in &signed.accepted_dependency_refs {
+            let original = crate::own_station_results::read_sidecar_history_create(
+                client, &response, dependency,
+            )
+            .await?;
             retained_bytes = retained_bytes
                 .checked_add(original.encoded_len()?)
                 .ok_or_else(|| protocol("own-Station dependency capacity overflow"))?;
@@ -86,7 +108,7 @@ pub async fn window_pages(
                     .readable_floor
                     .as_ref()
                     .ok_or_else(|| protocol("own Station floor scan omits its floor"))?;
-                replica.install_bound_floor_predecessor(
+                candidate.install_bound_floor_predecessor(
                     &window.stream_ref,
                     basis,
                     floor,
@@ -110,9 +132,9 @@ pub async fn window_pages(
             break;
         }
         let truncated = outcome.truncated;
-        let page = replica.apply_bound_scan(client, response).await?;
+        let page = candidate.apply_bound_scan(client, response).await?;
         let empty = page.rows()?.is_empty();
-        after = replica
+        after = candidate
             .head(&window.stream_ref)
             .map(|head| head.stream_position);
         retained_bytes = retained_bytes
@@ -131,6 +153,26 @@ pub async fn window_pages(
             break;
         }
     }
+    if current.is_none() {
+        let expected = window
+            .next_position
+            .checked_sub(1)
+            .ok_or_else(|| protocol("private window has no head"))?;
+        let actual = candidate
+            .head(&window.stream_ref)
+            .ok_or_else(|| protocol("missing private window head"))?;
+        if actual.stream_position < expected {
+            return Err(crate::Error::StreamTailIncomplete {
+                stream_ref: window.stream_ref.clone(),
+            });
+        }
+        if actual.stream_position != expected || actual.commit_id != window.head_commit_ref {
+            return Err(protocol(
+                "private history tail differs from its exact window",
+            ));
+        }
+    }
+    *replica = candidate;
     Ok(Some(pages))
 }
 
