@@ -1378,9 +1378,6 @@ async fn verify_scan_originals(
     realm: &RealmId,
     rows: &[CommittedEventView],
 ) -> Result<()> {
-    use arkret_models_identity::agent_signer_state::SELF_SIGNER_REQUEST_MAX_BYTES;
-    use arkret_models_identity::signer_key_operations::MAX_SIGNER_KEY_QUERIES;
-
     // Each selector still binds one disclosed Full Event and its exact Commit.
     // Group transport only; no key cache or disclosure is shared across rows.
     let mut originals = Vec::new();
@@ -1389,6 +1386,17 @@ async fn verify_scan_originals(
             originals.push(original);
         }
     }
+    verify_prepared_originals(client, realm, &originals).await
+}
+
+async fn verify_prepared_originals(
+    client: &impl HistoricalSignerReadSource,
+    realm: &RealmId,
+    originals: &[PreparedOriginal<'_>],
+) -> Result<()> {
+    use arkret_models_identity::agent_signer_state::SELF_SIGNER_REQUEST_MAX_BYTES;
+    use arkret_models_identity::signer_key_operations::MAX_SIGNER_KEY_QUERIES;
+
     let mut after = 0;
     while after < originals.len() {
         client.check_read_source()?;

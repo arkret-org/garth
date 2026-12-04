@@ -59,6 +59,7 @@ pub async fn read_agent_custody_coverage(
                 "Agent PCR page does not cover the requested prefix",
             ));
         }
+        let mut originals = Vec::with_capacity(rows.len());
         for row in rows {
             let CommittedEventView::Full(full) = row else {
                 return Err(protocol("Agent custody original withheld"));
@@ -86,10 +87,14 @@ pub async fn read_agent_custody_coverage(
                     "Agent PCR authority changed before the replacement cut",
                 ));
             }
-            verify_row_from_source(client, row, source).await?;
+            originals.push(
+                prepare_original(row, source)?
+                    .ok_or_else(|| protocol("Agent custody original withheld"))?,
+            );
             coverage.append(full)?;
             after = Some(full.commit.stream_position);
         }
+        verify_prepared_originals(client, pcr, &originals).await?;
         reply.value()?;
     }
     let latest = http.self_mls_content_recovery(authorization).await?;
