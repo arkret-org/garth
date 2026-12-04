@@ -30,6 +30,9 @@ pub use device_replica::{
     OwnStationDeviceReplica, OwnStationDeviceScanPage, consume_own_station_device_snapshot,
 };
 
+mod agent_custody_coverage;
+pub use agent_custody_coverage::read_agent_custody_coverage;
+
 mod pcr_genesis;
 pub use pcr_genesis::{
     HumanPcrCoverage, OwnStationHumanPcrEvent, OwnStationHumanPcrGenesis, PcrHistoryBackupReader,
@@ -1677,7 +1680,22 @@ fn bound_self_agent_pcr_genesis_source(
     let SelfAuthoritySubmitRequestBody::Event(submission) = request else {
         return Ok(OriginalSource::Ordinary);
     };
-    let event = &submission.event;
+    let source = agent_pcr_genesis_original(client, &submission.event, original)?;
+    if source != OriginalSource::Ordinary
+        && (&original.event != &submission.event || submission.approval_signatures.is_some())
+    {
+        return Err(protocol(
+            "Agent PCR acceptance differs from the submitted Event",
+        ));
+    }
+    Ok(source)
+}
+
+fn agent_pcr_genesis_original(
+    client: &OwnStationStateClient,
+    event: &arkret_wire::Event,
+    original: &arkret_wire::CommittedEventFullView,
+) -> Result<OriginalSource> {
     if event.kind != arkret_wire::EventKind::RealmCreate {
         return Ok(OriginalSource::Ordinary);
     }
@@ -1702,12 +1720,10 @@ fn bound_self_agent_pcr_genesis_source(
             "bound Agent PCR genesis has no full Agent Account",
         ));
     };
-    if &original.event != event
-        || event
-            .account_device_producer()
-            .map_err(|error| protocol(&error.to_string()))?
-            .is_none()
-        || submission.approval_signatures.is_some()
+    if event
+        .account_device_producer()
+        .map_err(|error| protocol(&error.to_string()))?
+        .is_none()
         || event.actual_signer().as_account_id() != Some(controller)
         || event
             .executed_by
@@ -1755,7 +1771,22 @@ fn bound_self_agent_pcr_controller_source(
     let SelfAuthoritySubmitRequestBody::Event(submission) = request else {
         return Ok(OriginalSource::Ordinary);
     };
-    let event = &submission.event;
+    let source = agent_pcr_controller_original(client, &submission.event, original)?;
+    if source != OriginalSource::Ordinary
+        && (&original.event != &submission.event || submission.approval_signatures.is_some())
+    {
+        return Err(protocol(
+            "Agent PCR acceptance differs from the submitted Event",
+        ));
+    }
+    Ok(source)
+}
+
+fn agent_pcr_controller_original(
+    client: &OwnStationStateClient,
+    event: &arkret_wire::Event,
+    original: &arkret_wire::CommittedEventFullView,
+) -> Result<OriginalSource> {
     if !matches!(
         event.kind,
         arkret_wire::EventKind::ProfileCreate
@@ -1775,12 +1806,10 @@ fn bound_self_agent_pcr_controller_source(
             "bound Agent PCR control has no full Agent Account",
         ));
     };
-    if &original.event != event
-        || event
-            .account_device_producer()
-            .map_err(|error| protocol(&error.to_string()))?
-            .is_none()
-        || submission.approval_signatures.is_some()
+    if event
+        .account_device_producer()
+        .map_err(|error| protocol(&error.to_string()))?
+        .is_none()
         || event
             .executed_by
             .as_ref()
