@@ -31,7 +31,7 @@ pub use device_replica::{
 };
 
 mod agent_custody_coverage;
-pub use agent_custody_coverage::read_agent_custody_coverage;
+pub use agent_custody_coverage::{read_agent_custody_coverage, read_prepared_recovery_inventory};
 
 mod pcr_genesis;
 pub use pcr_genesis::{
@@ -1791,6 +1791,8 @@ fn agent_pcr_controller_original(
         event.kind,
         arkret_wire::EventKind::ProfileCreate
             | arkret_wire::EventKind::ProfileUpdate
+            | arkret_wire::EventKind::KeyBackupActiveSeries
+            | arkret_wire::EventKind::MlsHistoryRecovery
             | arkret_wire::EventKind::AgentKeyAuthorize
             | arkret_wire::EventKind::AgentKeyRevoke
             | arkret_wire::EventKind::SelfAgentPause

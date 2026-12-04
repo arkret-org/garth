@@ -250,23 +250,9 @@ impl OwnStationHumanPcrGenesis {
         let final_status = http.self_mls_content_recovery(authorization).await?;
         self.check()?;
         final_status.validate_for_episode(authorization, &replacement, &cut, Some(&before))?;
-        let reference = final_status
-            .inventory_blob_ref
-            .ok_or_else(|| protocol("prepared inventory has no address"))?;
-        let bytes = http.blob_download(&reference, None).await?;
+        let (reference, frozen) =
+            super::super::read_prepared_recovery_inventory(&self.source, &final_status).await?;
         self.check()?;
-        let frozen: arkret_models_crypto::ContentRecoveryInventory =
-            serde_json::from_slice(&bytes)?;
-        frozen.validate()?;
-        if arkret_wire::BlobRef::from_bytes(&bytes) != reference
-            || arkret_canonical::canonical_json_bytes(&frozen)?.as_slice() != bytes.as_slice()
-            || frozen.replacement != replacement
-            || frozen.pcr_cut != cut
-        {
-            return Err(protocol(
-                "frozen inventory differs from the replacement's original PCR cut",
-            ));
-        }
         Ok(Some(HumanPcrCoverage {
             pages: inventory.finish()?,
             inventory: frozen,
