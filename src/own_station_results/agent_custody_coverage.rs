@@ -10,7 +10,8 @@ pub async fn read_agent_custody_coverage(
     agent: &arkret_wire::AccountId,
     pcr: &RealmId,
     authorization: &EventId,
-) -> Result<Vec<ContentCoveragePage>> {
+    mut inspect: impl AsyncFnMut(&arkret_wire::CommittedEventFullView) -> Result<()>,
+) -> Result<Option<Vec<ContentCoveragePage>>> {
     let controller = client.session()?.account_id();
     if controller == agent || controller.station_id != agent.station_id {
         return Err(protocol(
@@ -22,8 +23,7 @@ pub async fn read_agent_custody_coverage(
     client.check_session()?;
     before.validate_for_authorization(authorization)?;
     let cut = &before.pcr_cut;
-    if before.state != ContentRecoveryPreparationState::Prepared
-        || before.replacement.actor_id.as_account_id() != Some(agent)
+    if before.replacement.actor_id.as_account_id() != Some(agent)
         || !matches!(
             before.replacement.endpoint,
             arkret_wire::MlsWelcomeRecipientEndpoint::AgentRuntime { .. }
@@ -37,6 +37,9 @@ pub async fn read_agent_custody_coverage(
         return Err(protocol(
             "Agent custody preparation differs from the approved pairing",
         ));
+    }
+    if before.state == ContentRecoveryPreparationState::Pending {
+        return Ok(None);
     }
     let mut coverage = PcrContentCoverage::new(pcr.event_id(), cut.clone())?;
     let mut after: Option<u64> = None;
@@ -95,12 +98,21 @@ pub async fn read_agent_custody_coverage(
             after = Some(full.commit.stream_position);
         }
         verify_prepared_originals(client, pcr, &originals).await?;
+        // The entire page has native signer evidence before private originals
+        // reach the custodian's local decryption and retention work.
+        for row in &reply.value()?.committed_events {
+            let CommittedEventView::Full(full) = row else {
+                return Err(protocol("Agent custody original withheld"));
+            };
+            client.check_session()?;
+            inspect(full).await?;
+        }
         reply.value()?;
     }
     let latest = http.self_mls_content_recovery(authorization).await?;
     client.check_session()?;
     latest.validate_for_episode(authorization, &before.replacement, cut, Some(&before))?;
-    Ok(coverage.finish()?)
+    Ok(Some(coverage.finish()?))
 }
 
 /// Fetch the exact private inventory from an already qualified preparation.
