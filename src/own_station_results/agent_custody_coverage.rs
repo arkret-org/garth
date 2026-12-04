@@ -131,3 +131,25 @@ pub async fn read_prepared_recovery_inventory(
     }
     Ok((reference.clone(), inventory))
 }
+
+/// Fetch only the manifest linked by the accepted custodian commit. The
+/// endpoint session must still be current when the private transfer finishes.
+pub async fn read_agent_delivery_bytes(
+    source: &OwnStationStateClient,
+    preparation: &arkret_models_crypto::ContentRecoveryPreparation,
+) -> Result<Vec<u8>> {
+    preparation.validate()?;
+    let delivery = preparation.agent_delivery.as_ref()
+        .ok_or_else(|| protocol("prepared replacement awaits its custodian"))?;
+    let http = source.http_client()?;
+    let bytes = http.blob_download(&delivery.sealed_manifest_ref, None).await?;
+    source.check_session()?;
+    if arkret_wire::BlobRef::from_bytes(&bytes) != delivery.sealed_manifest_ref {
+        return Err(protocol("private delivery differs from its accepted custody reference"));
+    }
+    let authorization = &preparation.replacement.authorization_event_ref;
+    let latest = http.self_mls_content_recovery(authorization).await?;
+    source.check_session()?;
+    latest.validate_for_episode(authorization, &preparation.replacement, &preparation.pcr_cut, Some(preparation))?;
+    Ok(bytes)
+}

@@ -31,7 +31,7 @@ pub use device_replica::{
 };
 
 mod agent_custody_coverage;
-pub use agent_custody_coverage::{read_agent_custody_coverage, read_prepared_recovery_inventory};
+pub use agent_custody_coverage::{read_agent_delivery_bytes, read_agent_custody_coverage, read_prepared_recovery_inventory};
 
 mod pcr_genesis;
 pub use pcr_genesis::{
