@@ -5408,9 +5408,9 @@ pub(crate) mod tests {
 
     #[test]
     fn result_consumption_roles_27_registered_policy_cases() {
-        let fixture: serde_json::Value = serde_json::from_str(include_str!("../../arkret-spec/spec/v1/artifacts/fixtures/governance-result-consumption-roles-fixture.json")).unwrap();
+        let fixture: serde_json::Value = serde_json::from_str(include_str!("../../arkret/spec/v1/artifacts/fixtures/governance-result-consumption-roles-fixture.json")).unwrap();
         let contract: serde_json::Value = serde_json::from_str(include_str!(
-            "../../arkret-spec/spec/v1/artifacts/registry/contract-registry.json"
+            "../../arkret/spec/v1/artifacts/registry/contract-registry.json"
         ))
         .unwrap();
         let roles = &contract["did_evidence_boundary_registry"]["governance_result_consumption_contract"]
