@@ -6,7 +6,7 @@ use arkret_models_crypto::{
     KeyBackupUnlockSignatureProof, KeysBackupsIssueUnlockChallengeRequestBody,
     KeysBackupsUnlockChallenge, KeysBackupsUnlockRequestBody,
 };
-use arkret_wire::{ActorId, Base64UrlString, DeviceId, DidUrl, Hash, NonEmptyString};
+use arkret_wire::{ActorId, Base64UrlString, DeviceId, DidUrl, Hash, NonEmptyString, RequestId};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
@@ -43,13 +43,10 @@ struct Download {
 }
 
 impl Download {
-    fn new(history: ContentHistoryBackupAccess) -> Result<Self> {
-        let mut random = [0; 32];
-        getrandom::fill(&mut random).map_err(rejected)?;
-        Ok(Self {
+    fn new(history: ContentHistoryBackupAccess, now: DateTime<Utc>) -> Self {
+        Self {
             request: KeysBackupsIssueUnlockChallengeRequestBody {
-                request_id: Base64UrlString::new(arkret_canonical::base64url_encode(random))
-                    .map_err(rejected)?,
+                request_id: RequestId::new_v7_at(now.timestamp_millis().max(0) as u64),
                 subject_actor_id: None,
                 custody_authorization_ref: None,
                 content_history: Some(history),
@@ -57,7 +54,29 @@ impl Download {
             challenge: None,
             proof: None,
             ciphertext: None,
-        })
+        }
+    }
+
+    fn load(bytes: &[u8], now: DateTime<Utc>) -> Result<(Self, bool)> {
+        let original_error = match serde_json::from_slice(bytes) {
+            Ok(download) => return Ok((download, false)),
+            Err(error) => error,
+        };
+        let mut value: serde_json::Value = serde_json::from_slice(bytes)?;
+        let legacy_id = value
+            .pointer("/request/request_id")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|id| (22..=128).contains(&id.len()) && Base64UrlString::new(id).is_ok());
+        if !legacy_id {
+            return Err(original_error.into());
+        }
+        // An unfinished issuance from before RequestId convergence needs a
+        // fresh challenge. Keep any cached ciphertext for normal validation.
+        let next_id = RequestId::new_v7_at(now.timestamp_millis().max(0) as u64);
+        value["request"]["request_id"] = serde_json::to_value(next_id)?;
+        value["challenge"] = serde_json::Value::Null;
+        value["proof"] = serde_json::Value::Null;
+        Ok((serde_json::from_value(value)?, true))
     }
 }
 
@@ -109,10 +128,10 @@ impl OwnStationHumanPcrEvent<'_> {
                 .await
                 .map_err(rejected)?;
             self.full()?;
-            let mut state = if let Some(bytes) = &previous {
-                serde_json::from_slice::<Download>(bytes.as_slice())?
+            let (mut state, refresh) = if let Some(bytes) = &previous {
+                Download::load(bytes, (reader.now)())?
             } else {
-                Download::new(history.clone())?
+                (Download::new(history.clone(), (reader.now)()), true)
             };
             state.request.validate()?;
             if state.request.content_history.as_ref() != Some(&history)
@@ -127,14 +146,14 @@ impl OwnStationHumanPcrEvent<'_> {
                 self.full()?;
                 return Ok(ciphertext.clone());
             }
-            if previous.is_none() {
-                if !save(reader, &key, None, &state).await? {
+            let bytes = previous.as_ref().map(|bytes| bytes.as_slice());
+            if refresh {
+                if !save(reader, &key, bytes, &state).await? {
                     continue;
                 }
                 self.full()?;
                 continue;
             }
-            let bytes = previous.as_ref().map(|bytes| bytes.as_slice());
             if let (Some(challenge), Some(proof)) = (&state.challenge, &state.proof) {
                 self.validate_download_proof(summary, reader, &state.request, challenge, proof)?;
                 if challenge.issued_at > (reader.now)() {
@@ -143,7 +162,7 @@ impl OwnStationHumanPcrEvent<'_> {
                 if challenge.expires_at <= (reader.now)() {
                     // A new challenge has a new immutable issuance request;
                     // never reuse the old id with changed signed fields.
-                    state = Download::new(history.clone())?;
+                    state = Download::new(history.clone(), (reader.now)());
                     if !save(reader, &key, bytes, &state).await? {
                         continue;
                     }
@@ -174,7 +193,7 @@ impl OwnStationHumanPcrEvent<'_> {
                     return Err(rejected("challenge is in the future"));
                 }
                 if challenge.expires_at <= now {
-                    state = Download::new(history.clone())?;
+                    state = Download::new(history.clone(), (reader.now)());
                     if !save(reader, &key, bytes, &state).await? {
                         continue;
                     }
@@ -330,4 +349,36 @@ fn validate_ciphertext(backup: &KeyBackup, summary: &KeyBackupSummary) -> Result
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod request_migration {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn expired_lexical_request_id_cannot_reuse_the_previous_challenge() {
+        let bytes = serde_json::to_vec(&json!({
+            "request": {"request_id": "AAAAAAAAAAAAAAAAAAAAAA"},
+            "challenge": {"request_id": "AAAAAAAAAAAAAAAAAAAAAA"},
+            "proof": {"obsolete": true}, "ciphertext": null
+        }))
+        .unwrap();
+        let now = chrono::DateTime::from_timestamp_millis(1_800_000_000_000).unwrap();
+        let (download, refresh) = Download::load(&bytes, now).unwrap();
+        assert!(refresh);
+        assert!(
+            download
+                .request
+                .request_id
+                .as_str()
+                .starts_with("ak:request:")
+        );
+        assert!(download.challenge.is_none() && download.proof.is_none());
+        let encoded = serde_json::to_vec(&download).unwrap();
+        let (same, refresh) = Download::load(&encoded, now).unwrap();
+        assert!(!refresh);
+        assert_eq!(same.request.request_id, download.request.request_id);
+    }
 }

@@ -479,10 +479,9 @@ async fn mnemonic_root_import_checks_original_signers_and_keeps_only_selected_hi
                 ciphertext_digest: envelope.ciphertext_digest.clone(),
                 audience: arkret_wire::NonEmptyString::new(audience).unwrap(),
                 service_id: f.account.station_id.clone(),
-                request_id: arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(
-                    [74; 32],
-                ))
-                .unwrap(),
+                request_id: "ak:request:0196419b-0000-7000-8000-000000000074"
+                    .parse()
+                    .unwrap(),
                 issued_at: challenge_epoch,
                 expires_at: challenge_epoch + chrono::Duration::seconds(50),
                 subject_actor_id: None,

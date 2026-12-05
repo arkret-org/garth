@@ -285,7 +285,7 @@ fn challenge_reply(
         )
         .unwrap(),
         service_id: context.binding().service_id().clone(),
-        request_id: arkret_wire::NonEmptyString::new(request.request_id.as_str()).unwrap(),
+        request_id: request.request_id,
         issued_at: now,
         expires_at: now + chrono::Duration::seconds(30),
         series_id: fixture.packet.series_id.clone(),

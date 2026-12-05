@@ -246,7 +246,9 @@ pub async fn publish_native_content_root(
     // does not rotate a series. The actual current input is echoed unchanged.
     let predecessor = if let Some(item) = head_value.items.first() {
         let request = RealmActorBackupIssueUnlockChallengeRequestBody {
-            request_id: arkret_wire::Base64UrlString::new(request_nonce()?).map_err(rejected)?,
+            request_id: arkret_wire::RequestId::new_v7_at(
+                chrono::Utc::now().timestamp_millis().max(0) as u64,
+            ),
             kind: RealmActorBackupUnlockChallengeKind::RealmActorDevice,
             purpose: RealmActorBackupUnlockChallengePurpose::SeriesPredecessor,
             realm_actor_id: actor.clone(),
