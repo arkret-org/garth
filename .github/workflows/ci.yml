@@ -38,8 +38,8 @@ jobs:
       - name: Checkout Spec fixtures
         uses: actions/checkout@v4
         with:
-          repository: ${{ github.repository_owner }}/arkret-spec
-          path: arkret-spec
+          repository: ${{ github.repository_owner }}/arkret
+          path: arkret
           ref: 729fce1ed59599dadda368fa4ed752c590fc0f23
           token: ${{ secrets.CI_REPO_TOKEN || github.token }}
 
