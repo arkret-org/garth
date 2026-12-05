@@ -30,6 +30,15 @@ pub use device_replica::{
     OwnStationDeviceReplica, OwnStationDeviceScanPage, consume_own_station_device_snapshot,
 };
 
+mod agent_custody_coverage;
+#[cfg(feature = "public-mls-history")]
+mod public_content_epoch;
+pub use agent_custody_coverage::{
+    read_agent_custody_coverage, read_agent_delivery_bytes, read_prepared_recovery_inventory,
+};
+#[cfg(feature = "public-mls-history")]
+pub use public_content_epoch::read_public_content_epoch;
+
 mod pcr_genesis;
 pub use pcr_genesis::{
     HumanPcrCoverage, OwnStationHumanPcrEvent, OwnStationHumanPcrGenesis, PcrHistoryBackupReader,
@@ -1375,9 +1384,6 @@ async fn verify_scan_originals(
     realm: &RealmId,
     rows: &[CommittedEventView],
 ) -> Result<()> {
-    use arkret_models_identity::agent_signer_state::SELF_SIGNER_REQUEST_MAX_BYTES;
-    use arkret_models_identity::signer_key_operations::MAX_SIGNER_KEY_QUERIES;
-
     // Each selector still binds one disclosed Full Event and its exact Commit.
     // Group transport only; no key cache or disclosure is shared across rows.
     let mut originals = Vec::new();
@@ -1386,6 +1392,17 @@ async fn verify_scan_originals(
             originals.push(original);
         }
     }
+    verify_prepared_originals(client, realm, &originals).await
+}
+
+async fn verify_prepared_originals(
+    client: &impl HistoricalSignerReadSource,
+    realm: &RealmId,
+    originals: &[PreparedOriginal<'_>],
+) -> Result<()> {
+    use arkret_models_identity::agent_signer_state::SELF_SIGNER_REQUEST_MAX_BYTES;
+    use arkret_models_identity::signer_key_operations::MAX_SIGNER_KEY_QUERIES;
+
     let mut after = 0;
     while after < originals.len() {
         client.check_read_source()?;
@@ -1677,7 +1694,22 @@ fn bound_self_agent_pcr_genesis_source(
     let SelfAuthoritySubmitRequestBody::Event(submission) = request else {
         return Ok(OriginalSource::Ordinary);
     };
-    let event = &submission.event;
+    let source = agent_pcr_genesis_original(client, &submission.event, original)?;
+    if source != OriginalSource::Ordinary
+        && (&original.event != &submission.event || submission.approval_signatures.is_some())
+    {
+        return Err(protocol(
+            "Agent PCR acceptance differs from the submitted Event",
+        ));
+    }
+    Ok(source)
+}
+
+fn agent_pcr_genesis_original(
+    client: &OwnStationStateClient,
+    event: &arkret_wire::Event,
+    original: &arkret_wire::CommittedEventFullView,
+) -> Result<OriginalSource> {
     if event.kind != arkret_wire::EventKind::RealmCreate {
         return Ok(OriginalSource::Ordinary);
     }
@@ -1702,12 +1734,10 @@ fn bound_self_agent_pcr_genesis_source(
             "bound Agent PCR genesis has no full Agent Account",
         ));
     };
-    if &original.event != event
-        || event
-            .account_device_producer()
-            .map_err(|error| protocol(&error.to_string()))?
-            .is_none()
-        || submission.approval_signatures.is_some()
+    if event
+        .account_device_producer()
+        .map_err(|error| protocol(&error.to_string()))?
+        .is_none()
         || event.actual_signer().as_account_id() != Some(controller)
         || event
             .executed_by
@@ -1755,11 +1785,28 @@ fn bound_self_agent_pcr_controller_source(
     let SelfAuthoritySubmitRequestBody::Event(submission) = request else {
         return Ok(OriginalSource::Ordinary);
     };
-    let event = &submission.event;
+    let source = agent_pcr_controller_original(client, &submission.event, original)?;
+    if source != OriginalSource::Ordinary
+        && (&original.event != &submission.event || submission.approval_signatures.is_some())
+    {
+        return Err(protocol(
+            "Agent PCR acceptance differs from the submitted Event",
+        ));
+    }
+    Ok(source)
+}
+
+fn agent_pcr_controller_original(
+    client: &OwnStationStateClient,
+    event: &arkret_wire::Event,
+    original: &arkret_wire::CommittedEventFullView,
+) -> Result<OriginalSource> {
     if !matches!(
         event.kind,
         arkret_wire::EventKind::ProfileCreate
             | arkret_wire::EventKind::ProfileUpdate
+            | arkret_wire::EventKind::KeyBackupActiveSeries
+            | arkret_wire::EventKind::MlsHistoryRecovery
             | arkret_wire::EventKind::AgentKeyAuthorize
             | arkret_wire::EventKind::AgentKeyRevoke
             | arkret_wire::EventKind::SelfAgentPause
@@ -1775,12 +1822,10 @@ fn bound_self_agent_pcr_controller_source(
             "bound Agent PCR control has no full Agent Account",
         ));
     };
-    if &original.event != event
-        || event
-            .account_device_producer()
-            .map_err(|error| protocol(&error.to_string()))?
-            .is_none()
-        || submission.approval_signatures.is_some()
+    if event
+        .account_device_producer()
+        .map_err(|error| protocol(&error.to_string()))?
+        .is_none()
         || event
             .executed_by
             .as_ref()
