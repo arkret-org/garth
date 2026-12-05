@@ -836,9 +836,8 @@ mod tests {
     use arkret_wire::{
         ActorId, AuthoredEvent, AuthorityCommitStatus, AuthorityRejectionStatus,
         AuthoritySubmitRequestBody, AuthoritySubmitResponseBody, CommitStreamRef, DidCoreId, Event,
-        EventAdmissionSubmission, EventId, EventKind, Problem, RealmAuthorityBundle,
-        RealmAuthorityBundleRequestBody, RealmAuthorityHandoff, RealmId, ScopeRef,
-        StreamScanRequestBody, StreamScanResponseBody,
+        EventId, EventKind, Problem, RealmAuthorityBundle, RealmAuthorityBundleRequestBody,
+        RealmAuthorityHandoff, RealmId, ScopeRef, StreamScanRequestBody, StreamScanResponseBody,
     };
 
     use super::*;
@@ -940,9 +939,10 @@ mod tests {
             "did:web:alice.example#key-1",
         );
         sign_event(&mut authored, &signer, SignEventOptions::new()).unwrap();
-        QueuedSubmission::new(AuthoritySubmitRequestBody::Event(
-            EventAdmissionSubmission::new(authored.into_event()),
-        ))
+        crate::event_authoring::genesis_submission(
+            &authored,
+            arkret_wire::MlsGroupStateMaterial::from_bytes(&[seed], &[seed.wrapping_add(1)]),
+        )
         .unwrap()
     }
 

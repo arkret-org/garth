@@ -141,10 +141,14 @@ pub fn genesis_payload(seed: u8, realm: RealmId) -> Value {
             "MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519",
         )
         .unwrap(),
-        group_info_ref: arkret_wire::BlobRef::new(format!("ak:blob:sha256:{seed:064x}")).unwrap(),
+        group_info_ref: arkret_wire::BlobRef::new(format!(
+            "ak:blob:{}",
+            arkret_canonical::sha256_digest([seed])
+        ))
+        .unwrap(),
         ratchet_tree_ref: arkret_wire::BlobRef::new(format!(
-            "ak:blob:sha256:{:064x}",
-            seed.wrapping_add(1)
+            "ak:blob:{}",
+            arkret_canonical::sha256_digest([seed.wrapping_add(1)])
         ))
         .unwrap(),
         creator_leaf_authority:
