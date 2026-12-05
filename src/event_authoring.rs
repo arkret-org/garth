@@ -58,6 +58,18 @@ pub fn validate_signed_event(event: &Event, suite: arkret_canonical::DigestSuite
         .map_err(|error| Error::Protocol(error.to_string()))
 }
 
+/// Freeze a Genesis candidate with the exact public material referenced by its signature.
+pub fn genesis_submission(
+    event: &AuthoredEvent,
+    material: arkret_wire::MlsGroupStateMaterial,
+) -> Result<QueuedSubmission> {
+    validate_signed_event(event.event(), event.digest_suite())?;
+    material.decode_for_event(event.event())?;
+    let submission =
+        EventAdmissionSubmission::with_genesis_material(event.event().clone(), material);
+    QueuedSubmission::new(AuthoritySubmitRequestBody::Event(submission))
+}
+
 /// Freeze the exact signed request for the existing durable authority queue.
 pub fn event_submission(event: &AuthoredEvent) -> Result<QueuedSubmission> {
     validate_signed_event(event.event(), event.digest_suite())?;
