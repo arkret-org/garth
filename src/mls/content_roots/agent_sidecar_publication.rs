@@ -4,7 +4,7 @@
 use arkret_crypto::content_history::{ContentRootBackupAuthor, ContentRootBackupDraft};
 use arkret_models_crypto::{
     ContentEndpoint, ContentRootBackupEntry, KeyBackup, KeyBackupDomainSeparation,
-    SidecarBackupPrepareResponseBody,
+    SidecarBackupSeriesContextResponseBody,
 };
 use arkret_wire::{AccountId, ActorId, MlsWelcomeRecipientEndpoint};
 use chrono::{DateTime, Utc};
@@ -13,7 +13,7 @@ use super::{ContentRootVault, rejected};
 use crate::Result;
 
 pub fn seal_agent_sidecar_root(
-    prepared: &SidecarBackupPrepareResponseBody,
+    prepared: &SidecarBackupSeriesContextResponseBody,
     root: &ContentRootBackupEntry,
     producer: &ContentEndpoint,
     controller: &AccountId,
