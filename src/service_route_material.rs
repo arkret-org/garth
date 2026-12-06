@@ -146,7 +146,8 @@ pub mod test_fixture {
             did,
             TrustDomainId::new(format!("ak:trust_domain:{host}")).unwrap(),
             registered,
-            vec![format!("ak.operation_bundle.{kind}.describe.v1")],
+            // Describe is the implicit discovery bootstrap, not a named bundle.
+            vec![],
             vec![TransportBinding::HttpJson {
                 base_url: base,
                 extension_profile_required: (),

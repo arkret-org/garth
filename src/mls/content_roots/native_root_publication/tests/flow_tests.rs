@@ -246,11 +246,12 @@ fn head_with_original(
     );
     let metadata: arkret_models_crypto::RealmActorBackupMetadata =
         serde_json::from_value(serde_json::Value::Object(metadata)).unwrap();
-    head["items"] = serde_json::to_value(vec![arkret_models_crypto::RealmActorBackupHeadEntry {
-        metadata,
-        admission: fixture.response.admission.clone(),
-    }])
-    .unwrap();
+    head["backup_heads"] =
+        serde_json::to_value(vec![arkret_models_crypto::RealmActorBackupHeadEntry {
+            metadata,
+            admission: fixture.response.admission.clone(),
+        }])
+        .unwrap();
     head
 }
 

@@ -1,7 +1,8 @@
 //! Owner-device verification of the fixed private Agent control stream.
-use super::*;
 use arkret_event_draft::PcrContentCoverage;
 use arkret_models_crypto::{ContentCoveragePage, ContentRecoveryPreparationState};
+
+use super::*;
 
 /// Read originals under the captured custodian session. Coverage authenticates the
 /// original sequence; callers separately restore any protected entries before signing.
@@ -151,17 +152,28 @@ pub async fn read_agent_delivery_bytes(
     preparation: &arkret_models_crypto::ContentRecoveryPreparation,
 ) -> Result<Vec<u8>> {
     preparation.validate()?;
-    let delivery = preparation.agent_delivery.as_ref()
+    let delivery = preparation
+        .agent_delivery
+        .as_ref()
         .ok_or_else(|| protocol("prepared replacement awaits its custodian"))?;
     let http = source.http_client()?;
-    let bytes = http.blob_download(&delivery.sealed_manifest_ref, None).await?;
+    let bytes = http
+        .blob_download(&delivery.sealed_manifest_ref, None)
+        .await?;
     source.check_session()?;
     if arkret_wire::BlobRef::from_bytes(&bytes) != delivery.sealed_manifest_ref {
-        return Err(protocol("private delivery differs from its accepted custody reference"));
+        return Err(protocol(
+            "private delivery differs from its accepted custody reference",
+        ));
     }
     let authorization = &preparation.replacement.authorization_event_ref;
     let latest = http.self_mls_content_recovery(authorization).await?;
     source.check_session()?;
-    latest.validate_for_episode(authorization, &preparation.replacement, &preparation.pcr_cut, Some(preparation))?;
+    latest.validate_for_episode(
+        authorization,
+        &preparation.replacement,
+        &preparation.pcr_cut,
+        Some(preparation),
+    )?;
     Ok(bytes)
 }
