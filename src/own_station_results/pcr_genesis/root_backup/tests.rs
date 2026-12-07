@@ -454,6 +454,8 @@ async fn mnemonic_root_import_checks_original_signers_and_keeps_only_selected_hi
                 recipient_method: envelope.encryption.recipient_method,
                 recipient_key_ref: envelope.encryption.recipient_key_ref.clone(),
             },
+            contents: envelope.contents.clone(),
+            replaced_by_backup_id: None,
         };
         // HTTP challenge validation uses real UTC. Advance only the injected
         // reader clock to exercise host-side expiry without returning a stale

@@ -6,7 +6,7 @@ use arkret_models_crypto::{
     ContentEndpoint, ContentRootBackupEntry, KeyBackup, KeyBackupDomainSeparation,
     SidecarBackupSeriesContextResponseBody,
 };
-use arkret_wire::{AccountId, ActorId, MlsWelcomeRecipientEndpoint};
+use arkret_wire::{AccountId, MlsWelcomeRecipientEndpoint};
 use chrono::{DateTime, Utc};
 
 use super::{ContentRootVault, rejected};
@@ -72,10 +72,7 @@ pub fn seal_agent_sidecar_root(
             .supersedes_id
             .clone()
             .zip(prepared.supersedes_digest.clone()),
-        custody: Some((
-            ActorId::account(controller.clone()),
-            prepared.custody_authorization_ref.clone(),
-        )),
+        custody: None,
     }
     .seal(vec![root.clone()], &bytes[start..], sign)
     .map_err(rejected)

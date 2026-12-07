@@ -33,9 +33,7 @@ pub use device_replica::{
 mod agent_custody_coverage;
 #[cfg(feature = "public-mls-history")]
 mod public_content_epoch;
-pub use agent_custody_coverage::{
-    read_agent_custody_coverage, read_agent_delivery_bytes, read_prepared_recovery_inventory,
-};
+pub use agent_custody_coverage::read_prepared_recovery_inventory;
 #[cfg(feature = "public-mls-history")]
 pub use public_content_epoch::read_public_content_epoch;
 
@@ -4290,7 +4288,6 @@ pub(crate) mod tests {
                                 .clone(),
                         ]),
                         profile_fields: Default::default(),
-                        encrypted_private_fields: None,
                     },
                 },
             )

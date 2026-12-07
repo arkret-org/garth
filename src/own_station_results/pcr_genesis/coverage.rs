@@ -1,9 +1,8 @@
 //! Authenticated coverage of a replacement Human Device's own PCR.
-use arkret_event_draft::{EventPayloadExt as _, PcrContentCoverage};
+use arkret_event_draft::EventPayloadExt as _;
 use arkret_models_collaboration::events_payloads::DeviceAuthorizationBindingKind;
 use arkret_models_crypto::{
-    ContentCoveragePage, ContentEndpoint, ContentRecoveryPreparationState, RecoveryPolicyRef,
-    RecoveryPolicySetPayload,
+    ContentEndpoint, ContentRecoveryPreparationState, RecoveryPolicyRef, RecoveryPolicySetPayload,
 };
 use arkret_wire::{
     AccountId, ActorId, CommittedEventRef, CommittedEventView, DeviceId, Event, EventId,
@@ -15,7 +14,6 @@ use crate::Result;
 
 /// Private recovery metadata from the same authenticated PCR prefix.
 pub struct HumanPcrCoverage {
-    pub pages: Vec<ContentCoveragePage>,
     pub inventory: arkret_models_crypto::ContentRecoveryInventory,
     pub inventory_blob_ref: arkret_wire::BlobRef,
     cut: CommittedEventRef,
@@ -183,8 +181,6 @@ impl OwnStationHumanPcrGenesis {
         let account = self.account()?;
         let http = self.source.http_client()?;
         let realm = self.realm()?;
-        let mut inventory =
-            PcrContentCoverage::new(self.genesis()?.event.event_id.clone(), cut.clone())?;
         let mut after = None;
         let mut policies = std::collections::HashMap::new();
         while after != Some(cut.stream_position) {
@@ -235,7 +231,6 @@ impl OwnStationHumanPcrGenesis {
                         ))
                     })?;
                 }
-                inventory.append(full)?;
                 if let Some(reference) = recovery_policy(&full.event, account)?
                     && policies
                         .insert(reference, full.event.event_id.clone())
@@ -254,7 +249,6 @@ impl OwnStationHumanPcrGenesis {
             super::super::read_prepared_recovery_inventory(&self.source, &final_status).await?;
         self.check()?;
         Ok(Some(HumanPcrCoverage {
-            pages: inventory.finish()?,
             inventory: frozen,
             inventory_blob_ref: reference,
             cut,

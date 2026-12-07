@@ -132,6 +132,8 @@ mod tests {
             },
             series_id,
             series_sequence: sequence,
+            contents: vec![],
+            replaced_by_backup_id: None,
         }
     }
 
