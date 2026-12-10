@@ -40,7 +40,7 @@ fn recovery_policy(event: &Event, account: &AccountId) -> Result<Option<Recovery
     }
     Ok(Some(RecoveryPolicyRef {
         policy_id: policy.policy_id,
-        policy_version: policy.value.version,
+        policy_revision: policy.value.policy_revision,
     }))
 }
 

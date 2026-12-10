@@ -1,5 +1,4 @@
 use arkret_auth::session_grant::agent_key_proof_session_grant_request;
-use arkret_models_collaboration::agent_scope::AgentRequestedScopeDisclosure;
 use arkret_models_collaboration::session_grants::{
     RequestedAgentSessionGrantScope, SessionGrantDpopBindingProof, SessionGrantRequestBody,
 };
@@ -14,7 +13,6 @@ pub struct AgentKeyProofLogin {
     pub requested_scope: Vec<String>,
     pub agent_key_authorization_ref: EventId,
     pub agent_scope_request: RequestedAgentSessionGrantScope,
-    pub requested_scope_disclosure: Option<AgentRequestedScopeDisclosure>,
     pub dpop_binding_proof: SessionGrantDpopBindingProof,
     pub verification_method: DidUrl,
     pub challenge: String,
@@ -31,7 +29,6 @@ impl AgentKeyProofLogin {
             self.requested_scope,
             self.agent_key_authorization_ref,
             self.agent_scope_request,
-            self.requested_scope_disclosure,
             self.dpop_binding_proof,
             self.verification_method,
             self.challenge,
@@ -87,7 +84,6 @@ mod tests {
                 strand_ids: Vec::new(),
                 track_names: Vec::new(),
             },
-            requested_scope_disclosure: None,
             dpop_binding_proof: SessionGrantDpopBindingProof {
                 proof_jwt: "dpop-proof".to_owned(),
             },

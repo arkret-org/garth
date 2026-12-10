@@ -1095,7 +1095,6 @@ pub(super) mod tests {
                 strand_ids: Vec::new(),
                 track_names: Vec::new(),
             },
-            requested_scope_disclosure: None,
             dpop_binding_proof: SessionGrantDpopBindingProof {
                 proof_jwt: arkret_signatures::dpop::build_dpop_proof(
                     &arkret_signatures::dpop::DpopProofRequest::new(

@@ -68,9 +68,6 @@ impl NotificationBaseline {
         let deltas = frame.notifications.as_ref().map_or(&[][..], |v| &v.items);
         for delta in deltas {
             delta.verify_recipient_binding(recipient)?;
-            if let Some(approval) = delta.agent_runtime_approval() {
-                approval.validate()?;
-            }
         }
         let channel = AccountBaselineChannel::Notifications;
         let mut changes = NotificationRowChanges::default();

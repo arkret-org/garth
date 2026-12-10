@@ -202,7 +202,7 @@ async fn mnemonic_root_import_checks_original_signers_and_keeps_only_selected_hi
         .unwrap();
         let pair = founding(&f);
         let mut policy: RecoveryPolicy = serde_json::from_value(json!({
-            "schema":"ak.schema.recovery_policy.v1","policy_id":"ak:policy:0196419b-0000-7000-8000-000000000003","account_id":f.account,"version":1,
+            "schema":"ak.schema.recovery_policy.v1","policy_id":"ak:policy:0196419b-0000-7000-8000-000000000003","account_id":f.account,"policy_revision":1,
             "trust_domain":"ak:trust_domain:holder.example","issued_at":at(1).to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
             "signature_proof":{"verification_method":f.device_verification_method,"signature_algorithm":"Ed25519","signature":arkret_canonical::base64url_encode([0;64])},
             "methods":[{"kind":"recovery_unlock","keys":[{
@@ -305,7 +305,7 @@ async fn mnemonic_root_import_checks_original_signers_and_keeps_only_selected_hi
             arkret_wire::DidUrl::new(format!("{}#{}", f.resolution.did, backup_device)).unwrap();
         envelope.recovery_policy_ref = Some(RecoveryPolicyRef {
             policy_id: policy.policy_id.clone(),
-            policy_version: 1,
+            policy_revision: 1,
         });
         envelope.encryption.recipient_key_ref = Some(format!(
             "did:key:{0}#{0}",
@@ -578,7 +578,7 @@ async fn mnemonic_root_import_checks_original_signers_and_keeps_only_selected_hi
                 .recovery_policy_ref
                 .as_mut()
                 .unwrap()
-                .policy_version = 2;
+                .policy_revision = 2;
         }
         if refusal == "backup_signature" {
             envelope.signature_proof.signature =
