@@ -1051,6 +1051,9 @@ fn prepare_original(
     };
     let selector = if matches!(event.actual_signer(), arkret_wire::ActorId::Service { .. })
         && (event.applet_id.is_some()
+            || (source == OriginalSource::Ordinary
+                && event.kind == arkret_wire::EventKind::CallState
+                && full.commit.producer_signer_fact_digest.is_some())
             || arkret_models_collaboration::authority_commit::uses_compensation_delegation(event))
     {
         SignerKeyQuerySelector::HistoricalEvent {
@@ -1213,15 +1216,31 @@ fn verify_original_signer(
             SignerKeyQuerySelector::HistoricalEvent {
                 sender: HistoricalSignerKeyQuerySender::Service { .. },
             } => {
-                let SignerKeyResolution::HistoricalServiceResolved {
+                if let SignerKeyResolution::HistoricalCallServiceResolved {
                     key, accepted_at, ..
                 } = resolution
-                else {
-                    return Err(protocol(
-                        "exact historical Service signing key is unavailable",
-                    ));
-                };
-                let fact =
+                {
+                    let fact = arkret_models_collaboration::authority_commit::CallServiceHistoricalSignerFact {
+                        kind: arkret_models_collaboration::authority_commit::CallServiceHistoricalSignerFactKind::CallService,
+                        event_id: event.event_id.clone(),
+                        actor: event.actual_signer().clone(),
+                        verification_method: proof.verification_method.clone(),
+                        key: key.clone(),
+                        accepted_at: *accepted_at,
+                    };
+                    fact.validate_commit_binding(full, suite)
+                        .map_err(|error| protocol(&error.to_string()))?;
+                    key.public_key_base64url.as_str()
+                } else {
+                    let SignerKeyResolution::HistoricalServiceResolved {
+                        key, accepted_at, ..
+                    } = resolution
+                    else {
+                        return Err(protocol(
+                            "exact historical Service signing key is unavailable",
+                        ));
+                    };
+                    let fact =
                     arkret_models_collaboration::authority_commit::ServiceHistoricalSignerFact {
                         event_id: event.event_id.clone(),
                         actor: event.actual_signer().clone(),
@@ -1229,9 +1248,10 @@ fn verify_original_signer(
                         key: key.clone(),
                         accepted_at: *accepted_at,
                     };
-                fact.validate_commit_binding(full, suite)
-                    .map_err(|error| protocol(&error.to_string()))?;
-                key.public_key_base64url.as_str()
+                    fact.validate_commit_binding(full, suite)
+                        .map_err(|error| protocol(&error.to_string()))?;
+                    key.public_key_base64url.as_str()
+                }
             }
             SignerKeyQuerySelector::HistoricalRealmDevice { .. } => {
                 let SignerKeyResolution::HistoricalRealmDeviceResolved {
