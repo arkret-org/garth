@@ -105,6 +105,13 @@ impl SignalReceiver {
                 "Signal plaintext class does not match its authenticated envelope".to_owned(),
             ));
         }
+        if matches!(&plaintext, SignalPlaintext::CallSignal(_))
+            && !matches!(&envelope.scope_ref, arkret_wire::ScopeRef::Realm { .. })
+        {
+            return Err(Error::Protocol(
+                "Call Signal requires an ordinary Realm scope".into(),
+            ));
+        }
         if let Some(delivery) = &delivery_authority.call_invitation {
             arkret_signatures::call_invitation::verify_call_invitation(
                 &delivery.invitation,

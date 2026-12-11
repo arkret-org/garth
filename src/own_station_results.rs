@@ -1951,6 +1951,101 @@ pub async fn read_collaboration_realm_genesis(
     Ok(response)
 }
 
+/// Read the only accepted source of a Call's scope. This grants no action or
+/// media permission: the caller must independently enforce its current cut.
+pub async fn read_call_create(
+    client: &OwnStationStateClient,
+    scope: &arkret_wire::ScopeRef,
+    call: &arkret_wire::CallId,
+) -> Result<BoundOwnStationResponse<EventId, CommittedEventView>> {
+    let arkret_wire::ScopeRef::Realm { realm_id } = scope else {
+        return Err(protocol("Call requires an ordinary Realm scope"));
+    };
+    let event_id =
+        EventId::from_digest(call.digest_suite_code().digest_suite(), call.digest_bytes());
+    let response = client.committed_event_get(&event_id).await?;
+    let reference = call_create_reference(response.value()?, scope, &event_id)?;
+    if response.session() != client.session()? || response.request() != &event_id {
+        return Err(protocol(
+            "accepted CallCreate GET is not its requested original",
+        ));
+    }
+    let genesis = read_collaboration_realm_genesis(client, realm_id).await?;
+    let request = StreamScanRequestBody {
+        realm_id: realm_id.clone(),
+        stream_ref: reference.stream_ref.clone(),
+        direction: StreamScanDirection::Before(Some(
+            reference
+                .stream_position
+                .checked_add(1)
+                .ok_or_else(|| protocol("CallCreate position overflow"))?,
+        )),
+        limit: 1,
+    };
+    let scan = client.scan_commit_stream(&request).await?;
+    // A disclosed founding Realm has its own registered exception. The Call's
+    // business original does not: require its precise member-readable row and
+    // never repage or seek beyond the floor when that row is unavailable.
+    if !call_create_is_at_readable_cut(&reference, scan.value()?.readable_floor.as_ref()) {
+        return Err(protocol("accepted CallCreate is outside the readable cut"));
+    }
+    let scanned = consume_bound_scan_row(client, &reference, scan).await?;
+    if scanned.value()?.committed_events.first() != Some(response.value()?) {
+        return Err(protocol(
+            "accepted CallCreate GET differs from its exact stream original",
+        ));
+    }
+    genesis.value()?;
+    client.check_session()?;
+    response.value()?;
+    Ok(response)
+}
+
+fn call_create_is_at_readable_cut(
+    reference: &CommittedEventRef,
+    floor: Option<&arkret_wire::ReadableFloor>,
+) -> bool {
+    floor.is_some_and(|floor| {
+        floor.oldest_position < reference.stream_position
+            || (floor.oldest_position == reference.stream_position
+                && floor.floor_commit_id == reference.commit_id)
+    })
+}
+
+fn call_create_reference(
+    row: &CommittedEventView,
+    scope: &arkret_wire::ScopeRef,
+    event_id: &EventId,
+) -> Result<CommittedEventRef> {
+    let arkret_wire::ScopeRef::Realm { realm_id } = scope else {
+        return Err(protocol("Call requires an ordinary Realm scope"));
+    };
+    let CommittedEventView::Full(full) = row else {
+        return Err(protocol("accepted CallCreate is withheld"));
+    };
+    let stream_ref = CommitStreamRef::Realm {
+        realm_id: realm_id.clone(),
+    };
+    if full.event.kind != arkret_wire::EventKind::CallCreate
+        || full.event.event_id != *event_id
+        || full.event.realm_id != *realm_id
+        || full.event.scope_ref != *scope
+        || full.commit.realm_id != *realm_id
+        || full.commit.event_ref != *event_id
+        || full.commit.stream_ref != stream_ref
+    {
+        return Err(protocol(
+            "CallCreate differs from the exact Call scope or stream",
+        ));
+    }
+    Ok(CommittedEventRef {
+        event_id: event_id.clone(),
+        stream_ref,
+        stream_position: full.commit.stream_position,
+        commit_id: full.commit.commit_id.clone(),
+    })
+}
+
 /// Independently validate one disclosed historical original without advancing
 /// any replay head. This is useful for exact MLS predecessor recovery.
 pub async fn consume_bound_event(
@@ -2245,6 +2340,57 @@ pub(crate) mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn call_create_requires_exact_scope_stream_and_original() {
+        let fixture =
+            arkret_schema_conformance::spec_json_artifact("fixtures/call-current-fixture.json")
+                .unwrap();
+        let item: arkret_wire::CommittedEventFullView =
+            serde_json::from_value(fixture["original_rows"][0].clone()).unwrap();
+        let scope = item.event.scope_ref.clone();
+        let id = item.event.event_id.clone();
+        let row = CommittedEventView::Full(item.clone());
+        let reference = call_create_reference(&row, &scope, &id).unwrap();
+        assert!(reference.matches(&row));
+
+        let mut floor = arkret_wire::ReadableFloor {
+            oldest_position: reference.stream_position,
+            floor_commit_id: reference.commit_id.clone(),
+            floor_reason: arkret_wire::ReadableFloorReason::MembershipJoin,
+        };
+        assert!(call_create_is_at_readable_cut(&reference, Some(&floor)));
+        assert!(!call_create_is_at_readable_cut(&reference, None));
+        floor.oldest_position += 1;
+        assert!(!call_create_is_at_readable_cut(&reference, Some(&floor)));
+
+        let wrong = EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [23; 32]);
+        assert!(call_create_reference(&row, &scope, &wrong).is_err());
+
+        let mut other_stream = item.clone();
+        other_stream.commit.stream_ref = CommitStreamRef::RealmControl {
+            realm_id: item.event.realm_id.clone(),
+        };
+        assert!(
+            call_create_reference(&CommittedEventView::Full(other_stream), &scope, &id).is_err()
+        );
+
+        let mut other_scope = item.clone();
+        other_scope.event.scope_ref = arkret_wire::ScopeRef::RealmGenesis;
+        assert!(
+            call_create_reference(&CommittedEventView::Full(other_scope), &scope, &id).is_err()
+        );
+
+        let sidecar = arkret_wire::ScopeRef::Sidecar {
+            sidecar_id: arkret_wire::SidecarId::from_event_id(&wrong),
+            realm_id: item.event.realm_id.clone(),
+        };
+        assert!(call_create_reference(&row, &sidecar, &id).is_err());
+
+        let mut wrong_kind = item;
+        wrong_kind.event.kind = arkret_wire::EventKind::CallState;
+        assert!(call_create_reference(&CommittedEventView::Full(wrong_kind), &scope, &id).is_err());
+    }
 
     #[test]
     fn readable_membership_compensation_verifies_original_device_or_station() {
