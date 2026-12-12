@@ -29,7 +29,7 @@ pub const AEAD_VERSION_CHACHA20_POLY1305: u8 = 1;
 pub struct MlsLocalCheckpointEnvelope {
     /// The Realm id the envelope belongs to. Not encrypted: the boot path
     /// needs to map envelopes to Realms without decrypting them all first.
-    pub realm_id: String,
+    pub scope_key: String,
     /// Recorded MLS group id. Surfaced for debug and audit; leaks no material.
     pub group_id: String,
     /// MLS epoch as recorded at checkpoint time. Primary signal for
@@ -96,12 +96,12 @@ pub enum EnvelopeError {
 }
 
 /// Encrypt a serialized MLS group state record under a device checkpoint
-/// secret. `realm_id` is metadata only (not encrypted); `state_bytes` is the
+/// secret. `scope_key` is metadata only (not encrypted); `state_bytes` is the
 /// SDK-serialized `MlsGroupStateRecord` JSON. `salt` SHOULD be a 16-byte random
 /// value; the helper accepts any length so tests can pin a deterministic salt.
 #[allow(clippy::expect_used)]
 pub fn encrypt_state(
-    realm_id: &str,
+    scope_key: &str,
     group_id: &str,
     epoch: u64,
     state_bytes: &[u8],
@@ -127,7 +127,7 @@ pub fn encrypt_state(
         // the 256 GiB AEAD limit, which an MLS group state record cannot reach.
         .expect("chacha20-poly1305 encrypt should not fail for in-memory MLS state");
     MlsLocalCheckpointEnvelope {
-        realm_id: realm_id.to_owned(),
+        scope_key: scope_key.to_owned(),
         group_id: group_id.to_owned(),
         epoch,
         admission_epoch: epoch,
@@ -291,7 +291,7 @@ mod tests {
     fn persist_restore_round_trip_recovers_state_bytes() {
         let bytes = b"opaque provider state".to_vec();
         let envelope = encrypt_state(REALM, "aabbccdd", 7, &bytes, "correct horse", &fixed_salt());
-        assert_eq!(envelope.realm_id, REALM);
+        assert_eq!(envelope.scope_key, REALM);
         assert_eq!(envelope.group_id, "aabbccdd");
         assert_eq!(envelope.epoch, 7);
         assert_ne!(envelope.ciphertext_hex, hex_encode(&bytes));

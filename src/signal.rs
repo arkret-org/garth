@@ -54,10 +54,13 @@ pub enum SignalReceiveOutcome {
         product_authority: Option<Box<arkret_models_collaboration::SignalProductAuthority>>,
         call_invitation:
             Option<Box<arkret_models_collaboration::call_invitation::CallInvitationDeliveryView>>,
-        authority_commit_id: arkret_wire::RealmCommitId,
+        authority_commit_id: arkret_wire::StreamCommitId,
         plaintext: Box<SignalPlaintext>,
         effective_expires_at: DateTime<Utc>,
     },
+    /// Authenticated connection control. Consumers must bind the local leg
+    /// before using it and must never persist it as a replayable Signal.
+    CallMediaLease(Box<SignalStreamFrame>),
     StaleSequence,
     Expired,
 }
@@ -190,6 +193,11 @@ impl SignalReceiver {
                         )
                         .await?;
                     sink.handle(outcome).await?;
+                }
+                lease @ SignalStreamFrame::CallMediaLease { .. } => {
+                    lease.validate()?;
+                    sink.handle(SignalReceiveOutcome::CallMediaLease(Box::new(lease)))
+                        .await?;
                 }
                 SignalStreamFrame::Heartbeat => {}
                 SignalStreamFrame::Drain {

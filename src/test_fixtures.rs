@@ -5,9 +5,9 @@ pub(crate) mod native_tls;
 
 use arkret_canonical::DigestSuite;
 use arkret_wire::{
-    ActorId, Base64UrlString, CommitStreamRef, DetachedObjectSignature, DetachedSignatureAlgorithm,
+    ActorId, Base64UrlString, DetachedObjectSignature, DetachedSignatureAlgorithm,
     DetachedSignatureContext, DeviceId, DidCoreId, DidUrl, Event, EventId, EventKind, Hash,
-    RealmCommit, RealmCommitAuthorityRef, RealmCommitId, RealmId, ScopeRef,
+    RealmId, ScopeRef, StreamCommit, StreamCommitAuthorityRef, StreamCommitId, StreamRef,
 };
 use chrono::{DateTime, TimeZone, Utc};
 use serde_json::Value;
@@ -20,8 +20,8 @@ pub fn realm_id() -> RealmId {
     RealmId::new("ak:realm:AfF-hFqRoMbajXkPapH-xaq0xwK-UKt2ph2zTs9JZRAO").unwrap()
 }
 
-pub fn realm_stream() -> CommitStreamRef {
-    CommitStreamRef::Realm {
+pub fn realm_stream() -> StreamRef {
+    StreamRef::Realm {
         realm_id: realm_id(),
     }
 }
@@ -38,7 +38,7 @@ pub fn event(seed: u8, kind: EventKind, payload: Value) -> Event {
     let mut event = Event {
         event_id: EventId::from_digest(DigestSuite::Sha256, [seed; 32]),
         kind,
-        realm_id: realm_id(),
+
         scope_ref: ScopeRef::Realm {
             realm_id: realm_id(),
         },
@@ -83,12 +83,9 @@ pub fn personal_sidecar_create(
     let mut create = event(
         1,
         EventKind::SidecarCreate,
-        serde_json::json!({"source_realm_id": source}),
+        serde_json::json!({"source_realm_id": source, "encryption_mode":"plaintext_allowed"}),
     );
-    create.realm_id = realm.clone();
-    create.scope_ref = ScopeRef::Realm {
-        realm_id: realm.clone(),
-    };
+    create.scope_ref = ScopeRef::SidecarGenesis;
     create.actor_id = ActorId::account(controller.clone());
     create.producer_proof = None;
     let mut create = arkret_wire::AuthoredEvent::finalize_with_digest_suite(
@@ -111,19 +108,19 @@ pub fn personal_sidecar_create(
         key,
         accepted_at: at(1),
     };
-    let definition =
-        serde_json::to_value(arkret_models_collaboration::agent_sidecar::AgentSidecar {
-            id: arkret_wire::SidecarId::from_event_id(&create.event_id),
-            schema: "ak.schema.agent_sidecar.v1".into(),
-            realm_id: realm.clone(),
-            source_realm_id: source,
-            controller_account_id: controller.clone(),
-            state: arkret_models_collaboration::agent_sidecar::AgentSidecarState::Active,
-            state_changed_at: None,
-            created_at: create.created_at,
-            updated_at: None,
-        })
-        .unwrap();
+    let definition = serde_json::to_value(arkret_models_collaboration::sidecar::Sidecar {
+        id: arkret_wire::SidecarId::from_event_id(&create.event_id),
+        schema: "ak.schema.sidecar.v1".into(),
+        encryption_mode:
+            arkret_models_collaboration::sidecar::SidecarEncryptionMode::PlaintextAllowed,
+        source_realm_id: source,
+        controller_account_id: controller.clone(),
+        state: arkret_models_collaboration::sidecar::SidecarState::Active,
+        state_changed_at: None,
+        created_at: create.created_at,
+        updated_at: None,
+    })
+    .unwrap();
     (create, fact, definition)
 }
 
@@ -137,6 +134,7 @@ pub fn message_payload(seed: u8) -> Value {
 
 pub fn genesis_payload(seed: u8, realm: RealmId) -> Value {
     let payload = arkret_models_collaboration::events_payloads::MlsGenesisPayload {
+        encryption_backup_strategy: None,
         cipher_suite: arkret_wire::NonEmptyString::new(
             "MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519",
         )
@@ -157,7 +155,7 @@ pub fn genesis_payload(seed: u8, realm: RealmId) -> Value {
                     arkret_canonical::base64url_encode([3; 32]),
                 )
                 .unwrap(),
-                endpoint: arkret_wire::MlsWelcomeRecipientEndpoint::Device {
+                endpoint: arkret_wire::EndpointId::Device {
                     device_id: device_id(),
                 },
                 authorization_event_ref: EventId::from_digest(DigestSuite::Sha256, [4; 32]),
@@ -171,23 +169,23 @@ pub fn genesis_payload(seed: u8, realm: RealmId) -> Value {
     serde_json::to_value(payload).unwrap()
 }
 
-pub fn commit(seed: u8, event: &Event, stream_ref: CommitStreamRef, position: u64) -> RealmCommit {
-    RealmCommit {
-        commit_id: RealmCommitId::from_digest([seed; 32]),
-        realm_id: stream_ref.realm_id().clone(),
+pub fn commit(seed: u8, event: &Event, stream_ref: StreamRef, position: u64) -> StreamCommit {
+    StreamCommit {
+        commit_id: StreamCommitId::from_digest([seed; 32]),
+
         stream_ref,
         stream_position: position,
         previous_commit_ref: (position > 0)
-            .then(|| RealmCommitId::from_digest([seed.wrapping_sub(1); 32])),
+            .then(|| StreamCommitId::from_digest([seed.wrapping_sub(1); 32])),
         event_ref: event.event_id.clone(),
         governance_generation: 0,
-        authority_ref: RealmCommitAuthorityRef::GenesisOrChangeEvent(EventId::from_digest(
+        authority_ref: StreamCommitAuthorityRef::GenesisOrChangeEvent(EventId::from_digest(
             DigestSuite::Sha256,
             [9; 32],
         )),
         committed_at: at(1),
         producer_signer_fact_digest: None,
-        signature: detached_signature(DetachedSignatureContext::RealmCommit),
+        signature: detached_signature(DetachedSignatureContext::StreamCommit),
     }
 }
 

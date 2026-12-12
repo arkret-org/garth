@@ -4,7 +4,7 @@
 //! An MLS transition becomes installable exactly when the governance Station
 //! has committed its Event into the scope's own independent commit stream. The
 //! client never asks a separate endpoint whether a transition was accepted: a
-//! locally authored Commit pairs its Event with the `RealmCommit` the submit
+//! locally authored Commit pairs its Event with the `StreamCommit` the submit
 //! returned, and a remote transition arrives as a full committed-event view.
 
 use arkret_wire::{CommittedEventFullView, MlsGroupId};
@@ -80,11 +80,11 @@ pub fn accepted_mls_transition(
     })
 }
 
-/// Pair a locally authored MLS Event with the `RealmCommit` its submission
+/// Pair a locally authored MLS Event with the `StreamCommit` its submission
 /// returned, which is the same accepted shape the scan path delivers.
 pub fn accepted_from_submission(
     event: arkret_wire::Event,
-    commit: arkret_wire::RealmCommit,
+    commit: arkret_wire::StreamCommit,
 ) -> Result<AcceptedMlsTransition, String> {
     accepted_mls_transition(&CommittedEventFullView { commit, event })
 }

@@ -1,5 +1,5 @@
 use arkret_http_client::ClientBuilder;
-use arkret_wire::{CommitStreamRef, EventId, RealmId};
+use arkret_wire::{EventId, RealmId, StreamRef};
 use garth::{
     ArkretClient, MemoryOutboundQueueStore, MemoryStore, OutboundEngine, RealmProjectionState,
     RealmReplica, SystemClock,
@@ -23,7 +23,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // never a Realm-wide position.
     let projection = RealmProjectionState::default();
     assert_eq!(
-        projection.tail(&CommitStreamRef::Realm {
+        projection.tail(&StreamRef::Realm {
             realm_id: realm_id.clone()
         }),
         None

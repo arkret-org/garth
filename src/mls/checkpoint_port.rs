@@ -67,8 +67,8 @@ pub async fn install_checkpoint<P: MlsCheckpointPort>(
     port: P,
     install: MlsCheckpointInstall,
 ) -> Result<()> {
-    if install.scope.realm_id_opt().map(|id| id.as_str())
-        != Some(install.checkpoint.realm_id.as_str())
+    if scope_checkpoint_key(&install.scope).map_err(crate::Error::Protocol)?
+        != install.checkpoint.scope_key
         || install.checkpoint.group_id.is_empty()
     {
         return Err(Error::Protocol(

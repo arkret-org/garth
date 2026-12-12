@@ -62,7 +62,7 @@ impl DirectStructureView {
                 }
                 CurrentSelector::SpaceParent { space_id } => {
                     match source_stream_ref {
-                        arkret_wire::CommitStreamRef::Realm { realm_id } if realm_id == realm => {}
+                        arkret_wire::StreamRef::Realm { realm_id } if realm_id == realm => {}
                         _ => return Err("Parent current belongs to another stream".into()),
                     }
                     let parent: Option<SpaceId> = serde_json::from_value(
@@ -93,16 +93,16 @@ impl DirectStructureView {
     }
 }
 
-fn require_source(realm: &RealmId, source: &arkret_wire::CommitStreamRef) -> Result<(), String> {
+fn require_source(realm: &RealmId, source: &arkret_wire::StreamRef) -> Result<(), String> {
     match source {
-        arkret_wire::CommitStreamRef::Realm { realm_id } if realm_id == realm => Ok(()),
+        arkret_wire::StreamRef::Realm { realm_id } if realm_id == realm => Ok(()),
         _ => Err("Structure current source does not match its scope".into()),
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use arkret_wire::{CommitStreamRef, CurrentRevision, RealmCommitId};
+    use arkret_wire::{CurrentRevision, StreamCommitId, StreamRef};
     use serde_json::json;
 
     use super::*;
@@ -119,11 +119,11 @@ mod tests {
         CurrentState::Value {
             selector,
             value,
-            source_stream_ref: CommitStreamRef::Realm {
+            source_stream_ref: StreamRef::Realm {
                 realm_id: realm.clone(),
             },
             revision: CurrentRevision {
-                commit_id: RealmCommitId::from_digest([1; 32]),
+                commit_id: StreamCommitId::from_digest([1; 32]),
                 stream_position: 9,
             },
         }
@@ -216,7 +216,6 @@ mod tests {
             &realm,
             CurrentSelector::MlsGroup {
                 scope_ref: arkret_wire::ScopeRef::Sidecar {
-                    realm_id: realm.clone(),
                     sidecar_id: sidecar_id.clone(),
                 },
             },
@@ -225,10 +224,7 @@ mod tests {
         let CurrentState::Value {
             source_stream_ref, ..
         } = &mut row;
-        *source_stream_ref = CommitStreamRef::Sidecar {
-            realm_id: realm.clone(),
-            sidecar_id,
-        };
+        *source_stream_ref = StreamRef::Sidecar { sidecar_id };
         assert!(DirectStructureView::from_current(&realm, &[row]).is_ok());
     }
 
@@ -252,7 +248,7 @@ mod tests {
         let CurrentState::Value {
             source_stream_ref, ..
         } = &mut row;
-        *source_stream_ref = CommitStreamRef::Realm {
+        *source_stream_ref = StreamRef::Realm {
             realm_id: RealmId::from_event_id(&event(10)),
         };
         assert!(DirectStructureView::from_current(&realm, &[row]).is_err());

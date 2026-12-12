@@ -8,7 +8,7 @@ use arkret_models_identity::signer_key_operations::{
     SignerKeysQueryRequestBody,
 };
 use arkret_signatures::PublicKeyMaterial;
-use arkret_wire::{AccountId, ActorId, Did, DidCoreId, DidUrl, RealmId};
+use arkret_wire::{AccountId, ActorId, Did, DidCoreId, DidUrl, StreamRef};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -41,9 +41,9 @@ pub async fn resolve_historical_agent_keys(
         return report;
     };
     let generation = port.generation();
-    let mut pending_by_realm = BTreeMap::<RealmId, Vec<EventAgentSelector>>::new();
+    let mut pending_by_stream = BTreeMap::<StreamRef, Vec<EventAgentSelector>>::new();
     for candidate in port.candidates() {
-        if pending_by_realm.values().map(Vec::len).sum::<usize>() >= 64 {
+        if pending_by_stream.values().map(Vec::len).sum::<usize>() >= 64 {
             break;
         }
         if !candidate.authority_chain_verified || candidate.recipient_account_id != recipient {
@@ -59,18 +59,18 @@ pub async fn resolve_historical_agent_keys(
             .iter()
             .any(|entry| historical_key(entry, &selector, &recipient).is_some());
         if !resolved {
-            pending_by_realm
-                .entry(selector.realm_id.clone())
+            pending_by_stream
+                .entry(selector.stream_ref.clone())
                 .or_default()
                 .push(selector);
         }
     }
-    for (realm_id, pending) in pending_by_realm {
+    for (stream_ref, pending) in pending_by_stream {
         let request = SignerKeysQueryRequestBody {
             request_id: arkret_wire::RequestId::new_v7_at(
                 clock.now().timestamp_millis().max(0) as u64
             ),
-            realm_id,
+            stream_ref,
             recipient_account_id: Some(recipient.clone()),
             recipient_actor_id: None,
             queries: pending.iter().map(query_selector).collect(),
@@ -99,7 +99,7 @@ pub async fn resolve_historical_agent_keys(
             };
             let entry = CachedHistoricalAgentSignerKey {
                 recipient_account_id: recipient.clone(),
-                realm_id: selected.realm_id.clone(),
+                stream_ref: selected.stream_ref.clone(),
                 target_ref: selected.target_ref.clone(),
                 receiver_id: selected.receiver_id.clone(),
                 accepted_at,
@@ -134,7 +134,7 @@ pub struct HistoricalAgentEventCandidate {
     #[serde(default)]
     pub authority_chain_verified: bool,
     pub recipient_account_id: arkret_wire::AccountId,
-    pub realm_id: arkret_wire::RealmId,
+    pub stream_ref: arkret_wire::StreamRef,
     pub target_ref: arkret_wire::CommittedEventRef,
     pub accepted_event: arkret_wire::Event,
     pub agent_actor_id: arkret_wire::ActorId,
@@ -148,7 +148,7 @@ pub struct HistoricalAgentEventCandidate {
 #[serde(deny_unknown_fields)]
 pub struct CachedHistoricalAgentSignerKey {
     pub recipient_account_id: arkret_wire::AccountId,
-    pub realm_id: arkret_wire::RealmId,
+    pub stream_ref: arkret_wire::StreamRef,
     pub target_ref: arkret_wire::CommittedEventRef,
     pub receiver_id: arkret_wire::DidCoreId,
     pub accepted_at: chrono::DateTime<chrono::Utc>,
@@ -164,7 +164,7 @@ pub struct CachedHistoricalAgentSignerKey {
 #[derive(Clone)]
 pub struct EventAgentSelector {
     pub accepted_event: arkret_wire::Event,
-    pub realm_id: RealmId,
+    pub stream_ref: StreamRef,
     pub agent_actor_id: arkret_wire::ActorId,
     pub agent_id: DidCoreId,
     pub verification_method: DidUrl,
@@ -188,7 +188,7 @@ pub fn historical_key(
     recipient: &arkret_wire::AccountId,
 ) -> Option<[u8; 32]> {
     if entry.recipient_account_id != *recipient
-        || entry.realm_id != selector.realm_id
+        || entry.stream_ref != selector.stream_ref
         || entry.target_ref != selector.target_ref
         || entry.receiver_id != selector.receiver_id
         || entry.actor != selector.agent_actor_id
@@ -283,8 +283,8 @@ pub fn selector_from_committed_event(
 ) -> Option<EventAgentSelector> {
     let (event, agent_id, verification_method) =
         event_agent_identity(&serde_json::to_value(event).ok()?)?;
-    let realm_id = event.realm_id.clone();
-    if target_ref.event_id != event.event_id || target_ref.stream_ref.realm_id() != &realm_id {
+    let stream_ref = event.stream_ref().ok()?;
+    if target_ref.event_id != event.event_id || target_ref.stream_ref != stream_ref {
         return None;
     }
     let suite = event.event_id.event_digest().digest_suite().ok()?;
@@ -293,7 +293,7 @@ pub fn selector_from_committed_event(
         .ok()?;
     Some(EventAgentSelector {
         accepted_event: event.clone(),
-        realm_id,
+        stream_ref,
         agent_actor_id: event
             .executed_by
             .as_ref()
@@ -316,7 +316,7 @@ pub fn selector_from_candidate(
     }
     let selector =
         selector_from_committed_event(event.clone(), candidate.target_ref.clone(), receiver_id)?;
-    (selector.realm_id == candidate.realm_id
+    (selector.stream_ref == candidate.stream_ref
         && selector.agent_actor_id == candidate.agent_actor_id
         && selector.agent_id == candidate.agent_id
         && selector.verification_method == candidate.verification_method)

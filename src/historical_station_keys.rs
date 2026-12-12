@@ -17,7 +17,7 @@ use arkret_identity::{
 use arkret_models_identity::AuthenticatedServiceResolution;
 use arkret_signatures::PublicKeyMaterial;
 use arkret_wire::{
-    DetachedObjectSignature, DidCoreId, RealmAuthorityBundle, RealmCommit, RealmStateSnapshot,
+    DetachedObjectSignature, DidCoreId, RealmAuthorityBundle, RealmStateSnapshot, StreamCommit,
     StreamScanResponseBody,
 };
 use chrono::{DateTime, Utc};
@@ -215,7 +215,7 @@ pub async fn fetch_historical_station_key_directory(
 pub async fn fetch_historical_station_keys_for_commits(
     http: &Client,
     bundle: &RealmAuthorityBundle,
-    commits: &[&RealmCommit],
+    commits: &[&StreamCommit],
 ) -> Result<RealmAuthorityKeyMap> {
     let mut methods = signed_methods(bundle, None, None)?;
     methods.extend(commits.iter().map(|commit| SignedStationMethod {
@@ -329,7 +329,7 @@ mod tests {
         )
         .unwrap();
         let signature = DetachedObjectSignature {
-            context: DetachedSignatureContext::RealmCommit,
+            context: DetachedSignatureContext::StreamCommit,
             signature_algorithm: DetachedSignatureAlgorithm::Ed25519,
             verification_method: DidUrl::new(prepared.did_key_id.clone()).unwrap(),
             signed_digest: Hash::new(format!("sha256:{}", "0".repeat(64))).unwrap(),
@@ -428,7 +428,8 @@ mod tests {
         let mut genesis_commit =
             crate::test_fixtures::commit(2, &genesis_event, stream_ref.clone(), 0);
         genesis_commit.committed_at = at;
-        genesis_commit.signature = signature_by(DetachedSignatureContext::RealmCommit, station, at);
+        genesis_commit.signature =
+            signature_by(DetachedSignatureContext::StreamCommit, station, at);
         let head = arkret_wire::CommitStreamHead {
             stream_ref,
             stream_position: 0,
@@ -469,12 +470,12 @@ mod tests {
             purpose: arkret_wire::RealmSnapshotPurpose::FullRecovery,
             history_basis: None,
             snapshot_id: arkret_wire::RealmSnapshotId::from_digest([4; 32]),
-            realm_id: crate::test_fixtures::realm_id(),
+            realm_id: Some(crate::test_fixtures::realm_id()),
             governance_generation: 0,
             visible_stream_heads: vec![arkret_wire::CommitStreamHead {
                 stream_ref: stream_ref.clone(),
                 stream_position: 0,
-                commit_id: arkret_wire::RealmCommitId::from_digest([2; 32]),
+                commit_id: arkret_wire::StreamCommitId::from_digest([2; 32]),
             }],
             current_state_entries: Vec::new(),
             retention_and_history_floor: arkret_wire::RetentionAndHistoryFloor {

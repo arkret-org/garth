@@ -414,7 +414,7 @@ mod tests {
         let profile_commit = crate::test_fixtures::commit(
             7,
             &event,
-            arkret_wire::CommitStreamRef::Realm {
+            arkret_wire::StreamRef::Realm {
                 realm_id: RealmId::new(PEER_PCR).unwrap(),
             },
             1,

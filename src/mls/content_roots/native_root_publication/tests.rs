@@ -30,8 +30,8 @@ fn fixture() -> (
     )
 }
 
-fn endpoint(packet: &KeyBackup) -> MlsWelcomeRecipientEndpoint {
-    MlsWelcomeRecipientEndpoint::Device {
+fn endpoint(packet: &KeyBackup) -> EndpointId {
+    EndpointId::Device {
         device_id: packet.device_id.clone().unwrap(),
     }
 }
@@ -329,7 +329,7 @@ async fn historical_ack_is_bound_to_original_endpoint_and_is_not_rebound_to_a_ne
         .commit_native_publication_history("original", &root, &packet, &response)
         .await
         .unwrap();
-    let sibling = MlsWelcomeRecipientEndpoint::Device {
+    let sibling = EndpointId::Device {
         device_id: arkret_wire::DeviceId::new("ak:device:019a0000-0000-7000-8000-000000000099")
             .unwrap(),
     };
@@ -390,8 +390,8 @@ fn native_http_fixture(base: &str) -> NativeHttpFixture {
         "authorization_binding":data["native_packet"]["authorization_binding"],"content_backup_recipient":data["recipient"],
         "active_series_id":data["native_packet"]["series_id"],
     })).unwrap();
-    let stream = arkret_wire::CommitStreamRef::RealmControl {
-        realm_id: genesis.event.realm_id.clone(),
+    let stream = arkret_wire::StreamRef::RealmControl {
+        realm_id: genesis.event.realm_id().unwrap(),
     };
     for reference in [
         &mut input.authorization_binding.manager_ref,
@@ -453,7 +453,7 @@ fn native_http_fixture(base: &str) -> NativeHttpFixture {
     admission.service_id = context.binding().service_id().clone();
     admission.governance_generation = 0;
     admission.authority_ref =
-        arkret_wire::RealmCommitAuthorityRef::GenesisOrChangeEvent(genesis.event.event_id);
+        arkret_wire::StreamCommitAuthorityRef::GenesisOrChangeEvent(genesis.event.event_id);
     let admission =
         arkret_signatures::realm_actor_content_backup::sign_realm_actor_content_backup_admission(
             arkret_signatures::realm_actor_content_backup::admission_signing_input(&admission)

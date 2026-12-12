@@ -9,7 +9,7 @@ use arkret_models_collaboration::exact_current_state::{
     ExactCurrentState, ExactCurrentStateReadRequestBody, ExactCurrentStateReadResponseBody,
     ExactCurrentStateSelector,
 };
-use arkret_wire::{CommitStreamRef, CurrentSelector, CurrentState, RealmStateSnapshot};
+use arkret_wire::{CurrentSelector, CurrentState, RealmStateSnapshot, StreamRef};
 
 use crate::{Error, Result};
 
@@ -47,9 +47,7 @@ pub(crate) fn present_from_snapshot(
             "Agent mode snapshot repeats its selector".into(),
         ));
     }
-    let expected_stream = CommitStreamRef::Realm {
-        realm_id: request.realm_id.clone(),
-    };
+    let expected_stream = request.stream_ref.clone();
     let head = snapshot
         .visible_stream_heads
         .iter()
@@ -58,7 +56,7 @@ pub(crate) fn present_from_snapshot(
     let value = serde_json::from_value(value.clone())
         .map_err(|error| Error::Protocol(format!("invalid Agent mode snapshot value: {error}")))?;
     let outcome = ExactCurrentStateReadResponseBody::Present {
-        realm_id: snapshot.realm_id.clone(),
+        attribution: None,
         governance_generation: snapshot.governance_generation,
         effective_stream_head: head.clone(),
         current_state: ExactCurrentState::AgentInteraction(
@@ -79,7 +77,9 @@ fn bind_to_snapshot(
     snapshot: &RealmStateSnapshot,
     outcome: &ExactCurrentStateReadResponseBody,
 ) -> Result<()> {
-    if snapshot.realm_id != request.realm_id {
+    if !matches!(request.stream_ref, StreamRef::Realm { .. })
+        || snapshot.realm_id.as_ref() != request.stream_ref.realm_id()
+    {
         return Err(Error::Protocol(
             "Agent mode snapshot belongs to another Realm".into(),
         ));
@@ -87,9 +87,7 @@ fn bind_to_snapshot(
     outcome
         .validate_for_request(request, snapshot.governance_generation)
         .map_err(|error| Error::Protocol(error.to_string()))?;
-    let stream = CommitStreamRef::Realm {
-        realm_id: request.realm_id.clone(),
-    };
+    let stream = request.stream_ref.clone();
     let mut heads = snapshot
         .visible_stream_heads
         .iter()
@@ -103,6 +101,11 @@ fn bind_to_snapshot(
         ));
     }
     let effective = match outcome {
+        ExactCurrentStateReadResponseBody::MemberCleanupBasis { .. } => {
+            return Err(crate::Error::Protocol(
+                "Expected an Agent interaction read".into(),
+            ));
+        }
         ExactCurrentStateReadResponseBody::Present {
             effective_stream_head,
             ..
@@ -124,7 +127,7 @@ fn bind_to_snapshot(
 mod tests {
     use arkret_models_collaboration::agent_interaction::AgentInteractionExactCurrentSelector;
     use arkret_models_collaboration::exact_current_state::NeverWrittenExactCurrentSelector;
-    use arkret_wire::{AccountId, CommitStreamHead, RealmCommitId};
+    use arkret_wire::{AccountId, CommitStreamHead, StreamCommitId};
 
     use super::*;
 
@@ -137,21 +140,23 @@ mod tests {
         );
         let selector = AgentInteractionExactCurrentSelector::new(agent);
         let request = ExactCurrentStateReadRequestBody {
-            realm_id: realm.clone(),
+            stream_ref: arkret_wire::StreamRef::Realm {
+                realm_id: realm.clone(),
+            },
             selector: ExactCurrentStateSelector::AgentInteraction(selector.clone()),
         };
         let head = CommitStreamHead {
-            stream_ref: CommitStreamRef::Realm {
+            stream_ref: StreamRef::Realm {
                 realm_id: realm.clone(),
             },
             stream_position: 4,
-            commit_id: RealmCommitId::from_digest([4; 32]),
+            commit_id: StreamCommitId::from_digest([4; 32]),
         };
         let mut snapshot = RealmStateSnapshot {
             purpose: arkret_wire::RealmSnapshotPurpose::FullRecovery,
             history_basis: None,
             snapshot_id: arkret_wire::RealmSnapshotId::from_digest([8; 32]),
-            realm_id: realm.clone(),
+            realm_id: Some(realm.clone()),
             governance_generation: 2,
             visible_stream_heads: vec![head.clone()],
             current_state_entries: Vec::new(),
@@ -168,7 +173,6 @@ mod tests {
             ),
         };
         let outcome = ExactCurrentStateReadResponseBody::NeverWritten {
-            realm_id: realm,
             governance_generation: 2,
             effective_stream_head: head,
             selector: NeverWrittenExactCurrentSelector::AgentInteraction(selector),
@@ -177,7 +181,7 @@ mod tests {
         snapshot.governance_generation = 3;
         assert!(bind_to_snapshot(&request, &snapshot, &outcome).is_err());
         snapshot.governance_generation = 2;
-        snapshot.visible_stream_heads[0].commit_id = RealmCommitId::from_digest([9; 32]);
+        snapshot.visible_stream_heads[0].commit_id = StreamCommitId::from_digest([9; 32]);
         assert!(bind_to_snapshot(&request, &snapshot, &outcome).is_err());
         snapshot.visible_stream_heads.clear();
         assert!(bind_to_snapshot(&request, &snapshot, &outcome).is_err());
@@ -239,7 +243,7 @@ mod tests {
         let CurrentState::Value {
             source_stream_ref, ..
         } = &mut bad.current_state_entries[0];
-        *source_stream_ref = CommitStreamRef::Realm {
+        *source_stream_ref = StreamRef::Realm {
             realm_id: arkret_wire::RealmId::from_event_id(&arkret_wire::EventId::from_digest(
                 arkret_canonical::DigestSuite::Sha256,
                 [9; 32],

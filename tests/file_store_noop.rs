@@ -1,6 +1,6 @@
 #![cfg(all(feature = "native", not(target_arch = "wasm32")))]
 
-use arkret_wire::{CommitStreamRef, EventId, RealmId};
+use arkret_wire::{EventId, RealmId, StreamRef};
 use garth::{
     AccountCursorCheckpoint, CursorScope, CursorStore, EventCacheStore, FileStore,
     StationCasProjection,
@@ -9,7 +9,7 @@ use garth::{
 fn scope() -> CursorScope {
     CursorScope::CommitStream {
         service_id: None,
-        stream_ref: CommitStreamRef::Realm {
+        stream_ref: StreamRef::Realm {
             realm_id: RealmId::new("ak:realm:AdkQ-RmB1a8zyc52yl9GWAsodQ_EUle1WAVZqbO7pc19")
                 .unwrap(),
         },
@@ -118,7 +118,7 @@ async fn independent_handles_preserve_each_others_cursor_updates() {
     let second = FileStore::open(&path).unwrap();
     let other_scope = CursorScope::CommitStream {
         service_id: None,
-        stream_ref: CommitStreamRef::Realm {
+        stream_ref: StreamRef::Realm {
             realm_id: RealmId::new("ak:realm:AdkQ-RmB1a8zyc52yl9GWAsodQ_EUle1WAVZqbO7pc18")
                 .unwrap(),
         },

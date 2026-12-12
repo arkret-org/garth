@@ -7,8 +7,7 @@ use arkret_models_crypto::{
     HistoryGrant, HistoryGrantEntry, HistoryKeySelector,
 };
 use arkret_wire::{
-    ActorId, CommittedEventRef, Event, EventId, EventKind, Hash, MlsWelcomeRecipientEndpoint,
-    ScopeRef,
+    ActorId, CommittedEventRef, EndpointId, Event, EventId, EventKind, Hash, ScopeRef,
 };
 use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, Zeroizing};
@@ -66,20 +65,19 @@ impl PendingHistoryRequest {
             ));
         }
         let request = self.event.as_mls_history_request().map_err(rejected)?;
-        let suite = self.event.realm_id.digest_suite_code().digest_suite();
+        let suite = self
+            .event
+            .event_id
+            .event_digest()
+            .digest_suite()
+            .map_err(rejected)?;
         self.event
             .verify_event_id_matches_content_with_digest_suite(suite)
             .map_err(rejected)?;
         self.event
             .verify_producer_proof_self_consistency(suite)
             .map_err(rejected)?;
-        if request.history_cut.stream_ref
-            != arkret_wire::CommitStreamRef::from_scope(
-                &self.event.scope_ref,
-                Some(self.event.realm_id.clone()),
-            )
-            .map_err(rejected)?
-        {
+        if request.history_cut.stream_ref != self.event.stream_ref().map_err(rejected)? {
             return Err(rejected("history request cut belongs to another scope"));
         }
         if request.recipient.actor_id != self.event.actor_id {
@@ -229,8 +227,7 @@ impl RetainedHistoryContentKey {
         );
         let scope = &self.context.root_context().effective_scope;
         if self.source.stream_ref
-            != arkret_wire::CommitStreamRef::from_scope(scope, Some(scope.realm_id().clone()))
-                .map_err(rejected)?
+            != arkret_wire::StreamRef::from_scope(scope, None).map_err(rejected)?
         {
             return Err(rejected(
                 "history key original stream differs from its context",
@@ -282,7 +279,7 @@ mod tests;
 pub struct HistoryExchangeVault<'a> {
     store: &'a dyn SecureKeyStore,
     actor: &'a ActorId,
-    endpoint: &'a MlsWelcomeRecipientEndpoint,
+    endpoint: &'a EndpointId,
     list_selection: Option<&'a [arkret_wire::SpaceId]>,
 }
 
@@ -290,7 +287,7 @@ impl<'a> HistoryExchangeVault<'a> {
     pub fn new(
         store: &'a dyn SecureKeyStore,
         actor: &'a ActorId,
-        endpoint: &'a MlsWelcomeRecipientEndpoint,
+        endpoint: &'a EndpointId,
     ) -> Self {
         Self {
             store,

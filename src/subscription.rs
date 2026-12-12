@@ -488,7 +488,7 @@ mod tests {
                 .lock()
                 .unwrap()
                 .push_back(Err(Error::StreamPositionGap {
-                    stream_ref: arkret_wire::CommitStreamRef::Realm {
+                    stream_ref: arkret_wire::StreamRef::Realm {
                         realm_id: arkret_wire::RealmId::from_event_id(
                             &arkret_wire::EventId::from_digest(
                                 arkret_canonical::DigestSuite::Sha256,

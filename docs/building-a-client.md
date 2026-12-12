@@ -25,7 +25,7 @@ constructor validates the producer Event or MLS commit submission and records
 its stable Event ID. Calling `client.authority().submit(...)` validates the
 server outcome before changing the local state to `Committed` or `Rejected`.
 
-Only a returned `RealmCommit` establishes finality. A producer Event carries
+Only a returned `StreamCommit` establishes finality. A producer Event carries
 no ordering pointer of its own.
 
 ## 3. Build a Realm replica
@@ -37,7 +37,7 @@ a `StreamScanRequestBody` starting at that stream's head and pass the validated
 result to `apply_scan`.
 
 Do not merge positions across streams. Positions are meaningful only within
-their `CommitStreamRef`.
+their `StreamRef`.
 
 ## 4. Consume account aggregate delivery
 
@@ -53,7 +53,7 @@ persists the cursor. A projector error stops the loop without advancing the
 cursor, so the unit is redelivered.
 
 `ClientEvent::Committed` carries a `CommittedDelta` with the exact
-`CommitStreamRef` and `stream_position` the Station assigned. Index on that.
+`StreamRef` and `stream_position` the Station assigned. Index on that.
 `RealmProjectionState` keeps one independent tail per visible stream and
 refuses a gap on any one of them; it never builds a Realm-wide sequence.
 
@@ -68,7 +68,7 @@ from catch-up.
 `OutboundEngine` is the durable side of authoring. `enqueue` records a frozen
 `QueuedSubmission`; `submit_next` claims the oldest due item, marks it
 `Forwarding`, and records the authority outcome as `Committed` (with its
-`RealmCommit`) or `Rejected` (with its reason code). A retryable transport
+`StreamCommit`) or `Rejected` (with its reason code). A retryable transport
 fault requeues the same frozen bytes behind a spec backoff delay; a protocol
 violation fails the item instead of looping. An item that is already in flight
 cannot be withdrawn, because its outcome is still authoritative.

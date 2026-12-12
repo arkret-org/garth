@@ -2,7 +2,7 @@ use arkret_event_draft::EventPayloadExt as _;
 use arkret_models_crypto::HistoryGrant;
 use arkret_test_kit::signed_event::SignedEventFixtureBuilder;
 use arkret_test_kit::{keys, subjects};
-use arkret_wire::{ActorId, EventId, Hash, MlsWelcomeRecipientEndpoint, ScopeRef};
+use arkret_wire::{ActorId, EndpointId, EventId, Hash, ScopeRef};
 use garth::MemorySecureKeyStore;
 use garth::mls::content_history::{HistoryExchangeVault, PendingHistoryRequest};
 
@@ -13,13 +13,13 @@ fn request_for_selection(
         .unwrap();
     let mut grant: HistoryGrant = serde_json::from_value(f["hpke_grant"]["grant"].clone()).unwrap();
     grant.recipient.actor_id = ActorId::account(subjects::alice_account_id());
-    grant.recipient.endpoint = MlsWelcomeRecipientEndpoint::Device {
+    grant.recipient.endpoint = EndpointId::Device {
         device_id: subjects::alice_device_id(),
     };
     let hpke = arkret_crypto::hpke::generate_x25519_keypair().unwrap();
     let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
     let scope = ScopeRef::Realm {
-        realm_id: grant.history_cut.stream_ref.realm_id().clone(),
+        realm_id: grant.history_cut.stream_ref.realm_id().unwrap().clone(),
     };
     let payload = arkret_models_crypto::HistoryRequest {
         current_list_space_ids,

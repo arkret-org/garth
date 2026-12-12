@@ -12,7 +12,7 @@ use super::*;
 
 #[derive(Clone)]
 enum DeviceLease {
-    Snapshot(Arc<NativeResponse<RealmId, RealmStateSnapshot>>),
+    Snapshot(Arc<NativeResponse<StreamRef, RealmStateSnapshot>>),
     Scan(Arc<NativeResponse<StreamScanRequestBody, StreamScanResponseBody>>),
 }
 impl DeviceLease {
@@ -69,7 +69,7 @@ pub fn consume_own_station_device_snapshot<Q>(
     let value = response.value()?;
     let scope = response.context().effective_scope();
     require_scope(value, scope)?;
-    validate_snapshot(value, scope.realm_id())?;
+    validate_snapshot(value, &StreamRef::from_scope(scope, None)?)?;
     response.value()?;
     Ok(value)
 }
@@ -80,7 +80,7 @@ impl OwnStationDeviceReplica {
             return Err(protocol("native replica requires a Realm"));
         }
         Ok(Self {
-            inner: OwnStationReplica::new(scope.realm_id().clone()),
+            inner: OwnStationReplica::for_stream(StreamRef::from_scope(&scope, None)?),
             scope,
             lease: None,
         })
@@ -98,7 +98,7 @@ impl OwnStationDeviceReplica {
         if let Some(lease) = &self.lease {
             lease.check()?;
         }
-        let stream = CommitStreamRef::from_scope(&self.scope, None)
+        let stream = StreamRef::from_scope(&self.scope, None)
             .map_err(|error| protocol(&error.to_string()))?;
         Ok(self.inner.heads.get(&stream))
     }
@@ -118,15 +118,15 @@ impl OwnStationDeviceReplica {
     }
     pub async fn refresh_current(&mut self, client: &NativeClient) -> Result<()> {
         self.check_client(client)?;
-        let response = client.snapshot_head(self.scope.realm_id()).await?;
+        let response = client.snapshot_head(&self.inner.source).await?;
         self.install_current(response)
     }
     pub fn install_current(
         &mut self,
-        response: NativeResponse<RealmId, RealmStateSnapshot>,
+        response: NativeResponse<StreamRef, RealmStateSnapshot>,
     ) -> Result<()> {
         self.check_context(response.context())?;
-        if response.request() != self.scope.realm_id() {
+        if response.request() != &self.inner.source {
             return Err(protocol("native current request belongs to another Realm"));
         }
         let value = consume_own_station_device_snapshot(&response)?;
@@ -140,7 +140,7 @@ impl OwnStationDeviceReplica {
     }
     pub async fn bootstrap_current_head(&mut self, client: &NativeClient) -> Result<()> {
         self.check_client(client)?;
-        let stream = CommitStreamRef::from_scope(&self.scope, None)
+        let stream = StreamRef::from_scope(&self.scope, None)
             .map_err(|error| protocol(&error.to_string()))?;
         if self.inner.heads.contains_key(&stream) {
             return Err(protocol("native bootstrap would replace accepted history"));
@@ -159,13 +159,12 @@ impl OwnStationDeviceReplica {
         expected: &CommitStreamHead,
     ) -> Result<()> {
         self.check_client(client)?;
-        let stream = CommitStreamRef::from_scope(&self.scope, None)
+        let stream = StreamRef::from_scope(&self.scope, None)
             .map_err(|error| protocol(&error.to_string()))?;
         if expected.stream_ref != stream {
             return Err(protocol("native checkpoint belongs to another stream"));
         }
         let request = StreamScanRequestBody {
-            realm_id: self.scope.realm_id().clone(),
             stream_ref: stream,
             direction: StreamScanDirection::Before(Some(
                 expected
@@ -197,7 +196,7 @@ impl OwnStationDeviceReplica {
         self.check_context(response.context())?;
         if response.context() != client.context()?
             || response.request().stream_ref
-                != CommitStreamRef::from_scope(&self.scope, None)
+                != StreamRef::from_scope(&self.scope, None)
                     .map_err(|error| protocol(&error.to_string()))?
         {
             return Err(protocol(

@@ -10,7 +10,7 @@ use arkret_models_crypto::{
     RecoveryMethod, RecoveryPolicySetPayload, RecoverySignatureAlgorithm, SecretStorageEntry,
     recovery_policy_signature_transcript_bytes,
 };
-use arkret_wire::{ActorId, DeviceId, EventKind, Hash, MlsWelcomeRecipientEndpoint, ScopeRef};
+use arkret_wire::{ActorId, DeviceId, EndpointId, EventKind, Hash, ScopeRef};
 
 use super::OwnStationHumanPcrEvent;
 use crate::mls::content_roots::ContentRootVault;
@@ -235,7 +235,7 @@ impl OwnStationHumanPcrEvent<'_> {
         self.full()?;
         policy_original.full()?;
         authorization.full()?;
-        let endpoint = MlsWelcomeRecipientEndpoint::Device {
+        let endpoint = EndpointId::Device {
             device_id: current_device.clone(),
         };
         let vault = ContentRootVault::new(store, &actor, &endpoint);

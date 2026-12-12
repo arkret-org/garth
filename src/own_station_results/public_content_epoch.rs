@@ -33,7 +33,8 @@ pub async fn read_public_content_epoch(
         "historical content differs from the authorized current group"
     );
     let request = arkret_sdk::MlsMemberRosterAuthorityReadRequestBody {
-        realm_id: context.effective_scope.realm_id().clone(),
+        installation_nonce: None,
+        full_manifest_digest: None,
         effective_scope: context.effective_scope.clone(),
         mls_group_id: context.effective_scope.canonical_mls_group_id()?,
         target_commit_event_ref: current.current_mls_commit_event_ref.clone(),
@@ -91,7 +92,6 @@ pub async fn read_public_content_epoch(
         let payload: arkret_models_crypto::MlsCommitPayload =
             serde_json::from_value(serde_json::to_value(&original.payload)?)?;
         let material_request = arkret_sdk::MlsMemberGroupStateMaterialReadRequestBody {
-            realm_id: request.realm_id.clone(),
             effective_scope: request.effective_scope.clone(),
             mls_group_id: request.mls_group_id.clone(),
             epoch: context.epoch,

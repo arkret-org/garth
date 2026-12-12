@@ -1,7 +1,7 @@
 //! Runtime-neutral client primitives for the Arkret governance-authority protocol.
 //!
 //! Producer Events carry no predecessor graph. Finality is represented only by
-//! the current governance Station's RealmCommit chains, with one independent
+//! the current governance Station's StreamCommit chains, with one independent
 //! stream for each Realm and each personal Sidecar.
 
 #![allow(clippy::manual_async_fn)]
@@ -67,10 +67,10 @@ pub use arkret_models_collaboration::signal_plaintext::{
 };
 pub use arkret_retry::{RetryPolicy, RetrySchedule};
 pub use arkret_wire::{
-    AuthoritySubmitRequestBody, AuthoritySubmitResponseBody, CommitStreamHead, CommitStreamRef,
+    AuthoritySubmitRequestBody, AuthoritySubmitResponseBody, CommitStreamHead,
     CommittedEventFullView, CommittedEventRef, CommittedEventView, CommittedEventWithheldView,
     EventAdmissionSubmission, RealmAuthorityBundle, RealmAuthorityBundleRequestBody,
-    RealmAuthorityHandoff, RealmCommit, RealmStateSnapshot, StreamScanRequestBody,
+    RealmAuthorityHandoff, RealmStateSnapshot, StreamCommit, StreamRef, StreamScanRequestBody,
     StreamScanResponseBody,
 };
 pub use authority::{AuthorityClient, AuthorityTransport, QueuedSubmission, SubmissionState};
@@ -156,7 +156,7 @@ pub use signal_message_stream::{
     MAX_MESSAGE_STREAMS_PER_DEVICE, MESSAGE_STREAM_KIND, MESSAGE_STREAM_STALLED_AFTER_SECONDS,
     MessageStreamApplyOutcome, MessageStreamAuthorizer, MessageStreamFrame,
     MessageStreamIgnoreReason, MessageStreamPreview, MessageStreamPreviewStatus,
-    MessageStreamProjection,
+    MessageStreamProjection, SignalTargetRef,
 };
 pub use stamp::{
     MonotonicStampStore, RemoteStamp, SigningStamp, SigningStampAllocator, StampFloor,

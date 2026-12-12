@@ -476,7 +476,7 @@ impl DomainRevisionContext {
     /// The host authenticates the current result before constructing this context.
     pub fn from_current(
         selector: &arkret_wire::CurrentSelector,
-        stream: &arkret_wire::CommitStreamRef,
+        stream: &arkret_wire::StreamRef,
         expected: Option<arkret_wire::CurrentRevision>,
         current: Option<&arkret_wire::CurrentState>,
     ) -> Result<Self> {
@@ -648,7 +648,7 @@ mod tests {
         let event = Event {
             event_id: seed_id,
             kind,
-            realm_id: realm_id.clone(),
+
             scope_ref: ScopeRef::Realm { realm_id },
             actor_id: ActorId::service(DidCoreId::new("ak:did_core:web:alice.example").unwrap()),
             executed_by: None,
@@ -700,11 +700,8 @@ mod tests {
         let commit = crate::test_fixtures::commit(
             8,
             event,
-            arkret_wire::CommitStreamRef::from_scope(
-                &event.scope_ref,
-                Some(event.realm_id.clone()),
-            )
-            .unwrap(),
+            arkret_wire::StreamRef::from_scope(&event.scope_ref, Some(event.realm_id().unwrap()))
+                .unwrap(),
             1,
         );
         let mut wrong = commit.clone();
@@ -869,18 +866,18 @@ mod tests {
     #[test]
     fn domain_failed_precondition_requires_explicit_exact_revision_context() {
         use arkret_wire::{
-            CommitStreamRef, CurrentRevision, CurrentSelector, CurrentState, RealmCommitId,
+            CurrentRevision, CurrentSelector, CurrentState, StreamCommitId, StreamRef,
         };
         let selector = CurrentSelector::DeviceGeneration;
-        let stream = CommitStreamRef::Realm {
-            realm_id: authored(EventKind::MessageCreate).realm_id.clone(),
+        let stream = StreamRef::Realm {
+            realm_id: authored(EventKind::MessageCreate).realm_id().unwrap(),
         };
         let expected = CurrentRevision {
-            commit_id: RealmCommitId::from_digest([1; 32]),
+            commit_id: StreamCommitId::from_digest([1; 32]),
             stream_position: 7,
         };
         let current_revision = CurrentRevision {
-            commit_id: RealmCommitId::from_digest([2; 32]),
+            commit_id: StreamCommitId::from_digest([2; 32]),
             stream_position: 7,
         };
         let current = CurrentState::Value {

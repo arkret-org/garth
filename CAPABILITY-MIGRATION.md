@@ -86,17 +86,17 @@ unchanged and are listed in the capability table below.
 
 Each entry names the deleted file and why the current protocol has no place for
 it. None of these has a successor, and none is needed to author a producer
-Event, submit it to the current governance Station, verify its `RealmCommit`,
+Event, submit it to the current governance Station, verify its `StreamCommit`,
 install MLS state, resume account delivery, receive Signals, maintain a session
 or persist local runtime state.
 
 | Deleted | Reason |
 |---|---|
-| `src/projection/seal_view.rs` | A Seal frontier was the client's view of a confirmation lineage. Seals are deleted; finality is the Station's `RealmCommit` chain per stream. |
+| `src/projection/seal_view.rs` | A Seal frontier was the client's view of a confirmation lineage. Seals are deleted; finality is the Station's `StreamCommit` chain per stream. |
 | `src/projection/security_state.rs` | Read `encryption_profile`, `policy_root` and installed Cell values off a projection. Protocol-level Cells, create-locked encryption profiles and encryption floors are deleted. |
 | `src/projection/mls_epoch.rs` | Read the MLS epoch out of a `sequenced_state` register Cell addressed by a composite subject. Both the state model and the Cell are deleted; the installed epoch is now a local provider read (`src/mls/status.rs`). |
 | `src/projection/current_states.rs` | Planned installation of client-computed coverage records and timeline windows. A second, client-computed acceptance layer over the Station's own commits is exactly what the authority-commit model removes. |
-| `src/projection/sidecar_exchange.rs` | Folded a client-computed exchange frontier and a folded-frontier digest from Events. Generic frontiers and the `AgentSidecarExchangeProjection` model are both deleted. |
+| `src/projection/sidecar_exchange.rs` | Folded a client-computed exchange frontier and a folded-frontier digest from Events. Generic frontiers and the `SidecarExchangeProjection` model are both deleted. |
 | `src/projection/sidecar.rs` | The Sidecar view-state registry folded by LWW stamp and merged Sidecar timelines into one ordering. Client-authored ordering members are deleted; each Sidecar is its own commit stream. |
 | `src/projection/realm_merge.rs` | The projection fold itself is a live capability and was restored into `src/projection.rs`; only its retention of the create-locked security classification was dropped, because that classification no longer exists. |
 | `src/mls/commit_preconditions.rs` | Built `head_eq` preconditions against the MLS epoch Cell and the key-schedule Cell. Preconditions over protocol-level Cells are deleted. |

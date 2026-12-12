@@ -107,19 +107,19 @@ fn founding_original_for_station(
     let mut commit = crate::test_fixtures::commit(
         93,
         &event,
-        CommitStreamRef::Realm {
-            realm_id: event.realm_id.clone(),
+        StreamRef::Realm {
+            realm_id: event.realm_id().unwrap(),
         },
         0,
     );
     commit.authority_ref =
-        arkret_wire::RealmCommitAuthorityRef::GenesisOrChangeEvent(event.event_id.clone());
+        arkret_wire::StreamCommitAuthorityRef::GenesisOrChangeEvent(event.event_id.clone());
     commit.producer_signer_fact_digest = Some(fact.digest().unwrap());
     let mut commit = seal_native_fixture_commit(commit);
     if let Some(station) = station {
         commit.signature = arkret_signatures::detached_object::sign_detached_object(
             &arkret_canonical::canonical::unsigned_value(&commit, &["signature"]).unwrap(),
-            DetachedSignatureContext::RealmCommit,
+            DetachedSignatureContext::StreamCommit,
             station.verification_method.clone(),
             commit.committed_at,
             &station.signing_key,
@@ -213,7 +213,7 @@ fn native_client_materials_for_station(
         commit_id: original.commit.commit_id.clone(),
     };
     let mut assertion = arkret_wire::RealmAuthorityCurrentAssertion {
-        realm_id: original.event.realm_id.clone(),
+        realm_id: original.event.realm_id().unwrap(),
         current_generation: 0,
         current_service_id: route.service_id.clone(),
         last_handoff_ref: None,
@@ -233,7 +233,7 @@ fn native_client_materials_for_station(
     )
     .unwrap();
     let bundle = arkret_wire::RealmAuthorityBundle {
-        realm_id: original.event.realm_id.clone(),
+        realm_id: original.event.realm_id().unwrap(),
         genesis_event: original.event.clone(),
         genesis_commit: original.commit.clone(),
         producer_signer_fact: None,
@@ -264,7 +264,7 @@ fn native_client_materials_for_station(
     let key = SigningKey::from_bytes(&[123; 32]);
     let metadata = arkret_models_integration::AppletManagedDeviceMetadata {
         actor_id: arkret_wire::ActorId::realm(arkret_wire::RealmActorId {
-            realm_id: original.event.realm_id.clone(),
+            realm_id: original.event.realm_id().unwrap(),
             principal_id: arkret_wire::DidCoreId::new("ak:did_core:webvh:zbot").unwrap(),
         }),
         device_id: crate::test_fixtures::device_id(),
@@ -275,7 +275,7 @@ fn native_client_materials_for_station(
         applet_id: arkret_wire::AppletId::new("ak:applet:01964137-0000-7000-8000-000000000123")
             .unwrap(),
         effective_scope: ScopeRef::Realm {
-            realm_id: original.event.realm_id.clone(),
+            realm_id: original.event.realm_id().unwrap(),
         },
         nonce: arkret_canonical::base64url_encode([125; 16]),
     };
@@ -447,7 +447,7 @@ fn native_server(
                 }
                 serde_json::to_value(arkret_models_identity::SignerKeyQueryResponseBody {
                     request_id: request.request_id,
-                    realm_id: request.realm_id,
+                    stream_ref: request.stream_ref,
                     recipient_account_id: request.recipient_account_id,
                     recipient_actor_id: request.recipient_actor_id,
                     resolutions: vec![resolution],
@@ -477,7 +477,7 @@ async fn native_and_account_genesis_verify_real_producer_without_scan() {
         RealmPurpose::DirectConversation,
     ] {
         let (full, key) = founding_original_with_purpose(purpose);
-        let realm = full.event.realm_id.clone();
+        let realm = full.event.realm_id().unwrap();
         let row = serde_json::to_value(CommittedEventView::Full(full.clone())).unwrap();
         let (client, _, server, paths) = native_server(
             &full,
@@ -512,7 +512,7 @@ async fn native_and_account_genesis_verify_real_producer_without_scan() {
 #[tokio::test]
 async fn ordinary_native_consumer_still_requires_the_exact_stream_original() {
     let (full, _) = founding_original();
-    let realm = full.event.realm_id.clone();
+    let realm = full.event.realm_id().unwrap();
     let scan = StreamScanResponseBody {
         committed_events: vec![],
         readable_floor: None,
@@ -550,7 +550,7 @@ async fn native_genesis_rejects_bad_key_target_unavailable_and_retirement() {
         "retired",
     ] {
         let (mut full, mut key) = founding_original();
-        let realm = full.event.realm_id.clone();
+        let realm = full.event.realm_id().unwrap();
         if failure == "signature" {
             let proof = full.event.producer_proof.as_mut().unwrap();
             let (header, _) = proof.jws.split_once("..").unwrap();
@@ -596,7 +596,7 @@ async fn native_genesis_rejects_bad_key_target_unavailable_and_retirement() {
 async fn native_genesis_rejects_sibling_reader_and_retired_cached_response() {
     for retired in [false, true] {
         let (full, _) = founding_original();
-        let realm = full.event.realm_id.clone();
+        let realm = full.event.realm_id().unwrap();
         let (client, source, server, paths) = native_server(
             &full,
             vec![serde_json::to_value(CommittedEventView::Full(full.clone())).unwrap()],
@@ -632,7 +632,6 @@ async fn native_genesis_rejects_uncommitted_fact_and_wrong_realm_before_signer_q
         "predecessor",
         "generation",
         "event_ref",
-        "commit_realm",
         "stream",
         "withheld",
         "kind",
@@ -640,7 +639,7 @@ async fn native_genesis_rejects_uncommitted_fact_and_wrong_realm_before_signer_q
         "proof",
     ] {
         let (valid, _) = founding_original();
-        let realm = valid.event.realm_id.clone();
+        let realm = valid.event.realm_id().unwrap();
         let mut full = valid.clone();
         match failure {
             "fact" => {
@@ -650,21 +649,15 @@ async fn native_genesis_rejects_uncommitted_fact_and_wrong_realm_before_signer_q
             "position" => full.commit.stream_position = 1,
             "predecessor" => {
                 full.commit.previous_commit_ref =
-                    Some(arkret_wire::RealmCommitId::from_digest([22; 32]))
+                    Some(arkret_wire::StreamCommitId::from_digest([22; 32]))
             }
             "generation" => full.commit.governance_generation = 1,
             "event_ref" => {
                 full.commit.event_ref =
                     EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [95; 32])
             }
-            "commit_realm" => {
-                full.commit.realm_id = RealmId::from_event_id(&EventId::from_digest(
-                    arkret_canonical::DigestSuite::Sha256,
-                    [96; 32],
-                ))
-            }
             "stream" => {
-                full.commit.stream_ref = CommitStreamRef::Realm {
+                full.commit.stream_ref = StreamRef::Realm {
                     realm_id: RealmId::from_event_id(&EventId::from_digest(
                         arkret_canonical::DigestSuite::Sha256,
                         [97; 32],
@@ -711,7 +704,7 @@ async fn native_genesis_rejects_uncommitted_fact_and_wrong_realm_before_signer_q
 #[test]
 fn member_genesis_shared_predicate_rejects_other_private_purposes() {
     let (event, commit, _) = native_self_genesis_fixture("alice");
-    let realm = event.realm_id.clone();
+    let realm = event.realm_id().unwrap();
     assert!(
         validate_member_realm_genesis(
             &CommittedEventView::Full(CommittedEventFullView { event, commit }),

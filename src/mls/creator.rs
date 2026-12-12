@@ -7,9 +7,8 @@ use arkret_models_collaboration::mls_creator_bootstrap::{
     validate_creator_genesis_absence_snapshot,
 };
 use arkret_wire::{
-    CommitStreamRef, CommittedEventFullView, CommittedEventRef, CommittedEventView,
-    CurrentSelector, CurrentState, EventKind, RealmStateSnapshot, StreamScanDirection,
-    StreamScanRequestBody,
+    CommittedEventFullView, CommittedEventRef, CommittedEventView, CurrentSelector, CurrentState,
+    EventKind, RealmStateSnapshot, StreamRef, StreamScanDirection, StreamScanRequestBody,
 };
 
 use crate::own_station_results::{OwnStationReplica, consume_bound_event};
@@ -50,12 +49,16 @@ pub async fn read_creator_scope(
     intent: &MlsCreatorBootstrapIntent,
 ) -> Result<CreatorScopeRead> {
     intent.validate()?;
-    let realm = intent.effective_scope().realm_id();
-    let before = client.snapshot_head(realm).await?;
+    let realm = intent.effective_scope().require_realm_id()?;
+    let before = client
+        .snapshot_head(&StreamRef::Realm {
+            realm_id: realm.clone(),
+        })
+        .await?;
     let snapshot = before.value()?;
     let mut replica = OwnStationReplica::new(realm.clone());
     replica.install_bound_snapshot(&before)?;
-    let realm_stream = CommitStreamRef::Realm {
+    let realm_stream = StreamRef::Realm {
         realm_id: realm.clone(),
     };
     let origin = snapshot
@@ -108,7 +111,7 @@ pub async fn read_creator_scope(
         realm.digest_suite_code().digest_suite(),
         authority.clone(),
     )?;
-    let stream = CommitStreamRef::from_scope(intent.effective_scope(), Some(realm.clone()))?;
+    let stream = StreamRef::from_scope(intent.effective_scope(), Some(realm.clone()))?;
     let head = snapshot
         .visible_stream_heads
         .iter()
@@ -126,7 +129,6 @@ pub async fn read_creator_scope(
         }
         let remaining = head.stream_position - next;
         let request = StreamScanRequestBody {
-            realm_id: realm.clone(),
             stream_ref: stream.clone(),
             direction: StreamScanDirection::After(after),
             limit: remaining.min(255) as u16 + 1,
@@ -173,7 +175,11 @@ pub async fn read_creator_scope(
     if genesis.is_none() {
         validate_creator_genesis_absence_snapshot(intent, &accepted_create, snapshot)?;
     }
-    let after = client.snapshot_head(realm).await?;
+    let after = client
+        .snapshot_head(&StreamRef::Realm {
+            realm_id: realm.clone(),
+        })
+        .await?;
     let after = after.value()?;
     if after.governance_generation != snapshot.governance_generation
         || after.visible_stream_heads != snapshot.visible_stream_heads

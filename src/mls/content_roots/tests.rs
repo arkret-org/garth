@@ -53,7 +53,7 @@ async fn recovery_blob_reopen_checks_the_original_address_and_endpoint() {
             .as_deref(),
         Some(bytes.as_slice())
     );
-    let other = MlsWelcomeRecipientEndpoint::Device {
+    let other = EndpointId::Device {
         device_id: arkret_wire::DeviceId::new("ak:device:01904100-0000-7000-8000-000000000099")
             .unwrap(),
     };
@@ -76,7 +76,7 @@ async fn recovery_blob_reopen_checks_the_original_address_and_endpoint() {
 async fn only_exact_native_put_results_make_a_root_available_for_offline_preparation() {
     let (root, backup, ..) = fixture();
     let store = MemorySecureKeyStore::default();
-    let endpoint = MlsWelcomeRecipientEndpoint::Device {
+    let endpoint = EndpointId::Device {
         device_id: backup.signature_proof.device_id.clone().unwrap(),
     };
     let vault = ContentRootVault::new(&store, &backup.actor_id, &endpoint);
@@ -125,7 +125,7 @@ async fn only_exact_native_put_results_make_a_root_available_for_offline_prepara
         reopened.published_backup_refs(&root).await.unwrap(),
         Some(refs)
     );
-    let other = MlsWelcomeRecipientEndpoint::Device {
+    let other = EndpointId::Device {
         device_id: arkret_wire::DeviceId::new("ak:device:01904100-0000-7000-8000-000000000099")
             .unwrap(),
     };
@@ -148,7 +148,7 @@ async fn only_exact_native_put_results_make_a_root_available_for_offline_prepara
 async fn reopened_vault_keeps_only_original_roots_and_exact_backup_ciphertext() {
     let (root, backup, ..) = fixture();
     let store = MemorySecureKeyStore::default();
-    let endpoint = MlsWelcomeRecipientEndpoint::Device {
+    let endpoint = EndpointId::Device {
         device_id: backup.signature_proof.device_id.clone().unwrap(),
     };
     let vault = ContentRootVault::new(&store, &backup.actor_id, &endpoint);
@@ -186,7 +186,7 @@ async fn reopened_vault_keeps_only_original_roots_and_exact_backup_ciphertext() 
         ContentRootVault::new(
             &store,
             &backup.actor_id,
-            &MlsWelcomeRecipientEndpoint::Device { device_id: other }
+            &EndpointId::Device { device_id: other }
         )
         .root(&root.root_ref)
         .await
@@ -208,7 +208,7 @@ async fn reopened_vault_keeps_only_original_roots_and_exact_backup_ciphertext() 
 async fn concurrent_exact_salt_intents_converge_and_changed_bindings_never_reuse_the_salt() {
     let (root, backup, producer, intent) = fixture();
     let store = YieldingStore::default();
-    let endpoint = MlsWelcomeRecipientEndpoint::Device {
+    let endpoint = EndpointId::Device {
         device_id: backup.signature_proof.device_id.clone().unwrap(),
     };
     let vault = ContentRootVault::new(&store, &backup.actor_id, &endpoint);
@@ -293,7 +293,7 @@ async fn concurrent_exact_salt_intents_converge_and_changed_bindings_never_reuse
 async fn salt_rejects_another_actual_actor_scope_or_missing_backup_dependency() {
     let (root, backup, mut producer, intent) = fixture();
     let store = MemorySecureKeyStore::default();
-    let endpoint = MlsWelcomeRecipientEndpoint::Device {
+    let endpoint = EndpointId::Device {
         device_id: backup.signature_proof.device_id.clone().unwrap(),
     };
     let vault = ContentRootVault::new(&store, &backup.actor_id, &endpoint);
@@ -420,7 +420,7 @@ impl SecureKeyStore for CacheOnlyStore {
 async fn unsupported_durability_never_falls_back_to_sync_or_cache_writes() {
     let (root, backup, ..) = fixture();
     let store = CacheOnlyStore::default();
-    let endpoint = MlsWelcomeRecipientEndpoint::Device {
+    let endpoint = EndpointId::Device {
         device_id: backup.signature_proof.device_id.clone().unwrap(),
     };
     let vault = ContentRootVault::new(&store, &backup.actor_id, &endpoint);
@@ -445,7 +445,7 @@ async fn unsupported_durability_never_falls_back_to_sync_or_cache_writes() {
 async fn original_state_lookup_survives_reopen_and_repairs_an_interrupted_index() {
     let (root, backup, ..) = fixture();
     let store = MemorySecureKeyStore::default();
-    let endpoint = MlsWelcomeRecipientEndpoint::Device {
+    let endpoint = EndpointId::Device {
         device_id: backup.signature_proof.device_id.clone().unwrap(),
     };
     let vault = ContentRootVault::new(&store, &backup.actor_id, &endpoint);
@@ -493,7 +493,7 @@ async fn original_state_lookup_survives_reopen_and_repairs_an_interrupted_index(
             .unwrap(),
         Some(root.clone())
     );
-    let other = MlsWelcomeRecipientEndpoint::Device {
+    let other = EndpointId::Device {
         device_id: arkret_wire::DeviceId::new("ak:device:01904100-0000-7000-8000-000000000002")
             .unwrap(),
     };
@@ -528,7 +528,7 @@ async fn original_state_lookup_survives_reopen_and_repairs_an_interrupted_index(
 async fn original_state_lookup_rejects_conflicts_misdirection_and_missing_root_records() {
     let (root, backup, ..) = fixture();
     let store = MemorySecureKeyStore::default();
-    let endpoint = MlsWelcomeRecipientEndpoint::Device {
+    let endpoint = EndpointId::Device {
         device_id: backup.signature_proof.device_id.clone().unwrap(),
     };
     let vault = ContentRootVault::new(&store, &backup.actor_id, &endpoint);

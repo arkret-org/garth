@@ -556,14 +556,13 @@ mod inbox_tests {
         ));
         let shared = CursorScope::CommitStream {
             service_id: None,
-            stream_ref: arkret_wire::CommitStreamRef::Realm {
+            stream_ref: arkret_wire::StreamRef::Realm {
                 realm_id: realm.clone(),
             },
         };
         let private = CursorScope::CommitStream {
             service_id: None,
-            stream_ref: arkret_wire::CommitStreamRef::Sidecar {
-                realm_id: realm,
+            stream_ref: arkret_wire::StreamRef::Sidecar {
                 sidecar_id: arkret_wire::SidecarId::from_event_id(&EventId::from_digest(
                     arkret_canonical::DigestSuite::Sha256,
                     [12; 32],

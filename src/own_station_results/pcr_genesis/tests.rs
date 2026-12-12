@@ -6,7 +6,7 @@ use arkret_models_identity::{CurrentPrincipalRequestBody, ResolvedSignerKey};
 use arkret_signatures::{Ed25519PayloadSigner, SignEventOptions};
 use arkret_test_kit::pcr_genesis::{HumanPcrFixtureInput, HumanPcrOriginalsFixture};
 use arkret_wire::{
-    ActorId, CurrentRevision, DetachedSignatureContext, EventKind, RealmCommitAuthorityRef,
+    ActorId, CurrentRevision, DetachedSignatureContext, EventKind, StreamCommitAuthorityRef,
 };
 use serde_json::{Value, json};
 
@@ -44,22 +44,22 @@ pub(super) fn original(
     f: &HumanPcrOriginalsFixture,
     event: arkret_wire::Event,
     position: u64,
-    previous: Option<arkret_wire::RealmCommitId>,
+    previous: Option<arkret_wire::StreamCommitId>,
 ) -> CommittedEventFullView {
     let mut commit = crate::test_fixtures::commit(
         81,
         &event,
-        CommitStreamRef::Realm {
-            realm_id: event.realm_id.clone(),
+        StreamRef::Realm {
+            realm_id: event.realm_id().unwrap(),
         },
         position,
     );
     commit.previous_commit_ref = previous;
     commit.authority_ref =
-        RealmCommitAuthorityRef::GenesisOrChangeEvent(f.unit.create().event_id.clone());
+        StreamCommitAuthorityRef::GenesisOrChangeEvent(f.unit.create().event_id.clone());
     assert_eq!(
         commit.signature.context,
-        DetachedSignatureContext::RealmCommit
+        DetachedSignatureContext::StreamCommit
     );
     CommittedEventFullView {
         event,
@@ -117,7 +117,7 @@ fn successor(f: &HumanPcrOriginalsFixture, foreign: &str) -> arkret_wire::Event 
             [99; 32],
         ))
     } else {
-        f.unit.create().realm_id.clone()
+        f.unit.create().realm_id().unwrap()
     };
     let mut event = crate::test_fixtures::event(
         82,
@@ -128,7 +128,6 @@ fn successor(f: &HumanPcrOriginalsFixture, foreign: &str) -> arkret_wire::Event 
         }),
     );
     event.actor_id = ActorId::account(actor);
-    event.realm_id = realm.clone();
     event.scope_ref = ScopeRef::Realm { realm_id: realm };
     event.producer_proof = None;
     let mut authored = arkret_wire::AuthoredEvent::finalize_with_digest_suite(
@@ -175,7 +174,7 @@ async fn registered_human_pcr_history_verifies_originals_without_old_private_sta
             &f,
             event,
             3,
-            Some(arkret_wire::RealmCommitId::from_digest([80; 32])),
+            Some(arkret_wire::StreamCommitId::from_digest([80; 32])),
         );
         // Authorization acceptance predates the target. Its time must not be
         // replaced by the later business Commit's time.
@@ -207,7 +206,7 @@ async fn registered_human_pcr_history_verifies_originals_without_old_private_sta
                 stream_position: 1,
             };
             if refusal == "wrong_authorization" {
-                authorization.stream_ref = CommitStreamRef::Realm {
+                authorization.stream_ref = StreamRef::Realm {
                     realm_id: RealmId::from_event_id(&EventId::from_digest(
                         arkret_canonical::DigestSuite::Sha256,
                         [98; 32],

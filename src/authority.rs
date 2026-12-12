@@ -15,7 +15,7 @@ use arkret_models_collaboration::authority_commit::{
 use arkret_wire::{
     AuthorityCommitStatus, AuthorityRejectionStatus, AuthoritySubmitRequestBody,
     AuthoritySubmitResponseBody, EventId, RealmAuthorityBundle, RealmAuthorityBundleRequestBody,
-    RealmAuthorityHandoff, RealmCommit, RealmId, RealmSnapshotId, RealmStateSnapshot,
+    RealmAuthorityHandoff, RealmId, RealmSnapshotId, RealmStateSnapshot, StreamCommit,
     StreamScanRequestBody, StreamScanResponseBody,
 };
 use serde::{Deserialize, Serialize};
@@ -128,7 +128,7 @@ impl AuthorityTransport for Client {
                 arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(nonce))
                     .map_err(|error| Error::Protocol(error.to_owned()))?;
             let authority_request = RealmAuthorityBundleRequestBody {
-                realm_id: items[0].commit.realm_id.clone(),
+                realm_id: items[0].commit.require_realm_id()?.clone(),
                 nonce: nonce.clone(),
             };
             let bundle = AuthorityClient::new(self.clone())
@@ -166,8 +166,7 @@ impl AuthorityTransport for Client {
                 // A replica cannot issue a governing Snapshot. A retained
                 // Commit signer is only a locator, never an authority proof.
                 let scan_request = StreamScanRequestBody {
-                    realm_id: request.realm_id.clone(),
-                    stream_ref: arkret_wire::CommitStreamRef::Realm {
+                    stream_ref: arkret_wire::StreamRef::Realm {
                         realm_id: request.realm_id.clone(),
                     },
                     direction: arkret_wire::StreamScanDirection::Before(None),
@@ -206,7 +205,12 @@ impl AuthorityTransport for Client {
         snapshot_id: &RealmSnapshotId,
     ) -> Result<RealmStateSnapshot> {
         Ok(self
-            .realm_state_snapshot_by_ref(realm_id, snapshot_id)
+            .realm_state_snapshot_by_ref(
+                &arkret_wire::StreamRef::Realm {
+                    realm_id: realm_id.clone(),
+                },
+                snapshot_id,
+            )
             .await?)
     }
 }
@@ -277,8 +281,11 @@ impl AuthorityTransport for arkret_http_client::own_station_results::OwnStationS
         realm: &RealmId,
         snapshot: &RealmSnapshotId,
     ) -> Result<RealmStateSnapshot> {
-        let response = self.snapshot_by_ref(realm, snapshot).await?;
-        crate::own_station_results::consume_bound_snapshot(&response, realm)?;
+        let stream = arkret_wire::StreamRef::Realm {
+            realm_id: realm.clone(),
+        };
+        let response = self.snapshot_by_ref(&stream, snapshot).await?;
+        crate::own_station_results::consume_bound_snapshot(&response, &stream)?;
         Ok(response.into_value()?)
     }
 }
@@ -323,7 +330,7 @@ pub(crate) fn accepted_items(
 ) -> Result<Vec<arkret_wire::CommittedEventFullView>> {
     outcome.validate_for_request(request)?;
     let pair =
-        |event: &arkret_wire::Event, commit: &RealmCommit| arkret_wire::CommittedEventFullView {
+        |event: &arkret_wire::Event, commit: &StreamCommit| arkret_wire::CommittedEventFullView {
             event: event.clone(),
             commit: commit.clone(),
         };
@@ -403,7 +410,7 @@ pub enum SubmissionState {
     Queued,
     Committed {
         status: AuthorityCommitStatus,
-        commit: Box<RealmCommit>,
+        commit: Box<StreamCommit>,
     },
     UnitCommitted {
         outcome: Box<SelfAuthoritySubmitResponseBody>,
@@ -746,7 +753,7 @@ mod acceptance_proof_tests {
     use arkret_signatures::detached_object::sign_detached_object;
     use arkret_wire::{
         CommitStreamHead, DetachedSignatureContext, Did, DidUrl, EventKind,
-        RealmAuthorityCurrentAssertion, RealmCommitAuthorityRef, ScopeRef, project_did_to_core_id,
+        RealmAuthorityCurrentAssertion, ScopeRef, StreamCommitAuthorityRef, project_did_to_core_id,
     };
     use chrono::{Duration, Utc};
     use ed25519_dalek::SigningKey;
@@ -821,7 +828,7 @@ mod acceptance_proof_tests {
         )
         .unwrap();
         let realm_id = RealmId::from_event_id(&genesis.event_id);
-        let stream_ref = arkret_wire::CommitStreamRef::Realm {
+        let stream_ref = arkret_wire::StreamRef::Realm {
             realm_id: realm_id.clone(),
         };
         let scope = ScopeRef::Realm {
@@ -836,9 +843,9 @@ mod acceptance_proof_tests {
             now - Duration::seconds(1),
         )
         .unwrap();
-        let seal = |mut commit: RealmCommit, key: &SigningKey| {
+        let seal = |mut commit: StreamCommit, key: &SigningKey| {
             commit.commit_id =
-                arkret_wire::RealmCommitId::from_digest(arkret_canonical::sha256_bytes(
+                arkret_wire::StreamCommitId::from_digest(arkret_canonical::sha256_bytes(
                     arkret_canonical::canonical_json_bytes(
                         &arkret_canonical::canonical::unsigned_value(
                             &commit,
@@ -852,7 +859,7 @@ mod acceptance_proof_tests {
                 arkret_canonical::canonical::unsigned_value(&commit, &["signature"]).unwrap();
             commit.signature = sign_detached_object(
                 &unsigned,
-                DetachedSignatureContext::RealmCommit,
+                DetachedSignatureContext::StreamCommit,
                 method.clone(),
                 now,
                 key,
@@ -862,12 +869,12 @@ mod acceptance_proof_tests {
         };
         let mut genesis_commit = crate::test_fixtures::commit(1, &genesis, stream_ref.clone(), 0);
         genesis_commit.authority_ref =
-            RealmCommitAuthorityRef::GenesisOrChangeEvent(genesis.event_id.clone());
+            StreamCommitAuthorityRef::GenesisOrChangeEvent(genesis.event_id.clone());
         genesis_commit.committed_at = now;
         let genesis_commit = seal(genesis_commit, &route.signing_key);
         let mut ordinary_commit = crate::test_fixtures::commit(2, &ordinary, stream_ref.clone(), 1);
         ordinary_commit.authority_ref =
-            RealmCommitAuthorityRef::GenesisOrChangeEvent(genesis.event_id.clone());
+            StreamCommitAuthorityRef::GenesisOrChangeEvent(genesis.event_id.clone());
         ordinary_commit.committed_at = now;
         ordinary_commit.previous_commit_ref = Some(genesis_commit.commit_id.clone());
         let ordinary_commit = seal(ordinary_commit, &route.signing_key);
@@ -920,7 +927,6 @@ mod acceptance_proof_tests {
             commit: ordinary_commit,
         };
         let locator_request = StreamScanRequestBody {
-            realm_id: realm_id.clone(),
             stream_ref: stream_ref.clone(),
             direction: arkret_wire::StreamScanDirection::Before(None),
             limit: 1,
@@ -941,12 +947,12 @@ mod acceptance_proof_tests {
         unanchored_floor.truncated = false;
         assert!(authority_locator_did(&locator_request, &unanchored_floor).is_err());
         let mut foreign_request = locator_request.clone();
-        foreign_request.realm_id = RealmId::from_event_id(&EventId::from_digest(
+        let other_realm = RealmId::from_event_id(&EventId::from_digest(
             arkret_canonical::DigestSuite::Sha256,
             [19; 32],
         ));
-        foreign_request.stream_ref = arkret_wire::CommitStreamRef::Realm {
-            realm_id: foreign_request.realm_id.clone(),
+        foreign_request.stream_ref = arkret_wire::StreamRef::Realm {
+            realm_id: other_realm,
         };
         assert!(authority_locator_did(&foreign_request, &locator_page).is_err());
         locator_page.committed_events.clear();

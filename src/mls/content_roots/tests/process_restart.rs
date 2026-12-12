@@ -31,7 +31,7 @@ async fn salt_intent_survives_process_exit() {
             )
             .unwrap(),
         );
-        let endpoint = MlsWelcomeRecipientEndpoint::Device {
+        let endpoint = EndpointId::Device {
             device_id: backup.signature_proof.device_id.unwrap(),
         };
         let vault = ContentRootVault::new(&store, &backup.actor_id, &endpoint);

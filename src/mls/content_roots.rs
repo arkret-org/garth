@@ -6,7 +6,7 @@ use arkret_models_crypto::{
     ContentEndpoint, ContentProtection, ContentRootBackupEntry, ContentRootContext, KeyBackup,
     KeysBackupsReplaceResponseBody, SecretStorageItemKind,
 };
-use arkret_wire::{ActorId, BackupId, EventId, Hash, MlsWelcomeRecipientEndpoint, ScopeRef};
+use arkret_wire::{ActorId, BackupId, EndpointId, EventId, Hash, ScopeRef};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
@@ -14,8 +14,8 @@ use crate::{Error, Result, SecureKeyStore};
 
 const CAS_ATTEMPTS: usize = 8;
 
-pub mod agent_sidecar_publication;
 mod native_root_publication;
+pub mod sidecar_publication;
 pub use native_root_publication::{
     NativeRootPublicationHistory, NativeRootPublicationOutcome, NativeRootPublicationParameters,
     NativeRootPublicationState, publish_native_content_root, retry_frozen_native_root_publication,
@@ -93,7 +93,7 @@ impl ContentSaltBinding<'_> {
 pub struct ContentRootVault<'a> {
     store: &'a dyn SecureKeyStore,
     subject: &'a ActorId,
-    endpoint: &'a MlsWelcomeRecipientEndpoint,
+    endpoint: &'a EndpointId,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -119,7 +119,7 @@ impl<'a> ContentRootVault<'a> {
     pub fn new(
         store: &'a dyn SecureKeyStore,
         subject: &'a ActorId,
-        endpoint: &'a MlsWelcomeRecipientEndpoint,
+        endpoint: &'a EndpointId,
     ) -> Self {
         Self {
             store,
@@ -188,7 +188,11 @@ impl<'a> ContentRootVault<'a> {
         full.commit.validate_content_address()?;
         full.event
             .verify_event_id_matches_content_with_digest_suite(
-                full.event.realm_id.digest_suite_code().digest_suite(),
+                full.event
+                    .event_id
+                    .event_digest()
+                    .digest_suite()
+                    .map_err(rejected)?,
             )?;
         if full.event.event_id != reference.event_id
             || full.commit.commit_id != reference.commit_id
@@ -251,9 +255,13 @@ impl<'a> ContentRootVault<'a> {
             return Err(rejected("checkpoint differs from local replacement"));
         }
         let verify = |candidate: &arkret_wire::Event| -> Result<()> {
-            let suite = event.realm_id.digest_suite_code().digest_suite();
-            if candidate.realm_id != event.realm_id
-                || candidate.scope_ref != ScopeRef::realm(event.realm_id.clone())
+            let suite = event
+                .event_id
+                .event_digest()
+                .digest_suite()
+                .map_err(rejected)?;
+            if candidate.scope_ref != event.scope_ref
+                || !matches!(candidate.scope_ref, ScopeRef::Realm { .. })
                 || candidate.as_mls_history_recovery()? != checkpoint
                 || &candidate.actor_id != self.subject
                 || candidate.actual_signer() != self.subject
@@ -585,7 +593,7 @@ impl<'a> ContentRootVault<'a> {
             if backup.actor_id != *self.subject
                 || response.backup_id != backup.backup_id
                 || response.ciphertext_digest != backup.ciphertext_digest
-                || matches!(self.endpoint, MlsWelcomeRecipientEndpoint::Device { device_id }
+                || matches!(self.endpoint, EndpointId::Device { device_id }
                     if backup.signature_proof.device_id.as_ref() != Some(device_id)
                         || backup.device_id.as_ref().is_some_and(|declared| declared != device_id))
                 || backup

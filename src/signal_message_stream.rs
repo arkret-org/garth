@@ -14,11 +14,14 @@ pub use arkret_models_collaboration::signal_message_stream::{
     MAX_MESSAGE_STREAM_PREVIEW_BYTES, MAX_MESSAGE_STREAMS_PER_DEVICE, MESSAGE_STREAM_KIND,
     MESSAGE_STREAM_STALLED_AFTER_SECONDS, MessageStreamAbort, MessageStreamAbortReason,
     MessageStreamDelta, MessageStreamFormat, MessageStreamFrame, MessageStreamKeyframe,
+    SignalTargetRef,
 };
 use arkret_models_collaboration::signal_plaintext::{
     SignalPlaintext, SignalSequenceDomain, SignalSequenceEndpoint,
 };
-use arkret_wire::{ActorId, Event, EventKind, MessageId, MessageStreamId, ScopeRef, StrandId};
+#[cfg(test)]
+use arkret_wire::StrandId;
+use arkret_wire::{ActorId, Event, EventKind, MessageId, MessageStreamId, ScopeRef};
 use chrono::{DateTime, Duration, Utc};
 
 use crate::{Error, MaybeSendSync, Result};
@@ -90,7 +93,7 @@ pub struct MessageStreamPreview {
     pub sender_actor_id: ActorId,
     pub sender_endpoint: SignalSequenceEndpoint,
     pub scope_ref: ScopeRef,
-    pub strand_id: StrandId,
+    pub target_ref: SignalTargetRef,
     pub message_id: MessageId,
     pub attempt: u32,
     pub highest_observed_attempt: u32,
@@ -141,7 +144,15 @@ impl MessageStreamProjection {
         observed_at: DateTime<Utc>,
     ) -> Result<MessageStreamApplyOutcome> {
         frame.validate()?;
-        if !authorizer.can_display(domain, frame) {
+        if !matches!(
+            (&domain.scope_ref, frame.target_ref()),
+            (ScopeRef::Realm { .. }, SignalTargetRef::Strand { .. })
+                | (
+                    ScopeRef::Sidecar { .. },
+                    SignalTargetRef::SidecarContext { .. }
+                )
+        ) || !authorizer.can_display(domain, frame)
+        {
             return Err(Error::Protocol(
                 "message stream product authorization failed closed".to_owned(),
             ));
@@ -194,7 +205,7 @@ impl MessageStreamProjection {
             return Ok(MessageStreamApplyOutcome::Activated);
         };
 
-        if existing.scope_ref != domain.scope_ref || existing.strand_id != *frame.strand_id() {
+        if existing.scope_ref != domain.scope_ref || existing.target_ref != *frame.target_ref() {
             return Err(Error::Protocol(
                 "message stream scope or Strand changed for one Message identity".to_owned(),
             ));
@@ -314,6 +325,7 @@ impl MessageStreamProjection {
         &mut self,
         event: &Event,
         verified_sender_endpoint: &SignalSequenceEndpoint,
+        private_target: Option<&SignalTargetRef>,
     ) -> Result<Option<MessageStreamPreview>> {
         if event.kind != EventKind::MessageCreate {
             return Err(Error::Protocol(
@@ -335,7 +347,16 @@ impl MessageStreamProjection {
         let Some(preview) = self.previews.get(&key) else {
             return Ok(None);
         };
-        if preview.scope_ref != event.scope_ref || preview.strand_id != payload.strand_id {
+        let exact_target = match (&event.scope_ref, &preview.target_ref) {
+            (ScopeRef::Realm { .. }, SignalTargetRef::Strand { strand_id }) => {
+                Some(strand_id) == payload.strand_id.as_ref()
+            }
+            (ScopeRef::Sidecar { .. }, SignalTargetRef::SidecarContext { .. }) => {
+                private_target == Some(&preview.target_ref)
+            }
+            _ => false,
+        };
+        if preview.scope_ref != event.scope_ref || !exact_target {
             return Ok(None);
         }
         Ok(self.previews.remove(&key))
@@ -373,7 +394,7 @@ fn activated(
         sender_actor_id: domain.sender_actor_id.clone(),
         sender_endpoint: domain.endpoint.clone(),
         scope_ref: domain.scope_ref.clone(),
-        strand_id: keyframe.strand_id.clone(),
+        target_ref: keyframe.target_ref.clone(),
         message_id: keyframe.message_id.clone(),
         attempt: keyframe.attempt,
         highest_observed_attempt: keyframe.attempt,
@@ -435,7 +456,9 @@ mod tests {
         MessageStreamFrame::Keyframe(
             MessageStreamKeyframe::new(
                 sequence,
-                strand(),
+                SignalTargetRef::Strand {
+                    strand_id: strand(),
+                },
                 message_id(),
                 attempt,
                 stream_id(stream),
@@ -452,7 +475,9 @@ mod tests {
         MessageStreamFrame::Delta(
             MessageStreamDelta::new(
                 sequence,
-                strand(),
+                SignalTargetRef::Strand {
+                    strand_id: strand(),
+                },
                 message_id(),
                 0,
                 stream_id(stream),
@@ -536,7 +561,9 @@ mod tests {
         let abort = MessageStreamFrame::Abort(
             MessageStreamAbort::new(
                 1,
-                strand(),
+                SignalTargetRef::Strand {
+                    strand_id: strand(),
+                },
                 message_id(),
                 0,
                 stream_id("0"),

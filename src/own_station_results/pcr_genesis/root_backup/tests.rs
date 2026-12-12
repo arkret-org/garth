@@ -90,9 +90,8 @@ fn signed_event(
 ) -> arkret_wire::Event {
     let mut event = crate::test_fixtures::event(84, kind, payload);
     event.actor_id = ActorId::account(f.account.clone());
-    event.realm_id = f.unit.create().realm_id.clone();
     event.scope_ref = ScopeRef::Realm {
-        realm_id: event.realm_id.clone(),
+        realm_id: f.unit.create().realm_id().unwrap(),
     };
     let created = if event.kind == EventKind::ProfileUpdate {
         at(5)
@@ -277,7 +276,7 @@ async fn mnemonic_root_import_checks_original_signers_and_keeps_only_selected_hi
         let mut root: ContentRootBackupEntry =
             serde_json::from_value(vector["root_backup"]["plaintext"]["items"][0].clone()).unwrap();
         root.root_context.effective_scope = ScopeRef::Realm {
-            realm_id: f.unit.create().realm_id.clone(),
+            realm_id: f.unit.create().realm_id().unwrap(),
         };
         root.root_context.backup_strategy_ref = f.unit.create().event_id.clone();
         root.root_ref = arkret_crypto::content_history::content_root_ref(
@@ -348,7 +347,7 @@ async fn mnemonic_root_import_checks_original_signers_and_keeps_only_selected_hi
         context.root_context = root.root_context.clone();
         context.root_ref = root.root_ref.clone();
         context.producer.actor_id = ActorId::account(f.account.clone());
-        context.producer.endpoint = MlsWelcomeRecipientEndpoint::Device {
+        context.producer.endpoint = EndpointId::Device {
             device_id: f.device_id.clone(),
         };
         context.producer.authorization_event_ref = pair[1].event.event_id.clone();
@@ -705,7 +704,7 @@ async fn mnemonic_root_import_checks_original_signers_and_keeps_only_selected_hi
             .await;
         assert_eq!(result.is_ok(), success, "{refusal}: {result:?}");
         let actor = ActorId::account(f.account.clone());
-        let endpoint = MlsWelcomeRecipientEndpoint::Device { device_id: current };
+        let endpoint = EndpointId::Device { device_id: current };
         let vault = ContentRootVault::new(&store, &actor, &endpoint);
         if success {
             let recovered = vault.root(&root.root_ref).await.unwrap().unwrap();

@@ -38,15 +38,13 @@ pub enum Error {
     /// authenticated snapshot and tail; never reset the Account baseline.
     #[error("stream {stream_ref:?} skipped readable position {expected}; received {actual}")]
     StreamPositionGap {
-        stream_ref: arkret_wire::CommitStreamRef,
+        stream_ref: arkret_wire::StreamRef,
         expected: u64,
         actual: u64,
     },
     /// The declared window extends beyond the verified readable tail.
     #[error("stream {stream_ref:?} has an incomplete readable tail")]
-    StreamTailIncomplete {
-        stream_ref: arkret_wire::CommitStreamRef,
-    },
+    StreamTailIncomplete { stream_ref: arkret_wire::StreamRef },
     #[error("protocol error: {0}")]
     Protocol(String),
     /// Local context retirement leaves an in-flight write's outcome unknown.

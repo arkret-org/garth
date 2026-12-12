@@ -10,13 +10,13 @@ fn request() -> (PendingHistoryRequest, chrono::DateTime<chrono::Utc>) {
         .unwrap();
     let mut grant: HistoryGrant = serde_json::from_value(f["hpke_grant"]["grant"].clone()).unwrap();
     grant.recipient.actor_id = ActorId::account(subjects::alice_account_id());
-    grant.recipient.endpoint = MlsWelcomeRecipientEndpoint::Device {
+    grant.recipient.endpoint = EndpointId::Device {
         device_id: subjects::alice_device_id(),
     };
     let hpke = arkret_crypto::hpke::generate_x25519_keypair().unwrap();
     let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
     let scope = ScopeRef::Realm {
-        realm_id: grant.history_cut.stream_ref.realm_id().clone(),
+        realm_id: grant.history_cut.stream_ref.realm_id().unwrap().clone(),
     };
     let payload = arkret_models_crypto::HistoryRequest {
         current_list_space_ids: None,
@@ -106,7 +106,7 @@ async fn concurrent_endpoints_keep_one_frozen_request_and_one_durable_private_ke
             )
             .is_err()
     );
-    let other = MlsWelcomeRecipientEndpoint::Device {
+    let other = EndpointId::Device {
         device_id: subjects::bob_device_id(),
     };
     assert!(
@@ -141,11 +141,9 @@ async fn selected_keys_require_exact_original_context_commitment_and_endpoint_na
     let mut source: CommittedEventRef =
         serde_json::from_value(f["hpke_grant"]["grant"]["history_cut"].clone()).unwrap();
     source.event_id = original.event_id.clone();
-    source.stream_ref = arkret_wire::CommitStreamRef::from_scope(
-        &original.scope_ref,
-        Some(original.realm_id.clone()),
-    )
-    .unwrap();
+    source.stream_ref =
+        arkret_wire::StreamRef::from_scope(&original.scope_ref, Some(original.realm_id().unwrap()))
+            .unwrap();
     let commitment = material.key_commitment.clone();
     let raw = hex::decode(f["kat"]["key_hex"].as_str().unwrap()).unwrap();
     let context = RetainedHistoryKeyContext::Body { material };
@@ -169,7 +167,7 @@ async fn selected_keys_require_exact_original_context_commitment_and_endpoint_na
     .unwrap();
     let store = MemorySecureKeyStore::default();
     let actor = ActorId::account(subjects::alice_account_id());
-    let endpoint = MlsWelcomeRecipientEndpoint::Device {
+    let endpoint = EndpointId::Device {
         device_id: subjects::alice_device_id(),
     };
     let vault = HistoryExchangeVault::new(&store, &actor, &endpoint);

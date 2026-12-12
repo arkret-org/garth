@@ -7,8 +7,8 @@ use arkret_models_identity::{
     ResolutionCommitment, ResolutionMethodHistoryEvidence,
 };
 use arkret_wire::{
-    AccountId, CommitStreamRef, CommittedEventFullView, CommittedEventRef, CommittedEventView,
-    EventId, GenesisGovernance, PcrGenesisUnit, RealmCommitAuthorityRef, RealmId, ScopeRef,
+    AccountId, CommittedEventFullView, CommittedEventRef, CommittedEventView, EventId,
+    GenesisGovernance, PcrGenesisUnit, RealmId, ScopeRef, StreamCommitAuthorityRef, StreamRef,
     StreamScanDirection, StreamScanRequestBody, StreamScanResponseBody,
 };
 
@@ -138,14 +138,14 @@ impl OwnStationHumanPcrGenesis {
             return Err(protocol("PCR historical original is withheld"));
         };
         let realm = self.realm()?;
-        let stream = CommitStreamRef::Realm {
+        let stream = StreamRef::Realm {
             realm_id: realm.clone(),
         };
         let genesis = self.genesis()?;
         if candidate.session() != self.principal.session()
             || candidate.request() != event_id
             || full.event.event_id != *event_id
-            || full.event.realm_id != *realm
+            || full.event.realm_id().as_ref() != Some(realm)
             || full.event.scope_ref
                 != (ScopeRef::Realm {
                     realm_id: realm.clone(),
@@ -167,7 +167,6 @@ impl OwnStationHumanPcrGenesis {
             .checked_add(1)
             .ok_or_else(|| protocol("PCR original position overflow"))?;
         let request = StreamScanRequestBody {
-            realm_id: realm.clone(),
             stream_ref: stream,
             direction: StreamScanDirection::Before(Some(before)),
             limit: 1,
@@ -231,19 +230,19 @@ pub async fn read_own_station_human_pcr_genesis(
     full.commit.validate_content_address()?;
     full.event
         .verify_event_id_matches_content_with_digest_suite(arkret_canonical::DigestSuite::Sha256)?;
-    let stream = CommitStreamRef::Realm {
+    let stream = StreamRef::Realm {
         realm_id: realm.clone(),
     };
     if original.session() != principal.session()
         || full.event.event_id != event_id
-        || full.event.realm_id != *realm
+        || full.event.realm_id().as_ref() != Some(realm)
         || full.event.scope_ref != ScopeRef::RealmGenesis
         || full.commit.event_ref != event_id
         || full.commit.stream_ref != stream
         || full.commit.stream_position != 0
         || full.commit.previous_commit_ref.is_some()
         || full.commit.governance_generation != 0
-        || full.commit.authority_ref != RealmCommitAuthorityRef::GenesisOrChangeEvent(event_id)
+        || full.commit.authority_ref != StreamCommitAuthorityRef::GenesisOrChangeEvent(event_id)
         || !matches!(GenesisGovernance::from_genesis(&full.event)?, GenesisGovernance::Human(ref holder) if holder == account)
     {
         return Err(protocol(
@@ -251,7 +250,6 @@ pub async fn read_own_station_human_pcr_genesis(
         ));
     }
     let founding_request = StreamScanRequestBody {
-        realm_id: realm.clone(),
         stream_ref: stream,
         direction: StreamScanDirection::After(None),
         limit: 2,

@@ -18,7 +18,7 @@ use arkret_models_collaboration::authority_commit::{
     SelfAuthoritySubmitRequestBody, SelfAuthoritySubmitResponseBody,
 };
 use arkret_retry::{Jitter, RetryPolicy};
-use arkret_wire::{EventId, Problem, RealmCommit};
+use arkret_wire::{EventId, Problem, StreamCommit};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
@@ -39,7 +39,7 @@ pub enum SendQueueStatus {
     Withdrawn,
     /// A send may already have reached the Station. Only read-side reconciliation is eligible.
     AwaitingConfirmation,
-    /// The Station returned an authority-signed RealmCommit for this Event.
+    /// The Station returned an authority-signed StreamCommit for this Event.
     Committed,
     /// The Station refused the Event with a reason code.
     Rejected,
@@ -88,7 +88,7 @@ impl SendQueueItem {
     }
 
     /// The authority-signed commit, once the Station produced one.
-    pub fn commit(&self) -> Option<&RealmCommit> {
+    pub fn commit(&self) -> Option<&StreamCommit> {
         match &self.submission.state {
             SubmissionState::Committed { commit, .. } => Some(commit),
             SubmissionState::UnitCommitted { outcome } => match outcome.as_ref() {
@@ -482,10 +482,10 @@ impl OutboundQueueStore for MemoryOutboundQueueStore {
 pub enum OutboundEngineOutcome {
     /// Nothing is due right now.
     Idle,
-    /// The Station returned an authority-signed RealmCommit.
+    /// The Station returned an authority-signed StreamCommit.
     Committed {
         item: Box<SendQueueItem>,
-        commit: Box<RealmCommit>,
+        commit: Box<StreamCommit>,
     },
     /// The Station refused the Event.
     Rejected {
@@ -835,9 +835,10 @@ mod tests {
     use arkret_signatures::{Ed25519DetachedJwsSigner, SignEventOptions, sign_event};
     use arkret_wire::{
         ActorId, AuthoredEvent, AuthorityCommitStatus, AuthorityRejectionStatus,
-        AuthoritySubmitRequestBody, AuthoritySubmitResponseBody, CommitStreamRef, DidCoreId, Event,
-        EventId, EventKind, Problem, RealmAuthorityBundle, RealmAuthorityBundleRequestBody,
-        RealmAuthorityHandoff, RealmId, ScopeRef, StreamScanRequestBody, StreamScanResponseBody,
+        AuthoritySubmitRequestBody, AuthoritySubmitResponseBody, DidCoreId, Event, EventId,
+        EventKind, Problem, RealmAuthorityBundle, RealmAuthorityBundleRequestBody,
+        RealmAuthorityHandoff, RealmId, ScopeRef, StreamRef, StreamScanRequestBody,
+        StreamScanResponseBody,
     };
 
     use super::*;
@@ -879,7 +880,7 @@ mod tests {
             Event {
                 event_id: seed_id,
                 kind: EventKind::MessageCreate,
-                realm_id: realm_id.clone(),
+
                 scope_ref: ScopeRef::Realm { realm_id },
                 actor_id: ActorId::service(
                     DidCoreId::new("ak:did_core:web:alice.example").unwrap(),
@@ -912,7 +913,7 @@ mod tests {
             Event {
                 event_id: EventId::from_digest(DigestSuite::Sha256, [seed; 32]),
                 kind: EventKind::MlsGenesis,
-                realm_id: realm_id.clone(),
+
                 scope_ref: ScopeRef::Realm {
                     realm_id: realm_id.clone(),
                 },
@@ -953,9 +954,9 @@ mod tests {
         queue
             .enqueue(original.clone(), crate::test_fixtures::at(0))
             .unwrap();
-        let stream = CommitStreamRef::from_scope(
+        let stream = StreamRef::from_scope(
             &original.primary_event().scope_ref,
-            Some(original.primary_event().realm_id.clone()),
+            Some(original.primary_event().realm_id().unwrap()),
         )
         .unwrap();
         let first = commit(7, original.primary_event(), stream.clone(), 1);
@@ -1077,8 +1078,8 @@ mod tests {
                             commit: commit(
                                 7,
                                 &submission.event,
-                                CommitStreamRef::Realm {
-                                    realm_id: submission.event.realm_id.clone(),
+                                StreamRef::Realm {
+                                    realm_id: submission.event.realm_id().unwrap(),
                                 },
                                 1,
                             ),
@@ -1119,8 +1120,8 @@ mod tests {
                     commit: commit(
                         7,
                         &submission.event,
-                        CommitStreamRef::Realm {
-                            realm_id: submission.event.realm_id.clone(),
+                        StreamRef::Realm {
+                            realm_id: submission.event.realm_id().unwrap(),
                         },
                         1,
                     ),
@@ -1285,9 +1286,9 @@ mod tests {
             commit: commit(
                 7,
                 queued.primary_event(),
-                CommitStreamRef::from_scope(
+                StreamRef::from_scope(
                     &queued.primary_event().scope_ref,
-                    Some(queued.primary_event().realm_id.clone()),
+                    Some(queued.primary_event().realm_id().unwrap()),
                 )
                 .unwrap(),
                 1,

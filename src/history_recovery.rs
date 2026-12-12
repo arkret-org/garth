@@ -5,16 +5,14 @@
 use std::collections::BTreeMap;
 
 use arkret_http_client::own_station_results::{BoundOwnStationResponse, OwnStationStateClient};
-use arkret_wire::{
-    CommitStreamRef, CommittedEventView, RealmId, RealmStateSnapshot, StreamScanRequestBody,
-};
+use arkret_wire::{CommittedEventView, RealmStateSnapshot, StreamRef, StreamScanRequestBody};
 
 use crate::own_station_results::{OwnStationReplica, OwnStationScanPage};
 
 const MAX_PREFIX_BYTES: usize = 64 * 1024 * 1024;
 const MAX_REPLAY_BYTES: usize = 64 * 1024 * 1024;
 const SCAN_LIMIT: u16 = 200;
-type SnapshotResponse = BoundOwnStationResponse<RealmId, RealmStateSnapshot>;
+type SnapshotResponse = BoundOwnStationResponse<StreamRef, RealmStateSnapshot>;
 type CreatorOwnSnapshot = SnapshotResponse;
 fn protocol(error: impl std::fmt::Display) -> crate::Error {
     crate::Error::Protocol(error.to_string())
@@ -22,7 +20,6 @@ fn protocol(error: impl std::fmt::Display) -> crate::Error {
 
 pub async fn window_pages<'a>(
     client: &OwnStationStateClient,
-    realm: &arkret_wire::RealmId,
     current: impl Into<Option<&'a SnapshotResponse>>,
     replica: &mut OwnStationReplica,
     window: &arkret_models_collaboration::sync_frames::account_sync::RealmStreamWindow,
@@ -31,7 +28,7 @@ pub async fn window_pages<'a>(
     let current = current.into();
     if let Some(current) = current {
         candidate.install_bound_snapshot(current)?;
-    } else if !matches!(window.stream_ref, CommitStreamRef::Sidecar { .. })
+    } else if !matches!(window.stream_ref, StreamRef::Sidecar { .. })
         || snapshot_window_basis(window).is_none()
     {
         return Err(protocol("private history needs an exact Sidecar basis"));
@@ -44,15 +41,17 @@ pub async fn window_pages<'a>(
     let mut dependencies = BTreeMap::new();
     if let Some(basis) = basis {
         basis.validate().map_err(protocol)?;
-        let response = client.snapshot_by_ref(realm, &basis.snapshot_ref).await?;
-        crate::own_station_results::consume_bound_snapshot(&response, realm)?;
+        let response = client
+            .snapshot_by_ref(&window.stream_ref, &basis.snapshot_ref)
+            .await?;
+        crate::own_station_results::consume_bound_snapshot(&response, &window.stream_ref)?;
         let snapshot = response.value()?;
         let signed = snapshot
             .history_basis
             .as_ref()
             .ok_or_else(|| protocol("missing signed history basis"))?;
         if snapshot.snapshot_id != basis.snapshot_ref
-            || response.request() != &(realm.clone(), basis.snapshot_ref.clone())
+            || response.request() != &(window.stream_ref.clone(), basis.snapshot_ref.clone())
             || signed.account_id != *response.session().account_id()
             || signed.stream_ref != window.stream_ref
             || signed.anchor_position != basis.anchor_position
@@ -66,9 +65,12 @@ pub async fn window_pages<'a>(
         {
             return Err(protocol("window does not match signed history coverage"));
         }
-        for dependency in &signed.accepted_dependency_refs {
+        if matches!(window.stream_ref, StreamRef::Sidecar { .. }) {
+            let (dependency, _) = snapshot.sidecar_history_definition()?;
             let original = crate::own_station_results::read_sidecar_history_create(
-                client, &response, dependency,
+                client,
+                &response,
+                &dependency,
             )
             .await?;
             retained_bytes = retained_bytes
@@ -95,7 +97,6 @@ pub async fn window_pages<'a>(
             .checked_sub(next)
             .ok_or_else(|| protocol("Account window lies behind its exact basis"))?;
         let request = StreamScanRequestBody {
-            realm_id: realm.clone(),
             stream_ref: window.stream_ref.clone(),
             direction: arkret_wire::StreamScanDirection::After(after),
             limit: remaining.min(u64::from(SCAN_LIMIT)).max(1) as u16,
@@ -178,8 +179,7 @@ pub async fn window_pages<'a>(
 
 pub async fn genesis_pages(
     client: &OwnStationStateClient,
-    realm: &arkret_wire::RealmId,
-    stream: &CommitStreamRef,
+    stream: &StreamRef,
     end: u64,
     replica: &mut OwnStationReplica,
 ) -> crate::Result<Option<Vec<OwnStationScanPage>>> {
@@ -199,7 +199,6 @@ pub async fn genesis_pages(
             break;
         }
         let request = StreamScanRequestBody {
-            realm_id: realm.clone(),
             stream_ref: stream.clone(),
             direction: arkret_wire::StreamScanDirection::After(after),
             limit: remaining.min(u64::from(SCAN_LIMIT)) as u16,
@@ -236,8 +235,7 @@ pub async fn genesis_pages(
 
 pub async fn replay_with_admitted_replica(
     client: &OwnStationStateClient,
-    realm: &arkret_wire::RealmId,
-    stream: &CommitStreamRef,
+    stream: &StreamRef,
     snapshot: &CreatorOwnSnapshot,
     saved: Option<&arkret_wire::CommitStreamHead>,
     mut replica: OwnStationReplica,
@@ -287,7 +285,6 @@ pub async fn replay_with_admitted_replica(
             .and_then(|end| end.checked_sub(next))
             .ok_or_else(|| protocol("stream exceeded frozen cut"))?;
         let request = StreamScanRequestBody {
-            realm_id: realm.clone(),
             stream_ref: stream.clone(),
             direction: arkret_wire::StreamScanDirection::After(after),
             limit: remaining.min(u64::from(SCAN_LIMIT)) as u16,

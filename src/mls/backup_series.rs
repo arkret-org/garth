@@ -108,7 +108,7 @@ mod tests {
         KeyBackupSignatureProof, KeyBackupSourceCommitRef, SecretStorageContentIndex,
         SecretStorageItemKind,
     };
-    use arkret_wire::{BackupSeriesId, Base64UrlString, DidUrl, EventId, RealmCommitId};
+    use arkret_wire::{BackupSeriesId, Base64UrlString, DidUrl, EventId, StreamCommitId};
 
     use super::*;
     use crate::test_fixtures::{actor_id, at, device_id};
@@ -184,7 +184,7 @@ mod tests {
             supersedes_id: None,
             supersedes_digest: None,
             source_commit_ref: Some(KeyBackupSourceCommitRef {
-                realm_commit_id: RealmCommitId::from_digest(
+                stream_commit_id: StreamCommitId::from_digest(
                     [u8::try_from(sequence).unwrap().wrapping_add(10); 32],
                 ),
                 device_generation_ref: sequence + 1,
@@ -214,7 +214,7 @@ mod tests {
         let source = second.source_commit_ref.as_ref().unwrap();
         assert_eq!(source.device_generation_ref, 2);
         assert_ne!(
-            source.realm_commit_id.to_string(),
+            source.stream_commit_id.to_string(),
             second.supersedes_id.as_ref().unwrap().to_string()
         );
         verify_series_chain(&second, &[genesis, second.clone()]).unwrap();

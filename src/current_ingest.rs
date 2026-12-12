@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use arkret_wire::{CommitStreamRef, CommittedEventView};
+use arkret_wire::{CommittedEventView, StreamRef};
 
 use crate::{ClientEvent, CommittedDelta, DecodedInbound, InboundDecoder};
 
@@ -109,7 +109,7 @@ pub fn validate_floor_product_rows(
     )
     .map_err(protocol)?;
     use arkret_wire::CurrentSelector;
-    let realm_stream = CommitStreamRef::Realm {
+    let realm_stream = StreamRef::Realm {
         realm_id: realm_id.clone(),
     };
     let policy = rows.iter().find_map(|row| match row {
@@ -215,7 +215,7 @@ pub fn validate_floor_product_rows(
                 root = true;
             }
             CurrentSelector::ScopeReadReceiptPolicy => {
-                if !matches!(source_stream_ref, CommitStreamRef::Realm { .. }) {
+                if !matches!(source_stream_ref, StreamRef::Realm { .. }) {
                     return Err(protocol("receipt policy requires a Realm stream"));
                 }
                 closed_current_value::<
@@ -285,7 +285,12 @@ pub fn validate_floor_product_rows(
                 } else {
                     let parsed: arkret_models_collaboration::events_payloads::MessageCreatePayload =
                         closed_current_value(value, "message_revision")?;
-                    messages.push((parsed.strand_id, revision.stream_position));
+                    messages.push((
+                        parsed
+                            .strand_id
+                            .ok_or_else(|| protocol("project Message requires its Strand"))?,
+                        revision.stream_position,
+                    ));
                 }
             }
             CurrentSelector::Pin { pin_scope } => {
@@ -339,17 +344,8 @@ pub fn validate_floor_product_rows(
             CurrentSelector::MemberState { .. } => {
                 closed_current_value::<arkret_wire::MemberStateValue>(value, "member_state")?;
             }
-            CurrentSelector::Sidecar { sidecar_id } => {
-                // The Sidecar object is created in the parent Realm stream;
-                // its private context, exchanges and MLS retain their own stream.
-                let sidecar: arkret_models_collaboration::agent_sidecar::AgentSidecar =
-                    closed_current_value(value, "sidecar")?;
-                sidecar.validate_shape().map_err(protocol)?;
-                if sidecar.id != *sidecar_id || sidecar.realm_id != *realm_id {
-                    return Err(protocol(
-                        "signed Sidecar differs from its parent Realm subject",
-                    ));
-                }
+            CurrentSelector::Sidecar { .. } => {
+                return Err(protocol("a private current row cannot enter a Realm floor"));
             }
             CurrentSelector::Strand { strand_id } => {
                 let parsed: arkret_models_collaboration::objects::strand::Strand =
@@ -605,7 +601,9 @@ pub fn validate_floor_product_rows(
                             unreachable!()
                         };
                         arkret_signatures::media::verify_call_roster_bindings(
-                            realm_id, call_id, &roster,
+                            &source_stream_ref.scope_ref(),
+                            call_id,
+                            &roster,
                         )
                         .map_err(protocol)?;
                     }
@@ -708,13 +706,13 @@ pub fn validate_floor_product_rows(
 }
 
 pub fn committed_views_to_client_events(
-    realm_id: &arkret_wire::RealmId,
+    stream_ref: &StreamRef,
     committed_events: Vec<CommittedEventView>,
 ) -> crate::Result<Vec<ClientEvent>> {
     let decoder = InboundDecoder::new();
     let mut batch = Vec::with_capacity(committed_events.len());
     for item in committed_events {
-        let delta = CommittedDelta::from_committed_event_view(realm_id.clone(), item)?;
+        let delta = CommittedDelta::from_committed_event_view(stream_ref, item)?;
         // Every verified reducer input reaches the product ingests: message
         // families decoded, all other kinds (Space, Strand, membership,
         // moderation, RSVP) as the Event itself.
@@ -736,7 +734,7 @@ fn current_selector(row: &arkret_wire::CurrentState) -> &arkret_wire::CurrentSel
 
 pub(crate) fn checked_pin_value(
     value: &serde_json::Value,
-    stream: &CommitStreamRef,
+    stream: &StreamRef,
     revision: &arkret_wire::CurrentRevision,
 ) -> crate::Result<arkret_models_collaboration::objects::productivity::PinCurrentValue> {
     let roster = closed_current_value::<
@@ -914,7 +912,7 @@ pub fn validate_current_product(
             }
         }
         if let arkret_wire::CurrentSelector::ScopeReadReceiptPolicy = selector {
-            if source_stream_ref.realm_id() != realm {
+            if source_stream_ref.realm_id() != Some(realm) {
                 return Err(protocol("receipt policy belongs to another Realm"));
             }
             let current =
@@ -927,7 +925,7 @@ pub fn validate_current_product(
             current.validate().map_err(protocol)?;
         }
     }
-    let stream = CommitStreamRef::Realm {
+    let stream = StreamRef::Realm {
         realm_id: realm.clone(),
     };
     let head = snapshot
@@ -986,7 +984,7 @@ pub fn validate_current_product(
 
 #[cfg(test)]
 mod tests {
-    use arkret_wire::{CurrentRevision, CurrentSelector, CurrentState, RealmCommitId};
+    use arkret_wire::{CurrentRevision, CurrentSelector, CurrentState, StreamCommitId};
     use serde_json::json;
 
     use super::*;
@@ -994,7 +992,7 @@ mod tests {
     #[test]
     fn active_reaction_metadata_needs_no_old_add_original_and_cannot_roll_back() {
         let realm = crate::test_fixtures::realm_id();
-        let stream = CommitStreamRef::Realm {
+        let stream = StreamRef::Realm {
             realm_id: realm.clone(),
         };
         let target = arkret_wire::MessageId::from_event_id(&arkret_wire::EventId::from_digest(
@@ -1002,7 +1000,7 @@ mod tests {
             [31; 32],
         ));
         let revision = CurrentRevision {
-            commit_id: RealmCommitId::from_digest([10; 32]),
+            commit_id: StreamCommitId::from_digest([10; 32]),
             stream_position: 10,
         };
         let head = arkret_wire::CommitStreamHead {
@@ -1026,7 +1024,7 @@ mod tests {
             revision: revision.clone(),
             value: json!({"entries":[{"actor_id":crate::test_fixtures::actor_id(),"key":"👍","source":{
                 "event_id":arkret_wire::EventId::from_digest(arkret_canonical::DigestSuite::Sha256,[32;32]),
-                "commit_id":RealmCommitId::from_digest([2;32]),"stream_ref":stream,"stream_position":2
+                "commit_id":StreamCommitId::from_digest([2;32]),"stream_ref":stream,"stream_position":2
             }}]}),
         };
         assert!(
@@ -1038,7 +1036,7 @@ mod tests {
             value, revision, ..
         } = &mut empty;
         *value = json!({"entries":[]});
-        revision.commit_id = RealmCommitId::from_digest([11; 32]);
+        revision.commit_id = StreamCommitId::from_digest([11; 32]);
         revision.stream_position = 11;
         let head = arkret_wire::CommitStreamHead {
             stream_ref: stream,
@@ -1120,7 +1118,7 @@ mod tests {
     fn floor_product_fixture() -> FloorProductFixture {
         let realm = crate::test_fixtures::realm_id();
         let actor = crate::test_fixtures::actor_id();
-        let stream = CommitStreamRef::Realm {
+        let stream = StreamRef::Realm {
             realm_id: realm.clone(),
         };
         let genesis = serde_json::to_value(
@@ -1141,11 +1139,11 @@ mod tests {
         )
         .unwrap();
         let origin = CurrentRevision {
-            commit_id: RealmCommitId::from_digest([1; 32]),
+            commit_id: StreamCommitId::from_digest([1; 32]),
             stream_position: 0,
         };
         let revision = CurrentRevision {
-            commit_id: RealmCommitId::from_digest([2; 32]),
+            commit_id: StreamCommitId::from_digest([2; 32]),
             stream_position: 1,
         };
         let head = arkret_wire::CommitStreamHead {

@@ -5,8 +5,8 @@ use arkret_models_crypto::{
     ContentEndpoint, ContentRecoveryPreparationState, RecoveryPolicyRef, RecoveryPolicySetPayload,
 };
 use arkret_wire::{
-    AccountId, ActorId, CommittedEventRef, CommittedEventView, DeviceId, Event, EventId,
-    MlsWelcomeRecipientEndpoint, StreamScanDirection, StreamScanRequestBody,
+    AccountId, ActorId, CommittedEventRef, CommittedEventView, DeviceId, EndpointId, Event,
+    EventId, StreamScanDirection, StreamScanRequestBody,
 };
 
 use super::{OwnStationHumanPcrEvent, OwnStationHumanPcrGenesis, protocol};
@@ -56,9 +56,7 @@ impl OwnStationHumanPcrGenesis {
             return self.read_original(id).await;
         }
         let mut prior = coverage.cut.clone();
-        let realm = self.realm()?;
         let request = StreamScanRequestBody {
-            realm_id: realm.clone(),
             stream_ref: prior.stream_ref.clone(),
             direction: StreamScanDirection::Before(None),
             limit: 1,
@@ -152,7 +150,7 @@ impl OwnStationHumanPcrGenesis {
             .map_err(|e| protocol(&e.to_string()))?;
         let replacement = ContentEndpoint {
             actor_id: ActorId::account(account.clone()),
-            endpoint: MlsWelcomeRecipientEndpoint::Device {
+            endpoint: EndpointId::Device {
                 device_id: device.clone(),
             },
             authorization_event_ref: authorization.clone(),
@@ -180,7 +178,6 @@ impl OwnStationHumanPcrGenesis {
         let replacement = before.replacement.clone();
         let account = self.account()?;
         let http = self.source.http_client()?;
-        let realm = self.realm()?;
         let mut after = None;
         let mut policies = std::collections::HashMap::new();
         while after != Some(cut.stream_position) {
@@ -189,7 +186,6 @@ impl OwnStationHumanPcrGenesis {
                 |p| cut.stream_position - p,
             );
             let request = StreamScanRequestBody {
-                realm_id: realm.clone(),
                 stream_ref: cut.stream_ref.clone(),
                 direction: StreamScanDirection::After(after),
                 limit: remaining.min(64) as u16,

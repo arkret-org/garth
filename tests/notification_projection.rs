@@ -4,7 +4,7 @@ use arkret_wire::{AccountId, DidCoreId, EventId, OrdinaryNotificationKind, Realm
 use garth::NotificationProjection;
 use serde_json::{Value, json};
 
-const ORDINARY_ID: &str = "ak:notification_projection:AdaNq4qN-xTAcv8kCT3P9mL5AsSzg0PFlSELggvhw2Pw";
+const ORDINARY_ID: &str = "ak:notification_projection:ARb9hm0FB-v02RhQsGoivvsiaqDpxXbN1LK_Z7FZ1Kya";
 const REALM_ID: &str = "ak:realm:AdF_8ICakbYdEH0Cnl-w5o1WFlnh5rXGWqY_-_G6yM7N";
 
 fn recipient() -> AccountId {
@@ -25,7 +25,9 @@ fn event_id(seed: u8) -> EventId {
 fn projection_id_for(account: &AccountId, source_event_id: &EventId) -> String {
     derive_notification_projection_id(
         account,
-        &RealmId::new(REALM_ID).unwrap(),
+        &arkret_wire::ScopeRef::Realm {
+            realm_id: RealmId::new(REALM_ID).unwrap(),
+        },
         source_event_id,
         OrdinaryNotificationKind::Message,
     )
@@ -42,7 +44,7 @@ fn ordinary_row(
     let id = projection_id_for(account, source_event_id);
     let data = if action == "upsert" {
         json!({
-            "realm_id": REALM_ID,
+            "scope_ref":{"kind":"realm","realm_id": REALM_ID},
             "source_event_id": source_event_id.as_str(),
             "notification_kind": "message",
             "priority": "normal",
@@ -60,7 +62,7 @@ fn ordinary() -> Value {
         "id": ORDINARY_ID,
         "action": "upsert",
         "data": {
-            "realm_id": REALM_ID,
+            "scope_ref":{"kind":"realm","realm_id": REALM_ID},
             "source_event_id": "ak:event:AT33EWBTXdTx5CjY-ogbIIF2T4vh-v7jCMCQ80Fss2Rq",
             "notification_kind": "message",
             "priority": "normal",

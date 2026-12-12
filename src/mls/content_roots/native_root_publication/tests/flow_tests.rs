@@ -19,7 +19,7 @@ fn input(fixture: &NativeHttpFixture) -> arkret_models_crypto::ContentBackupNext
     let mut binding = fixture.packet.authorization_binding.clone().unwrap();
     binding.recovery_ref.event_id =
         arkret_wire::EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [201; 32]);
-    binding.recovery_ref.commit_id = arkret_wire::RealmCommitId::from_digest([202; 32]);
+    binding.recovery_ref.commit_id = arkret_wire::StreamCommitId::from_digest([202; 32]);
     binding.recovery_ref.stream_position += 20;
     arkret_models_crypto::ContentBackupNextPrepareInput {
         authorization_binding: binding,

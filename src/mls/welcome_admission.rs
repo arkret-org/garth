@@ -2,7 +2,7 @@
 //!
 //! A Welcome is a producer-signed recipient delivery object, not an Event and
 //! not a commit-stream item. It is admissible only when it names this exact
-//! `(realm, actor, endpoint)`, binds the accepted Commit Event it accompanies,
+//! `(effective scope, actor, endpoint)`, binds the accepted Commit Event it accompanies,
 //! and carries its dedicated producer signature context. All of that is
 //! wire-shape verification with no host state behind it, so every client
 //! answers it identically.
@@ -13,8 +13,8 @@ use arkret_models_crypto::{
     RecipientMlsDurableReceipt, RecipientMlsDurableSigner, keypackages_consume_signing_input,
 };
 use arkret_wire::{
-    ActorId, Base64UrlString, DeviceId, DidCoreId, DidUrl, DomainSeparationId, EventId, EventKind,
-    MlsGroupId, MlsWelcomeDelivery, MlsWelcomeRecipientEndpoint, NonEmptyString, RealmId, ScopeRef,
+    ActorId, Base64UrlString, DeviceId, DidCoreId, DidUrl, DomainSeparationId, EndpointId, EventId,
+    EventKind, MlsGroupId, MlsWelcomeDelivery, NonEmptyString, RealmId, ScopeRef,
 };
 use chrono::{DateTime, Utc};
 
@@ -23,29 +23,29 @@ use crate::{Error, Result};
 /// The local endpoint a Welcome delivery must name to be admissible.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LocalMlsEndpoint {
-    pub realm_id: RealmId,
+    pub effective_scope: ScopeRef,
     pub actor_id: ActorId,
-    pub endpoint: MlsWelcomeRecipientEndpoint,
+    pub endpoint: EndpointId,
 }
 
 impl LocalMlsEndpoint {
-    pub fn device(realm_id: RealmId, actor_id: ActorId, device_id: DeviceId) -> Self {
+    pub fn device(effective_scope: ScopeRef, actor_id: ActorId, device_id: DeviceId) -> Self {
         Self {
-            realm_id,
+            effective_scope,
             actor_id,
-            endpoint: MlsWelcomeRecipientEndpoint::Device { device_id },
+            endpoint: EndpointId::Device { device_id },
         }
     }
 
     pub fn agent_runtime(
-        realm_id: RealmId,
+        effective_scope: ScopeRef,
         actor_id: ActorId,
         verification_method: DidUrl,
     ) -> Self {
         Self {
-            realm_id,
+            effective_scope,
             actor_id,
-            endpoint: MlsWelcomeRecipientEndpoint::AgentRuntime {
+            endpoint: EndpointId::AgentRuntime {
                 verification_method,
             },
         }
@@ -67,7 +67,7 @@ pub fn mls_group_id_for_realm(realm_id: &RealmId) -> Result<MlsGroupId> {
 
 /// True when a delivery is addressed to exactly this local endpoint.
 pub fn welcome_matches_endpoint(welcome: &MlsWelcomeDelivery, endpoint: &LocalMlsEndpoint) -> bool {
-    welcome.realm_id == endpoint.realm_id
+    welcome.effective_scope == endpoint.effective_scope
         && welcome.recipient_actor_id == endpoint.actor_id
         && welcome.recipient_endpoint == endpoint.endpoint
 }
@@ -149,10 +149,10 @@ pub fn verify_welcome_claim<'a>(
     let refused = |detail: &str| Error::Protocol(format!("MLS Welcome claim: {detail}"));
     let accepted_commit = &winning.event;
     if winning.commit.event_ref != accepted_commit.event_id
-        || winning.commit.realm_id != welcome.realm_id
+        || winning.commit.stream_ref != accepted_commit.stream_ref()?
     {
         return Err(refused(
-            "the winning RealmCommit does not name this Event and Realm",
+            "the winning StreamCommit does not name this Event and stream",
         ));
     }
     admit_welcome(welcome, endpoint, &accepted_commit.event_id)?;
@@ -169,7 +169,7 @@ pub fn verify_welcome_claim<'a>(
                 current_station,
                 authority,
             },
-        ) if realm_actor_id.realm_id == welcome.realm_id
+        ) if welcome.effective_scope.realm_id() == Some(&realm_actor_id.realm_id)
             && authority.realm_id() == &realm_actor_id.realm_id
             && authority.current_service_id() == current_station
             && authority.authorizes_issuer_at(
@@ -194,12 +194,12 @@ pub fn verify_welcome_claim<'a>(
         ));
     }
     let (endpoint_matches, authorization) = match &welcome.recipient_endpoint {
-        MlsWelcomeRecipientEndpoint::Device { device_id } => (
+        EndpointId::Device { device_id } => (
             record.device_id.as_ref() == Some(device_id)
                 && record.agent_verification_method.is_none(),
             record.device_authorize_event_id.as_ref(),
         ),
-        MlsWelcomeRecipientEndpoint::AgentRuntime {
+        EndpointId::AgentRuntime {
             verification_method,
         } => (
             record.agent_verification_method.as_ref() == Some(verification_method)
@@ -236,13 +236,14 @@ pub fn verify_welcome_claim<'a>(
     };
     let requester_matches = record.claim_attestation.requester_actor_id == accepted_commit.actor_id;
     if accepted_commit.kind != EventKind::MlsCommit
-        || request.intended_realm_id != welcome.realm_id
+        || request.intended_scope != welcome.effective_scope
+        || record.claim_attestation.intended_scope != request.intended_scope
         || request.mls_group_id != mls_group_id_for_scope(&welcome.effective_scope)?
         || !requester_matches
         || !target_matches
     {
         return Err(refused(
-            "the claim receipt does not bind the Commit's committer, this recipient, Realm and group",
+            "the claim receipt does not bind the Commit's committer, this recipient, scope and group",
         ));
     }
     let payload: MlsCommitPayload = serde_json::from_value(serde_json::Value::Object(
@@ -319,7 +320,7 @@ pub fn signed_welcome_consume(
                 ..
             },
             ActorId::Account { account_id },
-            MlsWelcomeRecipientEndpoint::Device { device_id },
+            EndpointId::Device { device_id },
         ) => recipient_account_id == account_id && recipient_device_id == device_id,
         (
             RecipientMlsDurableSigner::RealmDevice {
@@ -328,7 +329,7 @@ pub fn signed_welcome_consume(
                 ..
             },
             ActorId::Realm { .. },
-            MlsWelcomeRecipientEndpoint::Device { device_id },
+            EndpointId::Device { device_id },
         ) => recipient_actor_id == &welcome.recipient_actor_id && recipient_device_id == device_id,
         (
             RecipientMlsDurableSigner::Agent {
@@ -337,7 +338,7 @@ pub fn signed_welcome_consume(
                 agent_key_authorize_event_id,
             },
             ActorId::Account { account_id },
-            MlsWelcomeRecipientEndpoint::AgentRuntime {
+            EndpointId::AgentRuntime {
                 verification_method,
             },
         ) => {
@@ -378,7 +379,7 @@ pub fn signed_welcome_consume(
         keypackage_ref: NonEmptyString::new(record.keypackage_ref.clone()).map_err(refused)?,
         recipient,
         recipient_id: local_station.clone(),
-        realm_id: welcome.realm_id.clone(),
+        effective_scope: welcome.effective_scope.clone(),
         mls_group_id: mls_group_id_for_scope(&welcome.effective_scope)?,
         mls_epoch: joined_epoch,
         welcome_ref: welcome.welcome_id.clone(),
@@ -432,13 +433,13 @@ mod tests {
                 "ak:mls_welcome_delivery:0196419b-0000-7000-8000-00000000004{suffix}"
             ))
             .unwrap(),
-            realm_id: realm_id(),
+
             effective_scope: ScopeRef::Realm {
                 realm_id: realm_id(),
             },
             commit_event_ref: commit_event_id(),
             recipient_actor_id: actor_id(),
-            recipient_endpoint: MlsWelcomeRecipientEndpoint::Device {
+            recipient_endpoint: EndpointId::Device {
                 device_id: device_id(),
             },
             keypackage_claim_ref: KeypackageClaimId::new(
@@ -451,7 +452,7 @@ mod tests {
     }
 
     fn endpoint() -> LocalMlsEndpoint {
-        LocalMlsEndpoint::device(realm_id(), actor_id(), device_id())
+        LocalMlsEndpoint::device(ScopeRef::realm(realm_id()), actor_id(), device_id())
     }
 
     #[test]
@@ -462,7 +463,7 @@ mod tests {
     #[test]
     fn a_welcome_for_another_device_is_refused() {
         let mut other = welcome("0");
-        other.recipient_endpoint = MlsWelcomeRecipientEndpoint::Device {
+        other.recipient_endpoint = EndpointId::Device {
             device_id: DeviceId::new("ak:device:0196419b-0000-7000-8000-000000000002").unwrap(),
         };
         assert!(admit_welcome(&other, &endpoint(), &commit_event_id()).is_err());
@@ -517,9 +518,7 @@ mod tests {
 
     /// The accepted Commit whose inline Add carries `added`.
     fn winning(event: &Event) -> arkret_wire::CommittedEventFullView {
-        let stream = arkret_wire::CommitStreamRef::Realm {
-            realm_id: event.realm_id.clone(),
-        };
+        let stream = event.stream_ref().unwrap();
         let mut commit = crate::test_fixtures::commit(31, event, stream, 1);
         commit.committed_at = at(20);
         arkret_wire::CommittedEventFullView {
@@ -573,7 +572,6 @@ mod tests {
             serde_json::to_value(payload).unwrap(),
         );
         event.actor_id = ActorId::account(committer());
-        event.realm_id = realm.clone();
         event.scope_ref = ScopeRef::Realm { realm_id: realm };
         event
     }
@@ -588,15 +586,15 @@ mod tests {
                 request_digest: arkret_wire::Hash::new(format!("sha256:{}", "1".repeat(64)))
                     .unwrap(),
                 claim_id: welcome("0").keypackage_claim_ref,
-                intended_realm_id: realm_id(),
-                effective_scope: ScopeRef::Realm {
+
+                intended_scope: ScopeRef::Realm {
                     realm_id: realm_id(),
                 },
                 mls_group_id: mls_group_id_for_realm(&realm_id()).unwrap(),
                 target_membership_commit_id: None,
                 requester_actor_id: ActorId::account(committer()),
                 actor_id: recipient(),
-                endpoint: MlsWelcomeRecipientEndpoint::Device {
+                endpoint: EndpointId::Device {
                     device_id: device_id(),
                 },
                 authorization_event_ref: authorization(),
@@ -645,8 +643,8 @@ mod tests {
             target_actor_id: None,
             requester_account_id: Some(committer()),
             requester_actor_id: None,
-            intended_realm_id: realm_id(),
-            effective_scope: arkret_wire::ScopeRef::Realm {
+
+            intended_scope: arkret_wire::ScopeRef::Realm {
                 realm_id: realm_id(),
             },
             mls_group_id: mls_group_id_for_realm(&realm_id()).unwrap(),
@@ -703,8 +701,7 @@ mod tests {
                 .clone()
                 .unwrap_or_else(|| ActorId::account(request.requester_account_id.clone().unwrap()));
             attestation.claim_authority_ref = receipt.claim_authority_ref.clone();
-            attestation.intended_realm_id = request.intended_realm_id.clone();
-            attestation.effective_scope = request.effective_scope.clone();
+            attestation.intended_scope = request.intended_scope.clone();
             attestation.mls_group_id = request.mls_group_id.clone();
         }
         receipt.claims_digest =
@@ -721,7 +718,7 @@ mod tests {
     }
 
     fn recipient_endpoint() -> LocalMlsEndpoint {
-        LocalMlsEndpoint::device(realm_id(), recipient(), device_id())
+        LocalMlsEndpoint::device(ScopeRef::realm(realm_id()), recipient(), device_id())
     }
 
     /// device-lifecycle.md §9.2.4: the claim read back from the recipient's
@@ -819,7 +816,7 @@ mod tests {
     }
 
     #[test]
-    fn realm_committer_is_bound_as_a_full_actor_for_an_ordinary_recipient() {
+    fn stream_committer_is_bound_as_a_full_actor_for_an_ordinary_recipient() {
         let mut commit = accepted_commit(KEYPACKAGE);
         commit.actor_id = realm_actor("Committer");
         let welcome = recipient_welcome(&commit);
@@ -897,10 +894,11 @@ mod tests {
         claims.claim_receipt.request.target_account_id = None;
         claims.claim_receipt.request.target_actor_id = Some(actor.clone());
         claims.claim_receipt.claim_authority_ref = Some(
-            arkret_wire::RealmCommitAuthorityRef::GenesisOrChangeEvent(authorization()),
+            arkret_wire::StreamCommitAuthorityRef::GenesisOrChangeEvent(authorization()),
         );
         bind_test_attestation(&mut claims);
-        let endpoint = LocalMlsEndpoint::device(realm_id(), actor.clone(), device_id());
+        let endpoint =
+            LocalMlsEndpoint::device(ScopeRef::realm(realm_id()), actor.clone(), device_id());
         assert!(
             verify_welcome_claim(
                 &welcome,
@@ -995,7 +993,7 @@ mod tests {
     ) {
         use arkret_wire::{
             CommitStreamHead, DetachedSignatureContext, RealmAuthorityBundle,
-            RealmAuthorityCurrentAssertion, RealmCommitAuthorityRef,
+            RealmAuthorityCurrentAssertion, StreamCommitAuthorityRef,
         };
         let now = chrono::Utc::now();
         let route = crate::service_route_material::test_fixture::current_web_route_fixture(
@@ -1006,7 +1004,7 @@ mod tests {
         let method = DidUrl::new("did:web:recipient-station.example#signing-1").unwrap();
         let genesis = arkret_wire::test_support::raw_event_at(EventKind::RealmCreate.as_str(), ScopeRef::RealmGenesis,
             committer().principal_id, station(), serde_json::json!({"object":{"purpose":"collaboration","governance_station_id":station()}}),at(0)).unwrap();
-        let realm = genesis.realm_id.clone();
+        let realm = genesis.realm_id().unwrap();
         let commit = arkret_test_kit::authority_objects::signed_commit(
             &method,
             &route.signing_key,
@@ -1068,7 +1066,7 @@ mod tests {
         .unwrap();
         assert!(authority.binds_current_authority(
             0,
-            &RealmCommitAuthorityRef::GenesisOrChangeEvent(genesis.event_id.clone())
+            &StreamCommitAuthorityRef::GenesisOrChangeEvent(genesis.event_id.clone())
         ));
         (authority, genesis.event_id)
     }
@@ -1083,7 +1081,6 @@ mod tests {
         });
         let commit = accepted_commit_in(realm.clone(), KEYPACKAGE);
         let mut welcome = recipient_welcome(&commit);
-        welcome.realm_id = realm.clone();
         welcome.effective_scope = commit.scope_ref.clone();
         welcome.recipient_actor_id = actor.clone();
         let mut record = claim_record();
@@ -1092,14 +1089,13 @@ mod tests {
         let mut claims = outcome(vec![record]);
         claims.claim_receipt.request.target_account_id = None;
         claims.claim_receipt.request.target_actor_id = Some(actor.clone());
-        claims.claim_receipt.request.intended_realm_id = realm.clone();
         claims.claim_receipt.request.mls_group_id = mls_group_id_for_realm(&realm).unwrap();
         claims.claim_receipt.claim_authority_ref = Some(
-            arkret_wire::RealmCommitAuthorityRef::GenesisOrChangeEvent(genesis),
+            arkret_wire::StreamCommitAuthorityRef::GenesisOrChangeEvent(genesis),
         );
-        claims.claim_receipt.request.effective_scope = commit.scope_ref.clone();
+        claims.claim_receipt.request.intended_scope = commit.scope_ref.clone();
         bind_test_attestation(&mut claims);
-        let endpoint = LocalMlsEndpoint::device(realm, actor, device_id());
+        let endpoint = LocalMlsEndpoint::device(ScopeRef::realm(realm), actor, device_id());
         let current = station();
         let verify = |claims: &KeyPackagesClaimResponseBody, current_station: &DidCoreId| {
             verify_welcome_claim(
@@ -1117,7 +1113,7 @@ mod tests {
         verify(&claims, &current).unwrap();
         let mut wrong = claims.clone();
         wrong.claim_receipt.claim_authority_ref = Some(
-            arkret_wire::RealmCommitAuthorityRef::GenesisOrChangeEvent(authorization()),
+            arkret_wire::StreamCommitAuthorityRef::GenesisOrChangeEvent(authorization()),
         );
         assert!(verify(&wrong, &current).is_err());
         wrong = claims.clone();
@@ -1188,7 +1184,7 @@ mod tests {
             claim_record().keypackage_ref
         );
         assert_eq!(receipt.recipient_id, station());
-        assert_eq!(receipt.realm_id, realm_id());
+        assert_eq!(receipt.effective_scope, ScopeRef::realm(realm_id()));
         assert_eq!(
             receipt.mls_group_id,
             mls_group_id_for_scope(&welcome.effective_scope).unwrap()

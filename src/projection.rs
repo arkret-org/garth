@@ -2,7 +2,7 @@
 //!
 //! The engine hands a host a batch of [`ClientEvent`] values and only advances
 //! a durable cursor after the host's [`ClientProjector`] returns `Ok`. Every
-//! Realm delta carries the exact [`CommitStreamRef`] and stream position the
+//! Realm delta carries the exact [`StreamRef`] and stream position the
 //! governance Station assigned it, so a host indexes per stream. There is no
 //! Realm-wide sequence here, and no client-side ordering is ever synthesized:
 //! a Realm, each Sidecar advance independently.
@@ -17,8 +17,8 @@ use arkret_models_collaboration::sync_frames::account_subscribe::{
 };
 use arkret_models_collaboration::sync_frames::current_states::AccountStateView;
 use arkret_wire::{
-    CommitStreamHead, CommitStreamRef, CommittedEventRef, CommittedEventView, Event, EventKind,
-    RealmCommit, RealmId, RealmStateSnapshot,
+    CommitStreamHead, CommittedEventRef, CommittedEventView, Event, EventKind, RealmId,
+    RealmStateSnapshot, StreamCommit, StreamRef,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -28,27 +28,29 @@ use crate::{Error, Result};
 /// One Station commit with its exact stream coordinate and disclosure view.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CommittedDelta {
-    pub realm_id: RealmId,
     pub view: CommittedEventView,
 }
 
 impl CommittedDelta {
     /// Build one delta from a committed-event view, preserving withheld Events.
-    pub fn from_committed_event_view(realm_id: RealmId, view: CommittedEventView) -> Result<Self> {
+    pub fn from_committed_event_view(
+        stream_ref: &StreamRef,
+        view: CommittedEventView,
+    ) -> Result<Self> {
         if let Some(event) = view.reducer_input() {
             arkret_event_draft::validate_event_for_submit(event)
                 .map_err(|error| Error::Protocol(error.to_string()))?;
         }
         view.validate_shape()?;
-        if view.commit().stream_ref.realm_id() != &realm_id {
+        if &view.commit().stream_ref != stream_ref {
             return Err(Error::Protocol(
-                "timeline item belongs to another Realm".to_owned(),
+                "timeline item belongs to another stream".to_owned(),
             ));
         }
-        Ok(Self { realm_id, view })
+        Ok(Self { view })
     }
 
-    pub fn commit(&self) -> &RealmCommit {
+    pub fn commit(&self) -> &StreamCommit {
         self.view.commit()
     }
 
@@ -56,7 +58,7 @@ impl CommittedDelta {
         self.view.reducer_input()
     }
 
-    pub fn stream_ref(&self) -> &CommitStreamRef {
+    pub fn stream_ref(&self) -> &StreamRef {
         &self.commit().stream_ref
     }
 
@@ -150,6 +152,10 @@ pub struct AccountUpdateContext {
     pub initial_catchup: bool,
     /// Realm details the Station reported as unavailable in this frame.
     pub unavailable_realms: Vec<RealmId>,
+    /// Minimal private admission hints never advance a stream position.
+    #[serde(default)]
+    pub sidecar_admissions:
+        Vec<arkret_models_collaboration::sync_frames::account_subscribe::SidecarAdmission>,
     pub to_device_ack_token: Option<String>,
     pub to_device_limited: bool,
     pub to_device_next_cursor: Option<String>,
@@ -298,8 +304,8 @@ fn overlay(target: &mut Value, delta: &Value) {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RealmProjectionState {
     pub snapshot: Option<RealmStateSnapshot>,
-    pub stream_positions: BTreeMap<CommitStreamRef, u64>,
-    stream_commits: BTreeMap<CommitStreamRef, arkret_wire::RealmCommitId>,
+    pub stream_positions: BTreeMap<StreamRef, u64>,
+    stream_commits: BTreeMap<StreamRef, arkret_wire::StreamCommitId>,
 }
 
 impl RealmProjectionState {
@@ -308,7 +314,22 @@ impl RealmProjectionState {
         snapshot
             .require_full_recovery()
             .map_err(|error| Error::Protocol(error.to_string()))?;
-        crate::replica::validate_snapshot(&snapshot, &snapshot.realm_id)?;
+        let source = &snapshot
+            .visible_stream_heads
+            .first()
+            .ok_or_else(|| Error::Protocol("snapshot has no stream head".into()))?
+            .stream_ref;
+        crate::replica::validate_stream_snapshot(&snapshot, source)?;
+        if let Some(previous) = &self.snapshot
+            && previous
+                .visible_stream_heads
+                .iter()
+                .any(|h| !crate::replica::stream_in_snapshot(source, &h.stream_ref))
+        {
+            return Err(Error::Protocol(
+                "snapshot changed projection authority".into(),
+            ));
+        }
         if let Some(previous) = &self.snapshot {
             crate::replica::validate_snapshot_coordinate_continuity(
                 previous,
@@ -408,7 +429,7 @@ impl RealmProjectionState {
         Ok(())
     }
 
-    pub fn tail(&self, stream_ref: &CommitStreamRef) -> Option<u64> {
+    pub fn tail(&self, stream_ref: &StreamRef) -> Option<u64> {
         self.stream_positions.get(stream_ref).copied()
     }
 }
@@ -424,6 +445,7 @@ pub fn account_frame_to_client_events(
     let mut batch = Vec::new();
     let mut context = AccountUpdateContext {
         initial_catchup,
+        sidecar_admissions: frame.sidecar_admissions.clone().unwrap_or_default(),
         partial: frame.partial.unwrap_or(false),
         catchup_complete: frame.kind == AccountSubscribeFrameKind::CatchupComplete,
         ..AccountUpdateContext::default()
@@ -453,6 +475,17 @@ pub fn account_frame_to_client_events(
                 continue;
             }
             realm_events.extend(realm_entry_to_client_events(&realm_id, entry)?);
+        }
+    }
+    for entry in frame.sidecar_windows.iter().flatten() {
+        let stream = &entry.window.stream_ref;
+        if !matches!(stream, StreamRef::Sidecar { .. }) {
+            return Err(Error::Protocol(
+                "private window does not name a Sidecar".into(),
+            ));
+        }
+        for view in &entry.committed_events {
+            append_delta(&mut realm_events, stream, view.clone())?;
         }
     }
     validate_client_event_payloads(&[ClientEvent::AccountUpdates(context.clone())])?;
@@ -490,7 +523,6 @@ fn realm_entry_to_client_events(
     entry: &RealmSyncEntry,
 ) -> Result<Vec<ClientEvent>> {
     validate_realm_entry_bindings(realm_id, entry)?;
-    let decoder = InboundDecoder::new();
     let mut batch = Vec::new();
     if let Some(current) = &entry.current {
         batch.push(ClientEvent::RealmProjection {
@@ -501,14 +533,13 @@ fn realm_entry_to_client_events(
     }
     if let Some(committed_events) = &entry.committed_events {
         for item in committed_events {
-            let delta = CommittedDelta::from_committed_event_view(realm_id.clone(), item.clone())?;
-            if let Some(event) = delta.event() {
-                match decoder.try_decode_event(event.clone())? {
-                    DecodedInbound::Message(message) => batch.push(ClientEvent::Message(message)),
-                    DecodedInbound::Event(_) => {}
-                }
+            let stream = &item.commit().stream_ref;
+            if stream.realm_id() != Some(realm_id) {
+                return Err(Error::Protocol(
+                    "timeline item belongs to another Realm".into(),
+                ));
             }
-            batch.push(ClientEvent::Committed(delta));
+            append_delta(&mut batch, stream, item.clone())?;
         }
     }
     for event in entry
@@ -523,6 +554,22 @@ fn realm_entry_to_client_events(
     Ok(batch)
 }
 
+fn append_delta(
+    batch: &mut Vec<ClientEvent>,
+    stream: &StreamRef,
+    view: CommittedEventView,
+) -> Result<()> {
+    let delta = CommittedDelta::from_committed_event_view(stream, view)?;
+    if let Some(event) = delta.event()
+        && let DecodedInbound::Message(message) =
+            InboundDecoder::new().try_decode_event(event.clone())?
+    {
+        batch.push(ClientEvent::Message(message));
+    }
+    batch.push(ClientEvent::Committed(delta));
+    Ok(())
+}
+
 /// Fail closed before a Station current/timeline projection crosses the host
 /// boundary. SDK shape validation closes each individual object; these checks
 /// bind the nested objects to the Realm map key and to one frozen set of
@@ -531,7 +578,7 @@ fn validate_realm_entry_bindings(realm_id: &RealmId, entry: &RealmSyncEntry) -> 
     let heads_belong_to_realm = |heads: &[CommitStreamHead]| {
         heads
             .iter()
-            .all(|head| head.stream_ref.realm_id() == realm_id)
+            .all(|head| head.stream_ref.realm_id() == Some(realm_id))
     };
 
     if let Some(current) = &entry.current
@@ -572,7 +619,7 @@ fn validate_realm_entry_bindings(realm_id: &RealmId, entry: &RealmSyncEntry) -> 
                     .map(|baseline| &baseline.coverage.stream_heads)
             });
         for stream in streams {
-            if stream.stream_ref.realm_id() != realm_id {
+            if stream.stream_ref.realm_id() != Some(realm_id) {
                 return Err(Error::Protocol(
                     "timeline window is not bound to its Realm bucket".to_owned(),
                 ));
@@ -661,7 +708,7 @@ mod tests {
     use arkret_models_collaboration::sync_frames::current_states::AccountCurrentCoverage;
     use arkret_wire::{
         CommittedEventFullView, CommittedEventWithheldView, EventDisclosure, EventDisclosureStatus,
-        EventId, RealmCommitId, RealmSnapshotId, ScopeRef, SidecarId, StrandId,
+        EventId, RealmSnapshotId, ScopeRef, SidecarId, StrandId, StreamCommitId,
     };
     use serde_json::json;
 
@@ -683,9 +730,8 @@ mod tests {
         )
     }
 
-    fn private_stream() -> CommitStreamRef {
-        CommitStreamRef::Sidecar {
-            realm_id: realm_id(),
+    fn private_stream() -> StreamRef {
+        StreamRef::Sidecar {
             sidecar_id: SidecarId::from_event_id(&EventId::from_digest(
                 DigestSuite::Sha256,
                 [5; 32],
@@ -693,12 +739,16 @@ mod tests {
         }
     }
 
-    fn full_view(commit: RealmCommit, event: Event) -> CommittedEventView {
+    fn full_view(commit: StreamCommit, event: Event) -> CommittedEventView {
         CommittedEventView::Full(CommittedEventFullView { commit, event })
     }
 
-    fn delta(event: Event, commit: RealmCommit) -> CommittedDelta {
-        CommittedDelta::from_committed_event_view(realm_id(), full_view(commit, event)).unwrap()
+    fn delta(event: Event, commit: StreamCommit) -> CommittedDelta {
+        CommittedDelta::from_committed_event_view(
+            &commit.stream_ref.clone(),
+            full_view(commit, event),
+        )
+        .unwrap()
     }
 
     fn stream_head(seed: u8) -> CommitStreamHead {
@@ -736,7 +786,7 @@ mod tests {
         let first = message_event();
         let second = event(4, EventKind::ReactionAdd, json!({}));
         let item = full_view(commit(7, &first, realm_stream(), 1), second);
-        assert!(CommittedDelta::from_committed_event_view(realm_id(), item).is_err());
+        assert!(CommittedDelta::from_committed_event_view(&realm_stream(), item).is_err());
     }
 
     #[test]
@@ -751,7 +801,7 @@ mod tests {
             },
         });
 
-        let delta = CommittedDelta::from_committed_event_view(realm_id(), item).unwrap();
+        let delta = CommittedDelta::from_committed_event_view(&realm_stream(), item).unwrap();
 
         assert!(delta.event().is_none());
         assert_eq!(delta.stream_ref(), &realm_stream());
@@ -772,12 +822,11 @@ mod tests {
 
         // Each independent stream starts at its own position zero.
         let private_stream = private_stream();
-        let CommitStreamRef::Sidecar { sidecar_id, .. } = &private_stream else {
+        let StreamRef::Sidecar { sidecar_id, .. } = &private_stream else {
             unreachable!("the fixture constructs a Sidecar stream")
         };
         let mut private_event = realm_event.clone();
         private_event.scope_ref = ScopeRef::Sidecar {
-            realm_id: realm_id(),
             sidecar_id: sidecar_id.clone(),
         };
         state
@@ -810,7 +859,7 @@ mod tests {
         );
         let before = state.clone();
         let mut moved = commit(7, &realm_event, realm_stream(), 1);
-        moved.previous_commit_ref = Some(arkret_wire::RealmCommitId::from_digest([7; 32]));
+        moved.previous_commit_ref = Some(arkret_wire::StreamCommitId::from_digest([7; 32]));
         assert!(state.apply(&delta(realm_event.clone(), moved)).is_err());
         assert_eq!(state, before);
         state
@@ -965,7 +1014,7 @@ mod tests {
                 preview_only: None,
                 window_start_basis: Some(StreamWindowStartBasis {
                     anchor_position: 0,
-                    anchor_commit_ref: RealmCommitId::from_digest([0x66; 32]),
+                    anchor_commit_ref: StreamCommitId::from_digest([0x66; 32]),
                     snapshot_ref: RealmSnapshotId::from_digest([0x77; 32]),
                     governance_generation: 0,
                     accepted_dependency_refs: None,
@@ -1005,6 +1054,8 @@ mod tests {
     fn an_account_frame_emits_context_then_per_stream_deltas() {
         let event = message_event();
         let frame = AccountSubscribeFrame {
+            sidecar_windows: None,
+            sidecar_admissions: None,
             kind: AccountSubscribeFrameKind::Delta,
             cursor: Some("ak:cursor:one".to_owned()),
             realms: Some(AccountSubscribeRealms {

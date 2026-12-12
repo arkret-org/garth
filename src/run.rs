@@ -861,6 +861,8 @@ mod tests {
 
     fn delta_frame(cursor: &str) -> AccountSubscribeFrame {
         AccountSubscribeFrame {
+            sidecar_windows: None,
+            sidecar_admissions: None,
             kind: AccountSubscribeFrameKind::Delta,
             cursor: Some(cursor.to_owned()),
             realms: None,
@@ -1498,7 +1500,7 @@ mod tests {
     }
     fn gap() -> Error {
         Error::StreamTailIncomplete {
-            stream_ref: arkret_wire::CommitStreamRef::Realm {
+            stream_ref: arkret_wire::StreamRef::Realm {
                 realm_id: arkret_wire::RealmId::from_event_id(&arkret_wire::EventId::from_digest(
                     arkret_canonical::DigestSuite::Sha256,
                     [7; 32],

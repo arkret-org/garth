@@ -65,7 +65,7 @@ fn check_native_publisher_context(
     let context = client.context()?;
     if context.actor_id() != vault.subject
         || context.effective_scope() != &root.root_context.effective_scope
-        || !matches!(vault.endpoint, MlsWelcomeRecipientEndpoint::Device {device_id} if device_id == context.device_id())
+        || !matches!(vault.endpoint, EndpointId::Device {device_id} if device_id == context.device_id())
     {
         return Err(rejected(
             "native publisher differs from its bound actor, Device or exact root scope",
@@ -473,7 +473,7 @@ impl ContentRootVault<'_> {
     }
 
     fn native_requester_matches(&self, packet: &KeyBackup) -> Result<()> {
-        let MlsWelcomeRecipientEndpoint::Device { device_id } = self.endpoint else {
+        let EndpointId::Device { device_id } = self.endpoint else {
             return Err(rejected("native root publisher requires a Device endpoint"));
         };
         if self.subject.as_realm_actor_id().is_none()

@@ -16,7 +16,7 @@ pub use arkret_models_crypto::{
     SecurityTransaction, SecurityTransactionContinueRequestBody,
     SecurityTransactionCreateRequestBody, SecurityTransactionTerminalOutcome,
 };
-use arkret_wire::{CommitStreamRef, CommittedEventRef, RealmId, TransactionId};
+use arkret_wire::{CommittedEventRef, RealmId, StreamRef, TransactionId};
 use serde::{Deserialize, Serialize};
 
 use crate::{Error, MaybeSend, MaybeSendSync, Result};
@@ -194,7 +194,7 @@ pub fn validate_recovery_commit_boundary(
     reanchor_ref: &CommittedEventRef,
     device_authorization_ref: &CommittedEventRef,
 ) -> Result<()> {
-    let expected_stream = CommitStreamRef::Realm {
+    let expected_stream = StreamRef::Realm {
         realm_id: realm_id.clone(),
     };
     if reanchor_ref.stream_ref != expected_stream
@@ -260,7 +260,7 @@ fn validate_observed_resource(
             completed.validate_for_request(request)?;
             let realm = &request.recovery_receipt.recovery_unit.events[0]
                 .event
-                .realm_id;
+                .require_realm_id()?;
             validate_recovery_commit_boundary(
                 realm,
                 &completed.completion_attestation.reanchor_event_ref,
@@ -724,7 +724,7 @@ where
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use arkret_wire::{EventId, RealmCommitId};
+    use arkret_wire::{EventId, StreamCommitId};
     use serde_json::json;
 
     use super::*;
@@ -739,8 +739,8 @@ mod tests {
     fn committed_ref(realm_id: RealmId, seed: u8, position: u64) -> CommittedEventRef {
         CommittedEventRef {
             event_id: EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [seed; 32]),
-            commit_id: RealmCommitId::from_digest([seed.wrapping_add(1); 32]),
-            stream_ref: CommitStreamRef::Realm { realm_id },
+            commit_id: StreamCommitId::from_digest([seed.wrapping_add(1); 32]),
+            stream_ref: StreamRef::Realm { realm_id },
             stream_position: position,
         }
     }
@@ -1078,7 +1078,7 @@ mod tests {
     }
 
     #[test]
-    fn recovery_boundary_accepts_consecutive_realm_commits() {
+    fn recovery_boundary_accepts_consecutive_stream_commits() {
         let realm_id = realm(1);
         let first = committed_ref(realm_id.clone(), 2, 8);
         let second = committed_ref(realm_id.clone(), 4, 9);
@@ -1106,8 +1106,7 @@ mod tests {
         let realm_id = realm(1);
         let first = committed_ref(realm_id.clone(), 2, 8);
         let mut second = committed_ref(realm_id.clone(), 4, 9);
-        second.stream_ref = CommitStreamRef::Sidecar {
-            realm_id: realm_id.clone(),
+        second.stream_ref = StreamRef::Sidecar {
             sidecar_id: arkret_wire::SidecarId::from_event_id(&EventId::from_digest(
                 arkret_canonical::DigestSuite::Sha256,
                 [7; 32],

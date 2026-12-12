@@ -596,7 +596,7 @@ pub fn identity_binding_challenge_request(
         lease_fence: lease.fence,
         did,
         principal_registration_anchor,
-        pcr_realm_id: create.realm_id.clone(),
+        pcr_realm_id: create.require_realm_id()?,
         realm_create_payload_digest: Hash::new(arkret_canonical::canonical_sha256(
             &create.payload,
         )?)?,
@@ -651,7 +651,7 @@ pub fn identity_creation_register_request(
         || initial_session.session_public_key.thumbprint_sha256()? != context.dpop_jkt
         || frozen_request.initial_session_request_digest
             != initial_session.canonical_request_digest()?
-        || frozen_request.pcr_realm_id != creation_events.create().realm_id
+        || frozen_request.pcr_realm_id != creation_events.create().require_realm_id()?
         || frozen_request.realm_create_payload_digest
             != Hash::new(arkret_canonical::canonical_sha256(
                 &creation_events.create().payload,

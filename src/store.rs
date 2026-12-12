@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::future::Future;
 use std::sync::{Arc, Mutex};
 
-use arkret_wire::{ActorId, CommitStreamRef, DeviceId, DidCoreId, EventId};
+use arkret_wire::{ActorId, DeviceId, DidCoreId, EventId, StreamRef};
 use serde::{Deserialize, Serialize};
 
 use crate::{MaybeSendSync, Result};
@@ -41,7 +41,7 @@ pub enum CursorScope {
     },
     CommitStream {
         service_id: Option<DidCoreId>,
-        stream_ref: CommitStreamRef,
+        stream_ref: StreamRef,
     },
     DeviceMessages {
         service_id: Option<DidCoreId>,
@@ -540,7 +540,7 @@ mod tests {
         let store = MemoryStore::new();
         let scope = CursorScope::CommitStream {
             service_id: None,
-            stream_ref: CommitStreamRef::Realm {
+            stream_ref: StreamRef::Realm {
                 realm_id: arkret_wire::RealmId::new(
                     "ak:realm:AdkQ-RmB1a8zyc52yl9GWAsodQ_EUle1WAVZqbO7pc19",
                 )
@@ -572,7 +572,7 @@ mod tests {
         let inbox = MemoryInboxStore::<String>::default();
         let scope = CursorScope::CommitStream {
             service_id: None,
-            stream_ref: CommitStreamRef::Realm {
+            stream_ref: StreamRef::Realm {
                 realm_id: arkret_wire::RealmId::new(
                     "ak:realm:AdkQ-RmB1a8zyc52yl9GWAsodQ_EUle1WAVZqbO7pc19",
                 )

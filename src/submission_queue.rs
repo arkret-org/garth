@@ -122,7 +122,7 @@ mod tests {
             Event {
                 event_id: seed_id,
                 kind: EventKind::MessageCreate,
-                realm_id: realm_id.clone(),
+
                 scope_ref: ScopeRef::Realm { realm_id },
                 actor_id: ActorId::service(
                     DidCoreId::new("ak:did_core:web:alice.example").unwrap(),

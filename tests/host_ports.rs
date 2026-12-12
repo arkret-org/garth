@@ -28,7 +28,7 @@ fn general_event_signing_freezes_non_message_intent_and_retry_bytes() {
         Event {
             event_id: seed,
             kind: EventKind::RealmFreeze,
-            realm_id: realm.clone(),
+
             scope_ref: ScopeRef::Realm { realm_id: realm },
             actor_id: ActorId::service(DidCoreId::new("ak:did_core:web:alice.example").unwrap()),
             executed_by: None,
@@ -90,7 +90,7 @@ fn general_event_signing_freezes_non_message_intent_and_retry_bytes() {
 fn install() -> MlsCheckpointInstall {
     MlsCheckpointInstall {
         scope: ScopeRef::Realm {
-            realm_id: checkpoint().realm_id.parse().unwrap(),
+            realm_id: checkpoint().scope_key.parse().unwrap(),
         },
         checkpoint: checkpoint(),
         accepted_event_id: EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [9; 32]),
@@ -132,10 +132,12 @@ fn v1_checkpoint_bytes_and_error_categories_are_portable() {
 #[cfg_attr(not(target_arch = "wasm32"), test)]
 fn scope_group_mapping_preserves_the_existing_v1_keyspace() {
     let realm = install().scope;
-    assert_eq!(scope_checkpoint_key(&realm).unwrap(), checkpoint().realm_id);
+    assert_eq!(
+        scope_checkpoint_key(&realm).unwrap(),
+        checkpoint().scope_key
+    );
     let id = EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [1; 32]);
     let sidecar = ScopeRef::Sidecar {
-        realm_id: checkpoint().realm_id.parse().unwrap(),
         sidecar_id: arkret_wire::SidecarId::from_event_id(&id),
     };
     assert_eq!(
@@ -268,7 +270,7 @@ fn late_durable_completion_does_not_publish_into_a_new_session() {
 fn mismatched_checkpoint_scope_never_reaches_the_host() {
     let host = Arc::new(Mutex::new(Host::default()));
     let mut request = install();
-    request.checkpoint.realm_id = "another-realm".into();
+    request.checkpoint.scope_key = "another-realm".into();
     let mut future = Box::pin(install_checkpoint(Port(host.clone()), request));
     assert!(matches!(poll(future.as_mut()), Poll::Ready(Err(_))));
     assert!(host.lock().unwrap().calls.is_empty());

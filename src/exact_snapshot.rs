@@ -85,7 +85,7 @@ impl<T: AuthorityTransport> AuthorityClient<T> {
                     .map_or(Error::Api { status, error }, Error::ExactSnapshotRefused),
                 other => other,
             })?;
-        if &snapshot.realm_id != realm_id || &snapshot.snapshot_id != snapshot_ref {
+        if snapshot.realm_id.as_ref() != Some(realm_id) || &snapshot.snapshot_id != snapshot_ref {
             return Err(Error::Protocol(
                 "exact Realm snapshot answered for another Realm or reference".to_owned(),
             ));
@@ -104,7 +104,7 @@ mod tests {
     use arkret_wire::{
         AuthoritySubmitRequestBody, AuthoritySubmitResponseBody, CommitStreamHead,
         DetachedSignatureContext, Did, RealmAuthorityBundle, RealmAuthorityBundleRequestBody,
-        RealmAuthorityHandoff, RealmCommitId, StreamScanRequestBody, StreamScanResponseBody,
+        RealmAuthorityHandoff, StreamCommitId, StreamScanRequestBody, StreamScanResponseBody,
         TrustDomainId,
     };
 
@@ -177,12 +177,12 @@ mod tests {
             purpose: arkret_wire::RealmSnapshotPurpose::FullRecovery,
             history_basis: None,
             snapshot_id,
-            realm_id: crate::test_fixtures::realm_id(),
+            realm_id: Some(crate::test_fixtures::realm_id()),
             governance_generation: 0,
             visible_stream_heads: vec![CommitStreamHead {
                 stream_ref: stream_ref.clone(),
                 stream_position: 0,
-                commit_id: RealmCommitId::from_digest([3; 32]),
+                commit_id: StreamCommitId::from_digest([3; 32]),
             }],
             current_state_entries: Vec::new(),
             retention_and_history_floor: arkret_wire::RetentionAndHistoryFloor {

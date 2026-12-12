@@ -6,13 +6,13 @@ use arkret_models_crypto::{
     ContentEndpoint, ContentRootBackupEntry, KeyBackup, KeyBackupDomainSeparation,
     SidecarBackupSeriesContextResponseBody,
 };
-use arkret_wire::{AccountId, MlsWelcomeRecipientEndpoint};
+use arkret_wire::{AccountId, EndpointId};
 use chrono::{DateTime, Utc};
 
 use super::{ContentRootVault, rejected};
 use crate::Result;
 
-pub fn seal_agent_sidecar_root(
+pub fn seal_sidecar_root(
     prepared: &SidecarBackupSeriesContextResponseBody,
     root: &ContentRootBackupEntry,
     producer: &ContentEndpoint,
@@ -26,7 +26,7 @@ pub fn seal_agent_sidecar_root(
         .actor_id
         .as_account_id()
         .ok_or_else(|| rejected("expected Agent Account"))?;
-    let MlsWelcomeRecipientEndpoint::AgentRuntime {
+    let EndpointId::AgentRuntime {
         verification_method,
     } = &producer.endpoint
     else {
