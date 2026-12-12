@@ -30,6 +30,45 @@ fn fixture() -> (
 }
 
 #[tokio::test]
+async fn recovered_capture_segment_reopens_at_its_signed_start_and_call_epoch() {
+    use arkret_models_crypto::{
+        CallCaptureSegmentDek, CallCaptureSegmentKey, CallCaptureSegmentKeyKind,
+        EncryptedAttachmentGroupStateRef, RecordingCaptureKind,
+    };
+    let (_, _, producer, _) = fixture();
+    let store = MemorySecureKeyStore::default();
+    let segment = CallCaptureSegmentKey {
+        item_kind: CallCaptureSegmentKeyKind::CallCaptureSegmentKey,
+        sidecar_id: arkret_wire::SidecarId::from_event_id(&EventId::from_digest(
+            arkret_canonical::DigestSuite::Sha256,
+            [1; 32],
+        )),
+        call_id: arkret_wire::CallId::from_event_id(&EventId::from_digest(
+            arkret_canonical::DigestSuite::Sha256,
+            [2; 32],
+        )),
+        recording_id: arkret_wire::CallRecordingId::new("capture-1").unwrap(),
+        capture_kind: RecordingCaptureKind::Recording,
+        start_event_ref: EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [3; 32]),
+        call_group_state_ref: EncryptedAttachmentGroupStateRef::Event(EventId::from_digest(
+            arkret_canonical::DigestSuite::Sha256,
+            [4; 32],
+        )),
+        sealed_dek_base64url: CallCaptureSegmentDek::new([5; 32]),
+    };
+    let vault = ContentRootVault::new(&store, &producer.actor_id, &producer.endpoint);
+    vault.retain_capture_segment(&segment).await.unwrap();
+    let reopened = ContentRootVault::new(&store, &producer.actor_id, &producer.endpoint);
+    assert_eq!(
+        reopened
+            .capture_segment(&segment.coordinates())
+            .await
+            .unwrap(),
+        Some(segment)
+    );
+}
+
+#[tokio::test]
 async fn recovery_blob_reopen_checks_the_original_address_and_endpoint() {
     let (_, _, producer, _) = fixture();
     let store = MemorySecureKeyStore::default();

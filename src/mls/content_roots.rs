@@ -32,6 +32,7 @@ pub fn is_content_root_vault_key(key: &str) -> bool {
         "content-history-blob/v1/",
         "content-history-checkpoint/v1/",
         "content-salt/v1/",
+        "call-capture-segment/v1/",
     ]
     .iter()
     .any(|prefix| key.starts_with(prefix) || key.contains(&format!(".{prefix}")))
@@ -364,6 +365,38 @@ impl<'a> ContentRootVault<'a> {
             ));
         }
         Ok(())
+    }
+
+    /// Segment keys use their signed capture coordinates and never enter root state.
+    pub async fn retain_capture_segment(
+        &self,
+        segment: &arkret_models_crypto::CallCaptureSegmentKey,
+    ) -> Result<()> {
+        let key = self.key("call-capture-segment", segment.coordinates())?;
+        let bytes = Zeroizing::new(serde_json::to_vec(segment)?);
+        self.retain_recovery_bytes(&key, &bytes).await
+    }
+
+    pub async fn capture_segment(
+        &self,
+        coords: &arkret_models_crypto::CallCaptureSegmentCoordinates,
+    ) -> Result<Option<arkret_models_crypto::CallCaptureSegmentKey>> {
+        let key = self.key("call-capture-segment", coords)?;
+        let Some(bytes) = self
+            .store
+            .read_secret_bytes_durable(&key)
+            .await
+            .map_err(rejected)?
+        else {
+            return Ok(None);
+        };
+        let segment: arkret_models_crypto::CallCaptureSegmentKey = serde_json::from_slice(&bytes)?;
+        if &segment.coordinates() != coords {
+            return Err(rejected(
+                "capture coordinates differ from the recovered segment",
+            ));
+        }
+        Ok(Some(segment))
     }
 
     /// Retain only authenticated R and its public context, never an MLS private

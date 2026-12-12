@@ -160,7 +160,8 @@ mod tests {
             },
             contents: vec![SecretStorageContentIndex {
                 item_kind: SecretStorageItemKind::MlsAccountSecret,
-                secret_id: "account-secret".to_owned(),
+                capture_segment: None,
+                secret_id: Some("account-secret".to_owned()),
                 root_ref: None,
                 root_context: None,
             }],

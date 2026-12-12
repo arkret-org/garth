@@ -315,7 +315,8 @@ async fn mnemonic_root_import_checks_original_signers_and_keeps_only_selected_hi
             .iter()
             .map(|entry| SecretStorageContentIndex {
                 item_kind: SecretStorageItemKind::ContentEpochRoot,
-                secret_id: entry.secret_id.clone(),
+                capture_segment: None,
+                secret_id: Some(entry.secret_id.clone()),
                 root_context: Some(entry.root_context.clone()),
                 root_ref: Some(entry.root_ref.clone()),
             })
