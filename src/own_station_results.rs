@@ -318,6 +318,24 @@ impl OwnStationReplica {
             base,
         )
         .await?;
+        // Bind the snapshot definition to its exact creation even when replay
+        // starts beyond position zero using a locally admitted prefix.
+        let (creation, _) = frozen.sidecar_history_definition()?;
+        if retained.is_none() {
+            let Some(CommittedEventView::Full(original)) = pages
+                .first()
+                .map(OwnStationScanPage::rows)
+                .transpose()?
+                .and_then(|rows| rows.first())
+            else {
+                return Err(protocol("private history has no disclosed creation"));
+            };
+            frozen
+                .validate_sidecar_history_create(original)
+                .map_err(|error| protocol(&error.to_string()))?;
+        } else {
+            read_sidecar_history_create(client, snapshot, &creation).await?;
+        }
         if recovered.complete_sidecar_head(client, stream)? != Some(cap) {
             return Err(protocol(
                 "Sidecar history is not a fully disclosed native prefix at current",
