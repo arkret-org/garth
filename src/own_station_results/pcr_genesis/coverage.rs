@@ -176,11 +176,31 @@ impl OwnStationHumanPcrGenesis {
         }
         let cut = before.pcr_cut.clone();
         let replacement = before.replacement.clone();
-        let account = self.account()?;
+        let policies = self.recovery_policies_through(&cut).await?;
         let http = self.source.http_client()?;
-        let mut after = None;
+        let final_status = http.self_mls_content_recovery(authorization).await?;
+        self.check()?;
+        final_status.validate_for_episode(authorization, &replacement, &cut, Some(&before))?;
+        let (reference, frozen) =
+            super::super::read_prepared_recovery_inventory(&self.source, &final_status).await?;
+        self.check()?;
+        Ok(Some(HumanPcrCoverage {
+            inventory: frozen,
+            inventory_blob_ref: reference,
+            cut,
+            policies,
+        }))
+    }
+
+    pub(super) async fn recovery_policies_through(
+        &self,
+        cut: &CommittedEventRef,
+    ) -> Result<std::collections::HashMap<RecoveryPolicyRef, EventId>> {
+        let account = self.account()?;
+        let mut previous: Option<arkret_wire::StreamCommit> = None;
         let mut policies = std::collections::HashMap::new();
-        while after != Some(cut.stream_position) {
+        loop {
+            let after = previous.as_ref().map(|commit| commit.stream_position);
             let remaining = after.map_or_else(
                 || cut.stream_position.saturating_add(1),
                 |p| cut.stream_position - p,
@@ -193,8 +213,18 @@ impl OwnStationHumanPcrGenesis {
             let reply = self.source.scan_commit_stream(&request).await?;
             self.check()?;
             let rows = &reply.value()?.committed_events;
-            if rows.is_empty() {
+            let Some((first, last)) = rows.first().zip(rows.last()) else {
                 return Err(protocol("PCR scan ended before its native replacement cut"));
+            };
+            // The SDK checks continuity inside each response. An ordinary
+            // scan may resume at a newer readable floor, but PCR recovery needs
+            // the entire registered prefix and the exact preceding commit.
+            if let Some(prior) = previous.as_ref() {
+                first.commit().validate_successor_of(prior)?;
+            } else if first.commit().stream_position != 0 {
+                return Err(protocol(
+                    "PCR recovery must start at the registered creation",
+                ));
             }
             for row in rows {
                 let CommittedEventView::Full(full) = row else {
@@ -234,21 +264,18 @@ impl OwnStationHumanPcrGenesis {
                 {
                     return Err(protocol("PCR has ambiguous recovery policy originals"));
                 }
-                after = Some(full.commit.stream_position);
             }
             reply.value()?;
+            if last.commit().stream_position >= cut.stream_position {
+                if !cut.matches(last) {
+                    return Err(protocol(
+                        "PCR original differs from the fixed replacement cut",
+                    ));
+                }
+                break;
+            }
+            previous = Some(last.commit().clone());
         }
-        let final_status = http.self_mls_content_recovery(authorization).await?;
-        self.check()?;
-        final_status.validate_for_episode(authorization, &replacement, &cut, Some(&before))?;
-        let (reference, frozen) =
-            super::super::read_prepared_recovery_inventory(&self.source, &final_status).await?;
-        self.check()?;
-        Ok(Some(HumanPcrCoverage {
-            inventory: frozen,
-            inventory_blob_ref: reference,
-            cut,
-            policies,
-        }))
+        Ok(policies)
     }
 }

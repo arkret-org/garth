@@ -150,6 +150,59 @@ fn successor(f: &HumanPcrOriginalsFixture, foreign: &str) -> arkret_wire::Event 
 }
 
 #[tokio::test]
+async fn control_history_joins_the_registered_pair_to_an_exact_successor_on_the_next_page() {
+    let f = fixture();
+    let pair = founding(&f);
+    let next = original(
+        &f,
+        successor(&f, "none"),
+        2,
+        Some(pair[1].commit.commit_id.clone()),
+    );
+    let reference = |row: &CommittedEventFullView| CommittedEventRef {
+        event_id: row.event.event_id.clone(),
+        commit_id: row.commit.commit_id.clone(),
+        stream_ref: row.commit.stream_ref.clone(),
+        stream_position: row.commit.stream_position,
+    };
+    let cut = reference(&next);
+    let key = ResolvedSignerKey {
+        public_key_base64url: arkret_wire::Base64UrlString::new(
+            arkret_canonical::base64url_encode(f.device_signing_key.verifying_key().as_bytes()),
+        )
+        .unwrap(),
+        authorization_ref: reference(&pair[1]),
+        revision: CurrentRevision {
+            commit_id: pair[1].commit.commit_id.clone(),
+            stream_position: 1,
+        },
+        governance_generation: 0,
+    };
+    let mut bodies = setup(&f, &pair);
+    bodies.push(scan(&pair, &pair));
+    let mut last = scan(&[next], &pair);
+    last["truncated"] = json!(false);
+    bodies.push(last);
+    bodies.push(json!({"__signer_key":key,"__expected_native_target":cut}));
+    let (source, server, _) =
+        observed_client_for_account(bodies, f.account.clone(), Arc::new(AtomicBool::new(true)));
+    let current = source
+        .current_principal(&principal_request(&f))
+        .await
+        .unwrap();
+    let pcr = read_own_station_human_pcr_genesis(&source, current)
+        .await
+        .unwrap();
+    assert!(
+        pcr.recovery_policies_through(&cut)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    server.join().unwrap();
+}
+
+#[tokio::test]
 async fn registered_human_pcr_history_verifies_originals_without_old_private_state() {
     for refusal in [
         "none",
