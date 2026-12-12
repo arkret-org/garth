@@ -2030,9 +2030,9 @@ pub async fn read_call_create(
     scope: &arkret_wire::ScopeRef,
     call: &arkret_wire::CallId,
 ) -> Result<BoundOwnStationResponse<EventId, CommittedEventView>> {
-    let arkret_wire::ScopeRef::Realm { realm_id } = scope else {
-        return Err(protocol("Call requires an ordinary Realm scope"));
-    };
+    scope
+        .validate_chat()
+        .map_err(|e| protocol(&e.to_string()))?;
     let event_id =
         EventId::from_digest(call.digest_suite_code().digest_suite(), call.digest_bytes());
     let response = client.committed_event_get(&event_id).await?;
@@ -2042,7 +2042,24 @@ pub async fn read_call_create(
             "accepted CallCreate GET is not its requested original",
         ));
     }
-    let genesis = read_collaboration_realm_genesis(client, realm_id).await?;
+    let genesis = match scope {
+        arkret_wire::ScopeRef::Realm { realm_id } => {
+            Some(read_collaboration_realm_genesis(client, realm_id).await?)
+        }
+        arkret_wire::ScopeRef::Sidecar { .. } => {
+            let snapshot = client.snapshot_head(&reference.stream_ref).await?;
+            consume_bound_snapshot(&snapshot, &reference.stream_ref)?;
+            let (create, _) = snapshot
+                .value()?
+                .sidecar_history_definition()
+                .map_err(|e| protocol(&e.to_string()))?;
+            read_sidecar_history_create(client, &snapshot, &create)
+                .await?
+                .full()?;
+            None
+        }
+        _ => return Err(protocol("Call parent has no chat stream")),
+    };
     let request = StreamScanRequestBody {
         stream_ref: reference.stream_ref.clone(),
         direction: StreamScanDirection::Before(Some(
@@ -2066,7 +2083,9 @@ pub async fn read_call_create(
             "accepted CallCreate GET differs from its exact stream original",
         ));
     }
-    genesis.value()?;
+    if let Some(genesis) = genesis {
+        genesis.value()?;
+    }
     client.check_session()?;
     response.value()?;
     Ok(response)
@@ -2088,20 +2107,16 @@ fn call_create_reference(
     scope: &arkret_wire::ScopeRef,
     event_id: &EventId,
 ) -> Result<CommittedEventRef> {
-    let arkret_wire::ScopeRef::Realm { realm_id } = scope else {
-        return Err(protocol("Call requires an ordinary Realm scope"));
-    };
+    scope
+        .validate_chat()
+        .map_err(|e| protocol(&e.to_string()))?;
     let CommittedEventView::Full(full) = row else {
         return Err(protocol("accepted CallCreate is withheld"));
     };
-    let stream_ref = StreamRef::Realm {
-        realm_id: realm_id.clone(),
-    };
+    let stream_ref = StreamRef::from_scope(scope, None).map_err(|e| protocol(&e.to_string()))?;
     if full.event.kind != arkret_wire::EventKind::CallCreate
         || full.event.event_id != *event_id
-        || full.event.realm_id().as_ref() != Some(realm_id)
         || full.event.scope_ref != *scope
-        || full.commit.realm_id() != Some(realm_id)
         || full.commit.event_ref != *event_id
         || full.commit.stream_ref != stream_ref
     {
