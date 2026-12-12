@@ -8,8 +8,9 @@
 //! on an unrecoverable authorization failure.
 
 use std::future::Future;
-use std::sync::Arc;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use arkret_models_collaboration::sync_frames::account_subscribe::{
@@ -77,6 +78,54 @@ impl SyncLoopControl {
     }
 }
 
+// One seed per host lifetime. No credentials or durable storage are involved.
+static HOST_SEED: LazyLock<u64> = LazyLock::new(|| {
+    let mut seed = [0; 8];
+    if getrandom::fill(&mut seed).is_err() {
+        // Jitter is not a security boundary. Keep a per-instance fallback.
+        use std::hash::{BuildHasher, RandomState};
+        return RandomState::new().build_hasher().finish();
+    }
+    u64::from_le_bytes(seed)
+});
+
+/// Independent reconnect ladders for long-lived subscriptions. This never
+/// charges an HTTP request retry budget or advances a subscription cursor.
+#[derive(Clone, Copy, Hash)]
+pub enum ReconnectScope<'a> {
+    Account(&'a arkret_wire::DeviceId),
+    Realm(&'a arkret_wire::RealmId),
+    Signal(&'a arkret_wire::DeviceId),
+    WebSocket(&'a str),
+}
+
+impl ReconnectScope<'_> {
+    #[must_use]
+    pub fn schedule(self) -> RetrySchedule {
+        self.schedule_with(RunOptions::default())
+    }
+
+    #[must_use]
+    pub fn schedule_with(self, options: RunOptions) -> RetrySchedule {
+        let mut hasher = DefaultHasher::new();
+        options.jitter_seed.hash(&mut hasher);
+        self.hash(&mut hasher);
+        RetrySchedule::new(options.min_backoff, options.max_backoff)
+            .with_jitter(options.jitter_ratio, hasher.finish())
+    }
+}
+
+impl Error {
+    /// The advertised wait is a floor, independent of the local retry step.
+    pub fn reconnect_hint(&self) -> Option<Duration> {
+        let millis = match self {
+            Self::Api { error, .. } => error.retry_after_ms(),
+            _ => None,
+        };
+        millis.map(Duration::from_millis)
+    }
+}
+
 /// Backoff and heartbeat knobs for the resilient run loops.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RunOptions {
@@ -102,7 +151,7 @@ impl Default for RunOptions {
             min_backoff: arkret_retry::SPEC_INITIAL_DELAY,
             max_backoff: arkret_retry::SPEC_MAX_DELAY,
             jitter_ratio: arkret_retry::SPEC_JITTER_RATIO,
-            jitter_seed: 0x5EED_0BAC_C0FF_1E55,
+            jitter_seed: *HOST_SEED,
         }
     }
 }
@@ -215,6 +264,12 @@ fn transition(
     result: Result<AccountSubscribeReadAction>,
     committed: Option<&AccountCursorCheckpoint>,
 ) -> Result<Step> {
+    let result = match result {
+        Err(Error::AccountStreamInterrupt(control)) => {
+            crate::subscription::reconnect_action(control)
+        }
+        other => other,
+    };
     match result {
         Ok(AccountSubscribeReadAction::Batch(batch)) => {
             let mut station_cas = committed.map(|c| c.station_cas.clone()).unwrap_or_default();
@@ -312,6 +367,7 @@ where
             provider,
             scope.clone(),
             Some(options),
+            || true,
             async || Ok(()),
             async |batch: &AccountSubscribeBatch,
                    initial: bool,
@@ -351,15 +407,22 @@ where
         provider: &TP,
         scope: CursorScope,
         managed: Option<RunOptions>,
+        demand_active: impl Fn() -> bool,
         reset: impl AsyncFn() -> Result<()>,
         commit: impl AsyncFn(&AccountSubscribeBatch, bool, AccountCursorCheckpoint, &C) -> RunResult<()>,
     ) -> RunResult<RunStopReason>
     where
         TP::Transport: AccountSubscribeTransport,
     {
-        let options = managed.unwrap_or_default();
-        let mut backoff = RetrySchedule::new(options.min_backoff, options.max_backoff)
-            .with_jitter(options.jitter_ratio, options.jitter_seed);
+        let CursorScope::Account { device_id, .. } = &scope else {
+            return Err(fail(
+                provider,
+                RunErrorClass::InvalidConfiguration,
+                Error::Protocol("Account subscription requires an Account cursor".into()),
+            ));
+        };
+        let mut backoff =
+            ReconnectScope::Account(device_id).schedule_with(managed.unwrap_or_default());
         let store_failure = |e| fail(provider, RunErrorClass::StoreFailure, e);
         let mut committed = self
             .cursors
@@ -374,14 +437,20 @@ where
             if self.control.is_cancelled() {
                 return Ok(stop(provider, RunStopReason::Cancelled));
             }
-            if !provider.is_active() {
+            if !provider.is_active() || !demand_active() {
                 return Ok(stop(provider, RunStopReason::LifecycleEnded));
             }
             provider.observe(RunEvent::Connecting);
             let transport = match provider.provide().await {
                 Ok(transport) => transport,
                 Err(error) if is_retryable(&error) => {
-                    if let Some(reason) = self.backoff(provider, backoff.next_delay()).await {
+                    if let Some(reason) = self
+                        .backoff(
+                            provider,
+                            backoff.next_delay_with_hint(error.reconnect_hint()),
+                        )
+                        .await
+                    {
                         return Ok(stop(provider, reason));
                     }
                     continue;
@@ -491,10 +560,14 @@ where
                     }
                     return Ok(stop(provider, RunStopReason::Unauthorized));
                 }
-                Err(error) if managed.is_some() && is_retryable(&error) => None,
+                Err(error) if managed.is_some() && is_retryable(&error) => {
+                    hint = error.reconnect_hint();
+                    None
+                }
                 Err(error) => return Err(fail(provider, classify_error(&error), error)),
             };
             if let Some(error) = retry {
+                hint = hint.max(error.reconnect_hint());
                 if retries == 3 {
                     return Err(fail(provider, RunErrorClass::RetryableTransport, error));
                 }
@@ -700,6 +773,81 @@ mod tests {
         async fn project(&self, _batch: Vec<ClientEvent>) -> Result<()> {
             self.calls.set(self.calls.get() + 1);
             Ok(())
+        }
+    }
+
+    #[test]
+    fn reconnect_account_control_keeps_the_hint_on_both_transports() {
+        let control = AccountStreamInterrupt::Dropped {
+            cursor: "ak:cursor:resume".into(),
+            reconnect_after_ms: Some(120_000),
+        };
+        for result in [
+            crate::subscription::reconnect_action(control.clone()),
+            Err(Error::AccountStreamInterrupt(control)),
+        ] {
+            let Step::Reconnect(Some(cursor), delay) = transition(result, None).unwrap() else {
+                panic!("missing resume")
+            };
+            assert_eq!(cursor, "ak:cursor:resume");
+            assert_eq!(delay, Duration::from_secs(120));
+        }
+        let resync = AccountStreamInterrupt::ResyncRequired {
+            reconnect_after_ms: Some(90_000),
+        };
+        assert!(
+            matches!(transition(Err(Error::AccountStreamInterrupt(resync)), None), Ok(Step::Reset(_, Some(delay))) if delay == Duration::from_secs(90))
+        );
+    }
+
+    #[test]
+    fn reconnect_schedules_repeat_by_host_spread_by_scope_and_preserve_server_floors() {
+        let CursorScope::Account { device_id, .. } = scope() else {
+            unreachable!()
+        };
+        let realm =
+            arkret_wire::RealmId::new("ak:realm:AdkQ-RmB1a8zyc52yl9GWAsodQ_EUle1WAVZqbO7pc19")
+                .unwrap();
+        let problem = Error::Api {
+            status: 429,
+            error: Box::new(
+                Problem::new("rate_limited", 429, "busy").with_retry_after_ms(Some(120_000)),
+            ),
+        };
+        let mut channels = std::collections::BTreeSet::new();
+        for channel in [
+            ReconnectScope::Account(&device_id),
+            ReconnectScope::Realm(&realm),
+            ReconnectScope::Signal(&device_id),
+            ReconnectScope::WebSocket("host"),
+        ] {
+            let schedule = |seed| {
+                channel.schedule_with(RunOptions {
+                    jitter_seed: seed,
+                    ..RunOptions::default()
+                })
+            };
+            let delays = |seed| {
+                let mut ladder = schedule(seed);
+                std::array::from_fn::<_, 8, _>(|_| ladder.next_delay())
+            };
+            let sample = delays(42);
+            assert_eq!(sample, delays(42));
+            assert!(channels.insert(sample));
+            let first = (0..64)
+                .map(|seed| schedule(seed).next_delay().as_millis())
+                .collect::<std::collections::BTreeSet<_>>();
+            assert!(first.len() >= 32);
+            for (index, delay) in sample.into_iter().enumerate() {
+                let base = Duration::from_secs((1 << index).min(60));
+                assert!((base..=base.mul_f64(1.2)).contains(&delay));
+            }
+            let mut retry = schedule(42);
+            assert_eq!(
+                retry.next_delay_with_hint(problem.reconnect_hint()),
+                Duration::from_secs(120)
+            );
+            assert_eq!(retry.next_delay_with_hint(Some(Duration::ZERO)), sample[1]);
         }
     }
 

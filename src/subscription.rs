@@ -5,7 +5,8 @@ use std::future::Future;
 use std::time::Duration;
 
 use arkret_models_collaboration::sync_frames::account_subscribe::{
-    AccountSubscribeBatch, AccountSubscribeParameters, AccountSubscribeReadAction,
+    AccountStreamInterrupt, AccountSubscribeBatch, AccountSubscribeParameters,
+    AccountSubscribeReadAction,
 };
 use arkret_wire::{ActorId, DeviceId, DidCoreId};
 
@@ -28,32 +29,39 @@ impl AccountSubscribeTransport for arkret_http_client::Client {
         match self.account_subscribe_batch(request).await {
             Ok(batch) => Ok(AccountSubscribeReadAction::Batch(batch)),
             Err(arkret_http_client::Error::AccountStreamInterrupt(interrupt)) => {
-                use arkret_models_collaboration::sync_frames::account_subscribe::AccountStreamInterrupt;
-                match interrupt {
-                    AccountStreamInterrupt::Dropped {
-                        cursor,
-                        reconnect_after_ms,
-                    } => Ok(AccountSubscribeReadAction::ReconnectAfter {
-                        reconnect_after_ms: reconnect_after_ms.unwrap_or(5_000),
-                        reconnect_cursor: Some(cursor),
-                        reason: None,
-                        reset_cursor: false,
-                    }),
-                    AccountStreamInterrupt::ResyncRequired { reconnect_after_ms } => {
-                        Ok(AccountSubscribeReadAction::ReconnectAfter {
-                            reconnect_after_ms: reconnect_after_ms.unwrap_or(5_000),
-                            reconnect_cursor: None,
-                            reason: None,
-                            reset_cursor: true,
-                        })
-                    }
-                    AccountStreamInterrupt::Unauthorized => Err(
-                        crate::Error::AccountStreamInterrupt(AccountStreamInterrupt::Unauthorized),
-                    ),
-                }
+                reconnect_action(interrupt)
             }
             Err(error) => Err(error.into()),
         }
+    }
+}
+
+// Both HTTP and multiplexed transports use the same resume/reset and hint semantics.
+// A missing hint leaves the local jittered delay as the only floor.
+pub(crate) fn reconnect_action(
+    interrupt: AccountStreamInterrupt,
+) -> Result<AccountSubscribeReadAction> {
+    match interrupt {
+        AccountStreamInterrupt::Dropped {
+            cursor,
+            reconnect_after_ms,
+        } => Ok(AccountSubscribeReadAction::ReconnectAfter {
+            reconnect_after_ms: reconnect_after_ms.unwrap_or_default(),
+            reconnect_cursor: Some(cursor),
+            reason: None,
+            reset_cursor: false,
+        }),
+        AccountStreamInterrupt::ResyncRequired { reconnect_after_ms } => {
+            Ok(AccountSubscribeReadAction::ReconnectAfter {
+                reconnect_after_ms: reconnect_after_ms.unwrap_or_default(),
+                reconnect_cursor: None,
+                reason: None,
+                reset_cursor: true,
+            })
+        }
+        AccountStreamInterrupt::Unauthorized => Err(crate::Error::AccountStreamInterrupt(
+            AccountStreamInterrupt::Unauthorized,
+        )),
     }
 }
 
@@ -65,6 +73,11 @@ impl AccountSubscribeTransport for arkret_http_client::Client {
 /// satisfy that executor's `Send` bound at the spawn site; local UI state may
 /// instead remain on its single-thread executor without an unsafe wrapper.
 pub trait AccountBatchProjector {
+    /// Recheck session and navigation before opening even an internal retry.
+    fn is_active(&self) -> bool {
+        true
+    }
+
     /// Durably invalidate the Account baseline before requesting a fresh
     /// snapshot. This never resets Realm MLS state or device-message receipts.
     fn reset_baseline(&self) -> impl Future<Output = Result<()>> + '_ {
@@ -181,6 +194,7 @@ impl<E: Executor, C: CursorStore> AccountSubscription<E, C> {
                 },
                 scope.clone(),
                 None,
+                || projector.is_active(),
                 async || projector.reset_baseline().await,
                 async |batch, _, checkpoint, cursors| {
                     projector
@@ -730,6 +744,37 @@ mod tests {
             .await
             .unwrap();
         assert!(store.load(scope()).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn reconnect_does_not_reopen_a_retired_account_demand() {
+        struct Retiring<'a>(&'a ScriptedTransport);
+        impl AccountBatchProjector for Retiring<'_> {
+            fn is_active(&self) -> bool {
+                self.0.calls.load(Ordering::SeqCst) == 0
+            }
+            async fn project(&self, _: &AccountSubscribeBatch) -> Result<()> {
+                panic!("a retired demand cannot receive a batch");
+            }
+        }
+        let transport = ScriptedTransport::new(vec![AccountSubscribeReadAction::ReconnectAfter {
+            reconnect_after_ms: 60_000,
+            reconnect_cursor: None,
+            reason: None,
+            reset_cursor: false,
+        }]);
+        let sub = AccountSubscription::new(ImmediateExecutor, crate::MemoryStore::new());
+        sub.run(
+            &transport,
+            &Retiring(&transport),
+            None,
+            actor_id(),
+            device_id(),
+            AccountSubscribeParameters::default(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(transport.calls.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]

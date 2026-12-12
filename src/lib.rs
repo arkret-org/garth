@@ -118,8 +118,8 @@ pub use projection::{
 };
 pub use replica::{RealmReplica, StreamReplica, VerifiedFloorSnapshot, VerifiedScanPage};
 pub use run::{
-    AccountRunner, RunError, RunErrorClass, RunEvent, RunOptions, RunResult, RunStopReason,
-    SyncLoopControl, TransportProvider, classify_error,
+    AccountRunner, ReconnectScope, RunError, RunErrorClass, RunEvent, RunOptions, RunResult,
+    RunStopReason, SyncLoopControl, TransportProvider, classify_error,
 };
 pub use runtime_journey::{ParticipationAction, ParticipationAdmissionFacts};
 pub use security_transaction::{
