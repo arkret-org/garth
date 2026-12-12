@@ -13,7 +13,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use arkret_models_collaboration::sync_frames::account_subscribe::{
-    AccountStreamInterrupt, AccountSubscribeParameters, AccountSubscribeReadAction,
+    AccountStreamInterrupt, AccountSubscribeBatch, AccountSubscribeParameters,
+    AccountSubscribeReadAction,
 };
 use arkret_retry::RetrySchedule;
 
@@ -202,6 +203,67 @@ pub(crate) fn is_retryable(error: &Error) -> bool {
     )
 }
 
+// A candidate checkpoint stays private until projection and persistence succeed.
+enum Step {
+    Project(AccountSubscribeBatch, AccountCursorCheckpoint),
+    RetryCut(Error),
+    Reset(Error, Option<Duration>),
+    Reconnect(Option<String>, Duration),
+}
+
+fn transition(
+    result: Result<AccountSubscribeReadAction>,
+    committed: Option<&AccountCursorCheckpoint>,
+) -> Result<Step> {
+    match result {
+        Ok(AccountSubscribeReadAction::Batch(batch)) => {
+            let mut station_cas = committed.map(|c| c.station_cas.clone()).unwrap_or_default();
+            for frame in &batch.frames {
+                if let Err(error) = station_cas.apply_frame(frame) {
+                    return if crate::station_cas_projection::is_revision_integrity_error(&error) {
+                        Ok(Step::Reset(error, None))
+                    } else {
+                        Err(error)
+                    };
+                }
+            }
+            let checkpoint = AccountCursorCheckpoint {
+                cursor: batch.cursor.clone(),
+                station_cas,
+            };
+            Ok(Step::Project(batch, checkpoint))
+        }
+        Ok(AccountSubscribeReadAction::ReconnectAfter {
+            reconnect_after_ms,
+            reconnect_cursor,
+            reset_cursor,
+            ..
+        }) => {
+            let delay = Duration::from_millis(reconnect_after_ms);
+            if reset_cursor {
+                Ok(Step::Reset(
+                    Error::Protocol("repeated Account resync without a committed baseline".into()),
+                    Some(delay),
+                ))
+            } else {
+                Ok(Step::Reconnect(reconnect_cursor, delay))
+            }
+        }
+        Err(error) if error.is_revision_stale() => {
+            error.validate_account_stale_continuation(committed.map(|c| c.cursor.as_str()))?;
+            Ok(Step::RetryCut(error))
+        }
+        Err(error) if error.is_stream_interruption() => Ok(Step::RetryCut(error)),
+        Err(error)
+            if error.is_invalid_cursor()
+                && classify_error(&error) != RunErrorClass::Unauthorized =>
+        {
+            Ok(Step::Reset(error, None))
+        }
+        Err(error) => Err(error),
+    }
+}
+
 /// Resilient account-aggregate run loop.
 #[derive(Clone, Debug)]
 pub struct AccountRunner<E, C> {
@@ -246,19 +308,68 @@ where
         TP::Transport: AccountSubscribeTransport,
         P: ClientProjector + ?Sized,
     {
+        self.drive(
+            provider,
+            scope.clone(),
+            Some(options),
+            async || Ok(()),
+            async |batch: &AccountSubscribeBatch,
+                   initial: bool,
+                   checkpoint: AccountCursorCheckpoint,
+                   cursors: &C| {
+                let events =
+                    account_batch_to_client_events(batch, initial).map_err(|source| RunError {
+                        class: RunErrorClass::ProtocolViolation,
+                        source,
+                    })?;
+                let atomic = projector
+                    .project_checkpointed(events, scope.clone(), checkpoint.clone())
+                    .await
+                    .map_err(|source| RunError {
+                        class: RunErrorClass::ProjectorFailure,
+                        source,
+                    })?;
+                if !atomic {
+                    cursors
+                        .save_account_checkpoint(scope.clone(), checkpoint)
+                        .await
+                        .map_err(|source| RunError {
+                            class: RunErrorClass::StoreFailure,
+                            source,
+                        })?;
+                }
+                Ok(())
+            },
+        )
+        .await
+    }
+
+    // A fixed transport leaves reauthentication and network retries to its host.
+    // Both entry points own the same checkpoint, replay and reset decisions.
+    pub(crate) async fn drive<TP: TransportProvider>(
+        &self,
+        provider: &TP,
+        scope: CursorScope,
+        managed: Option<RunOptions>,
+        reset: impl AsyncFn() -> Result<()>,
+        commit: impl AsyncFn(&AccountSubscribeBatch, bool, AccountCursorCheckpoint, &C) -> RunResult<()>,
+    ) -> RunResult<RunStopReason>
+    where
+        TP::Transport: AccountSubscribeTransport,
+    {
+        let options = managed.unwrap_or_default();
         let mut backoff = RetrySchedule::new(options.min_backoff, options.max_backoff)
             .with_jitter(options.jitter_ratio, options.jitter_seed);
-        let checkpoint = self
+        let store_failure = |e| fail(provider, RunErrorClass::StoreFailure, e);
+        let mut committed = self
             .cursors
             .load_account_checkpoint(scope.clone())
             .await
-            .map_err(|error| fail(provider, RunErrorClass::StoreFailure, error))?;
-        let (mut after, mut station_cas) = checkpoint.map_or_else(
-            || (None, crate::StationCasProjection::default()),
-            |checkpoint| (Some(checkpoint.cursor), checkpoint.station_cas),
-        );
-        let mut revision_stale_retries = 0;
-
+            .map_err(store_failure)?;
+        let mut pending: Option<AccountSubscribeParameters> = None;
+        let mut installed_filter = None;
+        let mut retries = 0;
+        let mut reset_pending = false;
         loop {
             if self.control.is_cancelled() {
                 return Ok(stop(provider, RunStopReason::Cancelled));
@@ -268,11 +379,7 @@ where
             }
             provider.observe(RunEvent::Connecting);
             let transport = match provider.provide().await {
-                Ok(transport) => {
-                    provider.observe(RunEvent::Online);
-                    backoff.reset();
-                    transport
-                }
+                Ok(transport) => transport,
                 Err(error) if is_retryable(&error) => {
                     if let Some(reason) = self.backoff(provider, backoff.next_delay()).await {
                         return Ok(stop(provider, reason));
@@ -281,133 +388,123 @@ where
                 }
                 Err(error) => return Err(fail(provider, classify_error(&error), error)),
             };
-
-            let initial_catchup = after.is_none();
-            let request = provider
-                .account_request(after.clone())
-                .map_err(|error| fail(provider, classify_error(&error), error))?;
-            request
-                .validate()
-                .map_err(|error| fail(provider, RunErrorClass::ProtocolViolation, error.into()))?;
-
-            match transport.subscribe(&request).await {
-                Ok(AccountSubscribeReadAction::Batch(batch)) => {
-                    let mut next_station_cas = station_cas.clone();
-                    if initial_catchup {
-                        next_station_cas.reset_for_initial_sync();
-                    }
-                    if let Err(error) = batch
-                        .frames
-                        .iter()
-                        .try_for_each(|frame| next_station_cas.apply_frame(frame).map(|_| ()))
-                    {
-                        if crate::station_cas_projection::is_revision_integrity_error(&error) {
-                            provider.observe(RunEvent::CursorReset);
-                            self.cursors.clear(scope.clone()).await.map_err(|error| {
-                                fail(provider, RunErrorClass::StoreFailure, error)
-                            })?;
-                            after = None;
-                            station_cas.reset_for_initial_sync();
+            provider.observe(RunEvent::Online);
+            // Keep the exact demand across retries, including a pending replacement.
+            if pending.is_none() {
+                let after = committed.as_ref().map(|c| c.cursor.clone());
+                let mut request = provider
+                    .account_request(after.clone())
+                    .map_err(|e| fail(provider, classify_error(&e), e))?;
+                request.catchup = Some(after.is_none());
+                request.after = after;
+                if request.after.is_none() || installed_filter.as_ref() == Some(&request.filter) {
+                    request.replace_filter = None;
+                }
+                request
+                    .validate()
+                    .map_err(|e| fail(provider, RunErrorClass::ProtocolViolation, e.into()))?;
+                pending = Some(request);
+            }
+            let request = pending.as_ref().expect("validated request");
+            let step = transition(transport.subscribe(request).await, committed.as_ref());
+            let mut hint = None;
+            let retry = match step {
+                Ok(Step::Project(batch, next)) => {
+                    match commit(&batch, committed.is_none(), next.clone(), &self.cursors).await {
+                        Ok(()) => {
+                            let progress = committed.as_ref() != Some(&next);
+                            committed = Some(next);
+                            installed_filter = Some(request.filter.clone());
+                            pending = None;
+                            provider.observe(RunEvent::Checkpointed);
+                            if progress {
+                                retries = 0;
+                                reset_pending = false;
+                                backoff.reset();
+                            }
+                            if let Some(options) = managed
+                                && let Some(reason) = self.wait(provider, options.beat).await
+                            {
+                                return Ok(stop(provider, reason));
+                            }
                             continue;
                         }
+                        Err(error)
+                            if error.class == RunErrorClass::ProjectorFailure
+                                && error.source.is_stream_interruption() =>
+                        {
+                            Some(error.source)
+                        }
+                        Err(error) => return Err(fail(provider, error.class, error.source)),
+                    }
+                }
+                Ok(Step::RetryCut(error)) => Some(error),
+                Ok(Step::Reset(error, delay)) => {
+                    if reset_pending {
                         return Err(fail(provider, RunErrorClass::ProtocolViolation, error));
                     }
-                    let events = account_batch_to_client_events(&batch, initial_catchup)
-                        .map_err(|error| fail(provider, RunErrorClass::ProtocolViolation, error))?;
-                    let checkpoint = AccountCursorCheckpoint {
-                        cursor: batch.cursor.clone(),
-                        station_cas: next_station_cas.clone(),
-                    };
-                    let checkpointed = projector
-                        .project_checkpointed(events, scope.clone(), checkpoint.clone())
+                    reset()
                         .await
-                        .map_err(|error| fail(provider, RunErrorClass::ProjectorFailure, error))?;
-                    if !checkpointed {
-                        self.cursors
-                            .save_account_checkpoint(scope.clone(), checkpoint)
-                            .await
-                            .map_err(|error| fail(provider, RunErrorClass::StoreFailure, error))?;
-                    }
-                    provider.observe(RunEvent::Checkpointed);
-                    revision_stale_retries = 0;
-                    station_cas = next_station_cas;
-                    after = Some(batch.cursor);
-                    if let Some(reason) = self.wait(provider, options.beat).await {
-                        return Ok(stop(provider, reason));
-                    }
-                }
-                Ok(AccountSubscribeReadAction::ReconnectAfter {
-                    reconnect_after_ms,
-                    reconnect_cursor,
-                    reset_cursor,
-                    ..
-                }) => {
-                    if reset_cursor {
-                        provider.observe(RunEvent::CursorReset);
-                        self.cursors
-                            .clear(scope.clone())
-                            .await
-                            .map_err(|error| fail(provider, RunErrorClass::StoreFailure, error))?;
-                        after = None;
-                        station_cas.reset_for_initial_sync();
-                    } else if let Some(cursor) = reconnect_cursor {
-                        self.cursors
-                            .save_account_checkpoint(
-                                scope.clone(),
-                                AccountCursorCheckpoint {
-                                    cursor: cursor.clone(),
-                                    station_cas: station_cas.clone(),
-                                },
-                            )
-                            .await
-                            .map_err(|error| fail(provider, RunErrorClass::StoreFailure, error))?;
-                        after = Some(cursor);
-                    }
-                    let delay = backoff
-                        .next_delay_with_hint(Some(Duration::from_millis(reconnect_after_ms)));
-                    if let Some(reason) = self.backoff(provider, delay).await {
-                        return Ok(stop(provider, reason));
-                    }
-                }
-                Err(error) if matches!(classify_error(&error), RunErrorClass::Unauthorized) => {
-                    provider.observe(RunEvent::Refreshing);
-                    match provider.recover_unauthorized().await {
-                        Ok(true) => continue,
-                        Ok(false) => return Ok(stop(provider, RunStopReason::Unauthorized)),
-                        Err(error) => {
-                            return Err(fail(provider, classify_error(&error), error));
-                        }
-                    }
-                }
-                Err(error) if error.is_invalid_cursor() => {
-                    provider.observe(RunEvent::CursorReset);
+                        .map_err(|e| fail(provider, RunErrorClass::ProjectorFailure, e))?;
                     self.cursors
                         .clear(scope.clone())
                         .await
-                        .map_err(|error| fail(provider, RunErrorClass::StoreFailure, error))?;
-                    after = None;
-                    if let Some(reason) = self.backoff(provider, backoff.next_delay()).await {
-                        return Ok(stop(provider, reason));
-                    }
+                        .map_err(store_failure)?;
+                    committed = None;
+                    installed_filter = None;
+                    reset_pending = true;
+                    pending = None;
+                    provider.observe(RunEvent::CursorReset);
+                    hint = delay;
+                    None
                 }
-                Err(error) if error.is_revision_stale() => {
-                    error
-                        .validate_account_stale_continuation(request.after.as_deref())
-                        .map_err(|error| fail(provider, RunErrorClass::ProtocolViolation, error))?;
-                    if revision_stale_retries == 3 {
-                        return Err(fail(provider, RunErrorClass::RetryableTransport, error));
+                Ok(Step::Reconnect(cursor, delay)) => {
+                    if let Some(cursor) = cursor {
+                        let checkpoint = AccountCursorCheckpoint {
+                            cursor,
+                            station_cas: committed
+                                .as_ref()
+                                .map(|c| c.station_cas.clone())
+                                .unwrap_or_default(),
+                        };
+                        self.cursors
+                            .save_account_checkpoint(scope.clone(), checkpoint.clone())
+                            .await
+                            .map_err(store_failure)?;
+                        committed = Some(checkpoint);
+                        pending = None;
                     }
-                    revision_stale_retries += 1;
-                    if let Some(reason) = self.backoff(provider, backoff.next_delay()).await {
-                        return Ok(stop(provider, reason));
-                    }
+                    hint = Some(delay);
+                    None
                 }
-                Err(error) if is_retryable(&error) => {
-                    if let Some(reason) = self.backoff(provider, backoff.next_delay()).await {
-                        return Ok(stop(provider, reason));
+                Err(error)
+                    if managed.is_some()
+                        && classify_error(&error) == RunErrorClass::Unauthorized =>
+                {
+                    provider.observe(RunEvent::Refreshing);
+                    if provider
+                        .recover_unauthorized()
+                        .await
+                        .map_err(|e| fail(provider, classify_error(&e), e))?
+                    {
+                        continue;
                     }
+                    return Ok(stop(provider, RunStopReason::Unauthorized));
                 }
+                Err(error) if managed.is_some() && is_retryable(&error) => None,
                 Err(error) => return Err(fail(provider, classify_error(&error), error)),
+            };
+            if let Some(error) = retry {
+                if retries == 3 {
+                    return Err(fail(provider, RunErrorClass::RetryableTransport, error));
+                }
+                retries += 1;
+            }
+            if let Some(reason) = self
+                .backoff(provider, backoff.next_delay_with_hint(hint))
+                .await
+            {
+                return Ok(stop(provider, reason));
             }
         }
     }
@@ -460,7 +557,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use arkret_models_collaboration::sync_frames::account_subscribe::{
-        AccountSubscribeBatch, AccountSubscribeFrame, AccountSubscribeFrameKind,
+        AccountSubscribeFrame, AccountSubscribeFrameKind,
     };
     use arkret_wire::Problem;
     use serde_json::json;
@@ -505,6 +602,7 @@ mod tests {
         observed: Mutex<Vec<RunEvent>>,
         recovered: AtomicUsize,
         recovers: bool,
+        demand: AccountSubscribeParameters,
         provides: AtomicUsize,
         requests: Arc<Mutex<Vec<AccountSubscribeParameters>>>,
     }
@@ -520,6 +618,7 @@ mod tests {
                 observed: Mutex::new(Vec::new()),
                 recovered: AtomicUsize::new(0),
                 recovers: false,
+                demand: Default::default(),
                 provides: AtomicUsize::new(0),
                 requests: Arc::new(Mutex::new(Vec::new())),
             }
@@ -543,6 +642,13 @@ mod tests {
             Ok(ScriptedTransport {
                 response: Mutex::new(next),
                 requests: self.requests.clone(),
+            })
+        }
+
+        fn account_request(&self, after: Option<String>) -> Result<AccountSubscribeParameters> {
+            Ok(AccountSubscribeParameters {
+                after,
+                ..self.demand.clone()
             })
         }
 
@@ -1099,5 +1205,271 @@ mod tests {
             assert_eq!(provider.requests.lock().unwrap().len(), 1);
             assert!(!provider.events().contains(&RunEvent::CursorReset));
         }
+    }
+
+    #[tokio::test]
+    async fn retry_ladder_survives_provision_and_reconnect_until_commit() {
+        let store = MemoryStore::new();
+        let runner = AccountRunner::new(ImmediateExecutor, store.clone());
+        let failure = || Err(Error::Http("subscribe offline".into()));
+        let provider = Provider::new(
+            runner.control(),
+            vec![
+                failure(),
+                failure(),
+                failure(),
+                Ok(AccountSubscribeReadAction::ReconnectAfter {
+                    reconnect_after_ms: 12_000,
+                    reconnect_cursor: Some("ak:cursor:resume".into()),
+                    reset_cursor: false,
+                    reason: None,
+                }),
+                failure(),
+                batch("ak:cursor:durable"),
+                failure(),
+            ],
+        );
+        runner
+            .run(
+                &provider,
+                &Projector::default(),
+                scope(),
+                RunOptions {
+                    jitter_ratio: 0.,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let waits: Vec<_> = provider
+            .events()
+            .into_iter()
+            .filter_map(|e| {
+                if let RunEvent::Backoff { delay } = e {
+                    Some(delay)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert_eq!(waits, [1, 2, 4, 12, 16, 1].map(Duration::from_secs));
+        assert_eq!(
+            store.load(scope()).await.unwrap().as_deref(),
+            Some("ak:cursor:durable")
+        );
+    }
+
+    fn bad_baseline() -> Result<AccountSubscribeReadAction> {
+        let AccountSubscribeReadAction::Batch(mut batch) =
+            station_cas_batch("ak:cursor:first", 2, false, true)?
+        else {
+            unreachable!()
+        };
+        let AccountSubscribeReadAction::Batch(second) =
+            station_cas_batch("ak:cursor:second", 1, true, false)?
+        else {
+            unreachable!()
+        };
+        batch.frames.extend(second.frames);
+        batch.cursor = second.cursor;
+        Ok(AccountSubscribeReadAction::Batch(batch))
+    }
+
+    #[tokio::test]
+    async fn recurring_broken_baseline_stops_before_projection() {
+        let store = MemoryStore::new();
+        let runner = AccountRunner::new(ImmediateExecutor, store.clone());
+        let provider = Provider::new(
+            runner.control(),
+            vec![
+                bad_baseline(),
+                bad_baseline(),
+                batch("ak:cursor:unexpected"),
+            ],
+        );
+        let projector = Projector::default();
+        let error = runner
+            .run(&provider, &projector, scope(), RunOptions::default())
+            .await
+            .unwrap_err();
+        assert_eq!(error.class, RunErrorClass::ProtocolViolation);
+        assert_eq!(provider.provides.load(Ordering::SeqCst), 2);
+        assert_eq!(projector.projected(), 0);
+        assert!(
+            store
+                .load_account_checkpoint(scope())
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            provider
+                .events()
+                .iter()
+                .filter(|e| matches!(e, RunEvent::Backoff { .. }))
+                .count(),
+            1
+        );
+    }
+
+    impl AccountSubscribeTransport for Provider {
+        async fn subscribe(
+            &self,
+            request: &AccountSubscribeParameters,
+        ) -> Result<AccountSubscribeReadAction> {
+            self.provide().await?.subscribe(request).await
+        }
+    }
+
+    #[derive(Clone, Debug, Default)]
+    struct Clock(Arc<Mutex<Vec<Duration>>>);
+    impl Executor for Clock {
+        async fn sleep(&self, duration: Duration) {
+            if !duration.is_zero() {
+                self.0.lock().unwrap().push(duration);
+            }
+        }
+    }
+
+    struct Interrupted {
+        calls: Cell<usize>,
+        cancel: crate::SubscriptionControl,
+    }
+    impl Interrupted {
+        fn attempt(&self) -> Result<()> {
+            self.calls.set(self.calls.get() + 1);
+            match self.calls.get() {
+                1 => Err(gap()),
+                3 => {
+                    self.cancel.cancel();
+                    Ok(())
+                }
+                _ => Ok(()),
+            }
+        }
+    }
+    fn gap() -> Error {
+        Error::StreamTailIncomplete {
+            stream_ref: arkret_wire::CommitStreamRef::Realm {
+                realm_id: arkret_wire::RealmId::from_event_id(&arkret_wire::EventId::from_digest(
+                    arkret_canonical::DigestSuite::Sha256,
+                    [7; 32],
+                )),
+            },
+        }
+    }
+    impl ClientProjector for Interrupted {
+        async fn project(&self, _: Vec<ClientEvent>) -> Result<()> {
+            self.attempt()
+        }
+    }
+    impl crate::AccountBatchProjector for Interrupted {
+        async fn project(&self, _: &AccountSubscribeBatch) -> Result<()> {
+            self.attempt()
+        }
+    }
+
+    #[tokio::test]
+    async fn both_entries_replay_the_same_demand_until_the_same_durable_cut() {
+        let mut traces = Vec::new();
+        for managed in [true, false] {
+            let clock = Clock::default();
+            let store = MemoryStore::new();
+            store
+                .save_account_checkpoint(
+                    scope(),
+                    AccountCursorCheckpoint {
+                        cursor: "ak:cursor:durable".into(),
+                        station_cas: Default::default(),
+                    },
+                )
+                .await
+                .unwrap();
+            let runner = AccountRunner::new(clock.clone(), store.clone());
+            let direct = crate::AccountSubscription::new(clock.clone(), store.clone());
+            let projector = Interrupted {
+                calls: Cell::new(0),
+                cancel: direct.control(),
+            };
+            let mut provider = Provider::new(
+                runner.control(),
+                vec![
+                    Err(gap()),
+                    Err(Error::Api {
+                        status: 409,
+                        error: Box::new(Problem::account_revision_stale(
+                            "behind",
+                            arkret_wire::AccountRevisionStaleProblemExtensions::new(
+                                "ak:cursor:durable",
+                            )
+                            .unwrap(),
+                        )),
+                    }),
+                    station_cas_batch("ak:cursor:discard", 9, false, false),
+                    station_cas_batch("ak:cursor:accepted", 2, false, false),
+                    station_cas_batch("ak:cursor:conflict", 2, true, false),
+                    station_cas_batch("ak:cursor:fresh", 1, false, true),
+                ],
+            );
+            provider.demand = AccountSubscribeParameters {
+                filter: Some(Default::default()),
+                replace_filter: Some(true),
+                ..Default::default()
+            };
+            if managed {
+                let reason = runner
+                    .run(
+                        &provider,
+                        &projector,
+                        scope(),
+                        RunOptions {
+                            beat: Duration::ZERO,
+                            ..Default::default()
+                        },
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(reason, RunStopReason::Cancelled);
+            } else {
+                direct
+                    .run(
+                        &provider,
+                        &projector,
+                        None,
+                        crate::test_fixtures::actor_id(),
+                        crate::test_fixtures::device_id(),
+                        provider.demand.clone(),
+                    )
+                    .await
+                    .unwrap();
+            }
+            let requests = provider.requests.lock().unwrap().clone();
+            assert_eq!(requests.len(), 6);
+            assert!(requests[..4].iter().all(|r| r == &requests[0]
+                && r.after.as_deref() == Some("ak:cursor:durable")
+                && r.replace_filter == Some(true)));
+            assert_eq!(requests[4].after.as_deref(), Some("ak:cursor:accepted"));
+            assert_eq!(requests[4].replace_filter, None);
+            assert_eq!(requests[5].after, None);
+            assert_eq!(requests[5].catchup, Some(true));
+            assert_eq!(requests[5].replace_filter, None);
+            let checkpoint = store
+                .load_account_checkpoint(scope())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(checkpoint.cursor, "ak:cursor:fresh");
+            assert_eq!(
+                checkpoint
+                    .station_cas
+                    .revision("ak.account.invite_delivery"),
+                Some(1)
+            );
+            assert_eq!(projector.calls.get(), 3);
+            let waits = clock.0.lock().unwrap().clone();
+            assert_eq!(waits.len(), 4);
+            traces.push((requests, checkpoint, waits));
+        }
+        assert_eq!(traces[0], traces[1]);
     }
 }

@@ -1,8 +1,7 @@
 //! Account-aggregate subscription runner.
 
 use std::future::Future;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(test)]
 use std::time::Duration;
 
 use arkret_models_collaboration::sync_frames::account_subscribe::{
@@ -96,15 +95,15 @@ pub trait AccountBatchProjector {
 }
 
 #[derive(Clone, Debug, Default)]
-pub struct SubscriptionControl(Arc<AtomicBool>);
+pub struct SubscriptionControl(crate::SyncLoopControl);
 
 impl SubscriptionControl {
     pub fn cancel(&self) {
-        self.0.store(true, Ordering::Release);
+        self.0.cancel();
     }
 
     pub fn is_cancelled(&self) -> bool {
-        self.0.load(Ordering::Acquire)
+        self.0.is_cancelled()
     }
 }
 
@@ -115,26 +114,45 @@ pub enum SubscriptionStopReason {
 
 #[derive(Clone, Debug)]
 pub struct AccountSubscription<E, C> {
-    executor: E,
-    cursors: C,
-    control: SubscriptionControl,
+    runner: crate::AccountRunner<E, C>,
 }
 
-impl<E, C> AccountSubscription<E, C>
-where
-    E: Executor,
-    C: CursorStore,
-{
+struct Fixed<'a, T: ?Sized> {
+    transport: &'a T,
+    request: &'a AccountSubscribeParameters,
+}
+
+impl<T: AccountSubscribeTransport + ?Sized> crate::TransportProvider for Fixed<'_, T> {
+    type Transport = Self;
+    async fn provide(&self) -> Result<Self> {
+        Ok(Self {
+            transport: self.transport,
+            request: self.request,
+        })
+    }
+    fn account_request(&self, _after: Option<String>) -> Result<AccountSubscribeParameters> {
+        Ok(self.request.clone())
+    }
+}
+
+impl<T: AccountSubscribeTransport + ?Sized> AccountSubscribeTransport for Fixed<'_, T> {
+    async fn subscribe(
+        &self,
+        request: &AccountSubscribeParameters,
+    ) -> Result<AccountSubscribeReadAction> {
+        self.transport.subscribe(request).await
+    }
+}
+
+impl<E: Executor, C: CursorStore> AccountSubscription<E, C> {
     pub fn new(executor: E, cursors: C) -> Self {
         Self {
-            executor,
-            cursors,
-            control: SubscriptionControl::default(),
+            runner: crate::AccountRunner::new(executor, cursors),
         }
     }
 
     pub fn control(&self) -> SubscriptionControl {
-        self.control.clone()
+        SubscriptionControl(self.runner.control())
     }
 
     pub async fn run<T, P>(
@@ -144,7 +162,7 @@ where
         service_id: Option<DidCoreId>,
         actor_id: ActorId,
         device_id: DeviceId,
-        mut request: AccountSubscribeParameters,
+        request: AccountSubscribeParameters,
     ) -> Result<SubscriptionStopReason>
     where
         T: AccountSubscribeTransport + ?Sized,
@@ -155,135 +173,27 @@ where
             actor_id,
             device_id,
         };
-        let checkpoint = self.cursors.load_account_checkpoint(scope.clone()).await?;
-        let mut station_cas = checkpoint
-            .as_ref()
-            .map_or_else(crate::StationCasProjection::default, |checkpoint| {
-                checkpoint.station_cas.clone()
-            });
-        request.after = checkpoint.map(|checkpoint| checkpoint.cursor);
-        request.catchup = Some(request.after.is_none());
-        if request.after.is_none() {
-            request.replace_filter = None;
-        }
-        // The runner owns `after`. Validate the actual wire request only
-        // after restoring it, so a resumed demand replacement has its cursor.
-        request.validate()?;
-
-        let mut stream_gap_retries = 0;
-        let mut revision_stale_retries = 0;
-        while !self.control.is_cancelled() {
-            let result = match transport.subscribe(&request).await {
-                Err(error) if error.is_revision_stale() => {
-                    error.validate_account_stale_continuation(request.after.as_deref())?;
-                    if revision_stale_retries == 3 {
-                        return Err(error);
-                    }
-                    revision_stale_retries += 1;
-                    self.executor.sleep(Duration::from_secs(1)).await;
-                    continue;
-                }
-                Err(error) if error.is_stream_interruption() && stream_gap_retries < 3 => {
-                    stream_gap_retries += 1;
-                    self.executor.sleep(Duration::from_secs(1)).await;
-                    continue;
-                }
-                Err(error) if error.is_invalid_cursor() => {
-                    projector.reset_baseline().await?;
-                    self.cursors.clear(scope.clone()).await?;
-                    station_cas.reset_for_initial_sync();
-                    request.after = None;
-                    request.catchup = Some(true);
-                    request.replace_filter = None;
-                    self.executor.sleep(Duration::from_secs(1)).await;
-                    continue;
-                }
-                other => other?,
-            };
-            match result {
-                AccountSubscribeReadAction::Batch(batch) => {
-                    let mut next_station_cas = station_cas.clone();
-                    if request.after.is_none() {
-                        next_station_cas.reset_for_initial_sync();
-                    }
-                    if let Err(error) = batch
-                        .frames
-                        .iter()
-                        .try_for_each(|frame| next_station_cas.apply_frame(frame).map(|_| ()))
-                    {
-                        if crate::station_cas_projection::is_revision_integrity_error(&error) {
-                            projector.reset_baseline().await?;
-                            self.cursors.clear(scope.clone()).await?;
-                            station_cas.reset_for_initial_sync();
-                            request.after = None;
-                            request.catchup = Some(true);
-                            request.replace_filter = None;
-                            continue;
-                        }
-                        return Err(error);
-                    }
-                    let projected = projector
-                        .project_and_checkpoint(
-                            &batch,
-                            scope.clone(),
-                            AccountCursorCheckpoint {
-                                cursor: batch.cursor.clone(),
-                                station_cas: next_station_cas.clone(),
-                            },
-                            &self.cursors,
-                        )
-                        .await;
-                    match projected {
-                        Err(error) if error.is_stream_interruption() && stream_gap_retries < 3 => {
-                            // The Account checkpoint never crossed the durable
-                            // barrier. Independent verified history may be durable.
-                            // Reuse the last cursor so the projector independently
-                            // refetches snapshot/tail without clearing other streams
-                            // or recipient delivery state. Persistent gaps fail closed.
-                            stream_gap_retries += 1;
-                            self.executor.sleep(Duration::from_secs(1)).await;
-                            continue;
-                        }
-                        other => other?,
-                    }
-                    stream_gap_retries = 0;
-                    revision_stale_retries = 0;
-                    station_cas = next_station_cas;
-                    request.after = Some(batch.cursor);
-                    request.catchup = Some(false);
-                    request.replace_filter = None;
-                }
-                AccountSubscribeReadAction::ReconnectAfter {
-                    reconnect_after_ms,
-                    reconnect_cursor,
-                    reset_cursor,
-                    ..
-                } => {
-                    if reset_cursor {
-                        projector.reset_baseline().await?;
-                        self.cursors.clear(scope.clone()).await?;
-                        station_cas.reset_for_initial_sync();
-                        request.after = None;
-                        request.catchup = Some(true);
-                        request.replace_filter = None;
-                    } else if let Some(cursor) = reconnect_cursor {
-                        self.cursors
-                            .save_account_checkpoint(
-                                scope.clone(),
-                                AccountCursorCheckpoint {
-                                    cursor: cursor.clone(),
-                                    station_cas: station_cas.clone(),
-                                },
-                            )
-                            .await?;
-                        request.after = Some(cursor);
-                    }
-                    self.executor
-                        .sleep(Duration::from_millis(reconnect_after_ms))
-                        .await;
-                }
-            }
-        }
+        self.runner
+            .drive(
+                &Fixed {
+                    transport,
+                    request: &request,
+                },
+                scope.clone(),
+                None,
+                async || projector.reset_baseline().await,
+                async |batch, _, checkpoint, cursors| {
+                    projector
+                        .project_and_checkpoint(batch, scope.clone(), checkpoint, cursors)
+                        .await
+                        .map_err(|source| crate::RunError {
+                            class: crate::RunErrorClass::ProjectorFailure,
+                            source,
+                        })
+                },
+            )
+            .await
+            .map_err(|error| error.source)?;
         Ok(SubscriptionStopReason::Cancelled)
     }
 }
