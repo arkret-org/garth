@@ -154,6 +154,24 @@ pub async fn window_pages<'a>(
             break;
         }
     }
+    if let Some(current) = current
+        && basis.is_none()
+        && matches!(window.stream_ref, StreamRef::Sidecar { .. })
+    {
+        use arkret_models_collaboration::sidecar::SidecarHistorySnapshotExt as _;
+        let Some(CommittedEventView::Full(creation)) = pages
+            .first()
+            .map(OwnStationScanPage::rows)
+            .transpose()?
+            .and_then(|rows| rows.first())
+        else {
+            return Err(protocol("private window has no disclosed creation"));
+        };
+        current
+            .value()?
+            .validate_sidecar_history_create(creation)
+            .map_err(protocol)?;
+    }
     if current.is_none() {
         let expected = window
             .next_position
