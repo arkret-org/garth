@@ -44,10 +44,14 @@ pub use pcr_genesis::{
     read_own_station_human_pcr_genesis,
 };
 
-type MessageSigners = BTreeMap<u64, AccountDeviceHistoricalSignerFact>;
+#[derive(Default)]
+struct VerifiedSigners {
+    messages: BTreeMap<u64, AccountDeviceHistoricalSignerFact>,
+    captures: BTreeMap<EventId, arkret_signatures::PublicKeyMaterial>,
+}
 
 pub struct OwnStationScanPage {
-    message_signers: MessageSigners,
+    verified_signers: VerifiedSigners,
     response: BoundOwnStationResponse<StreamScanRequestBody, StreamScanResponseBody>,
 }
 impl OwnStationScanPage {
@@ -58,7 +62,17 @@ impl OwnStationScanPage {
         position: u64,
     ) -> Result<Option<&AccountDeviceHistoricalSignerFact>> {
         self.response.value()?;
-        Ok(self.message_signers.get(&position))
+        Ok(self.verified_signers.messages.get(&position))
+    }
+
+    /// Historical key verified for this Sidecar capture original, valid only
+    /// while the session that disclosed the page remains active.
+    pub fn capture_signer(
+        &self,
+        event_id: &EventId,
+    ) -> Result<Option<&arkret_signatures::PublicKeyMaterial>> {
+        self.response.value()?;
+        Ok(self.verified_signers.captures.get(event_id))
     }
     pub fn rows(&self) -> Result<&[CommittedEventView]> {
         Ok(&self.response.value()?.committed_events)
@@ -570,7 +584,7 @@ impl OwnStationReplica {
             ));
         }
         let mut candidate = self.clone();
-        let message_signers = candidate
+        let verified_signers = candidate
             .apply_verified_scan(client, response.request(), response.value()?)
             .await?;
         response.value()?;
@@ -579,7 +593,7 @@ impl OwnStationReplica {
         *self = candidate;
         Ok(OwnStationScanPage {
             response,
-            message_signers,
+            verified_signers,
         })
     }
 
@@ -588,7 +602,7 @@ impl OwnStationReplica {
         client: &impl HistoricalSignerReadSource,
         request: &StreamScanRequestBody,
         outcome: &StreamScanResponseBody,
-    ) -> Result<MessageSigners> {
+    ) -> Result<VerifiedSigners> {
         outcome
             .validate_for_request(request)
             .map_err(|error| protocol(&error.to_string()))?;
@@ -687,7 +701,7 @@ impl OwnStationReplica {
                 .ok_or_else(|| protocol("stream position overflow"))?;
             generation = commit.governance_generation;
         }
-        let message_signers =
+        let verified_signers =
             verify_scan_originals(client, &request.stream_ref, &outcome.committed_events).await?;
         if let Some(last) = outcome.committed_events.last() {
             if matches!(request.stream_ref, StreamRef::Sidecar { .. }) {
@@ -708,7 +722,7 @@ impl OwnStationReplica {
             self.generations
                 .insert(request.stream_ref.clone(), generation);
         }
-        Ok(message_signers)
+        Ok(verified_signers)
     }
 
     /// Install current coverage only from the head operation. Exact by-ref
@@ -1483,7 +1497,7 @@ async fn verify_scan_originals(
     client: &impl HistoricalSignerReadSource,
     stream: &StreamRef,
     rows: &[CommittedEventView],
-) -> Result<MessageSigners> {
+) -> Result<VerifiedSigners> {
     // Each selector still binds one disclosed Full Event and its exact Commit.
     // Group transport only; no key cache or disclosure is shared across rows.
     let mut originals = Vec::new();
@@ -1499,8 +1513,8 @@ async fn verify_prepared_originals(
     client: &impl HistoricalSignerReadSource,
     stream: &StreamRef,
     originals: &[PreparedOriginal<'_>],
-) -> Result<MessageSigners> {
-    let mut signers = MessageSigners::new();
+) -> Result<VerifiedSigners> {
+    let mut signers = VerifiedSigners::default();
     use arkret_models_identity::agent_signer_state::SELF_SIGNER_REQUEST_MAX_BYTES;
     use arkret_models_identity::signer_key_operations::MAX_SIGNER_KEY_QUERIES;
 
@@ -1539,8 +1553,20 @@ async fn verify_prepared_originals(
                 .iter()
                 .find(|resolution| resolution.selector() == &original.selector)
                 .ok_or_else(|| protocol("exact historical signer result is missing"))?;
-            if let (_, Some(fact)) = verify_original_signer(original, resolution)? {
-                signers.insert(original.full.commit.stream_position, fact);
+            let (material, fact) = verify_original_signer(original, resolution)?;
+            let event = &original.full.event;
+            if matches!(event.scope_ref, arkret_wire::ScopeRef::Sidecar { .. })
+                && matches!(
+                    event.kind,
+                    arkret_wire::EventKind::CallRecordingStart | arkret_wire::EventKind::CallState
+                )
+            {
+                signers.captures.insert(event.event_id.clone(), material);
+            }
+            if let Some(fact) = fact {
+                signers
+                    .messages
+                    .insert(original.full.commit.stream_position, fact);
             }
         }
         after = end;

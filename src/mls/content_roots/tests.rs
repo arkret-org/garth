@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::MemorySecureKeyStore;
+mod capture;
 
 #[cfg(not(target_arch = "wasm32"))]
 mod process_restart;

@@ -14,6 +14,8 @@ use crate::{Error, Result, SecureKeyStore};
 
 const CAS_ATTEMPTS: usize = 8;
 
+mod capture_history;
+pub use capture_history::AcceptedCaptureHistory;
 mod native_root_publication;
 pub mod sidecar_publication;
 pub use native_root_publication::{
