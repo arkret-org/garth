@@ -10,7 +10,7 @@ use arkret_wire::{ActorId, Base64UrlString, DeviceId, DidUrl, Hash, NonEmptyStri
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use super::OwnStationHumanPcrEvent;
+use super::OwnStationContentHistoryEvent;
 use crate::{Result, SecureKeyStore};
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -81,10 +81,10 @@ impl Download {
 }
 
 fn rejected(detail: impl std::fmt::Display) -> crate::Error {
-    super::protocol(&format!("PCR history download: {detail}"))
+    super::protocol(&format!("content history download: {detail}"))
 }
 
-impl OwnStationHumanPcrEvent<'_> {
+impl OwnStationContentHistoryEvent<'_> {
     /// Fetch an original or Native-approved replacement root block. The Native
     /// endpoint independently checks current authority and the original mapping.
     /// A saved ciphertext is only local history material; import still verifies

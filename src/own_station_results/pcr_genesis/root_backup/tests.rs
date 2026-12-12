@@ -88,16 +88,27 @@ fn signed_event(
     kind: EventKind,
     payload: Value,
 ) -> arkret_wire::Event {
+    signed_scoped(
+        f,
+        kind,
+        payload,
+        ScopeRef::Realm {
+            realm_id: f.unit.create().realm_id().unwrap(),
+        },
+        at(2),
+    )
+}
+
+fn signed_scoped(
+    f: &HumanPcrOriginalsFixture,
+    kind: EventKind,
+    payload: Value,
+    scope: ScopeRef,
+    created: chrono::DateTime<chrono::Utc>,
+) -> arkret_wire::Event {
     let mut event = crate::test_fixtures::event(84, kind, payload);
     event.actor_id = ActorId::account(f.account.clone());
-    event.scope_ref = ScopeRef::Realm {
-        realm_id: f.unit.create().realm_id().unwrap(),
-    };
-    let created = if event.kind == EventKind::ProfileUpdate {
-        at(5)
-    } else {
-        at(2)
-    };
+    event.scope_ref = scope;
     event.created_at = created;
     event.producer_proof = None;
     let mut event = arkret_wire::AuthoredEvent::finalize_with_digest_suite(
@@ -118,9 +129,68 @@ fn signed_event(
     event.into_event()
 }
 
+fn historical_key(
+    f: &HumanPcrOriginalsFixture,
+    pair: &[CommittedEventFullView; 2],
+) -> ResolvedSignerKey {
+    ResolvedSignerKey {
+        public_key_base64url: arkret_wire::Base64UrlString::new(
+            arkret_canonical::base64url_encode(f.device_signing_key.verifying_key().to_bytes()),
+        )
+        .unwrap(),
+        authorization_ref: CommittedEventRef {
+            event_id: pair[1].event.event_id.clone(),
+            commit_id: pair[1].commit.commit_id.clone(),
+            stream_ref: pair[1].commit.stream_ref.clone(),
+            stream_position: 1,
+        },
+        revision: CurrentRevision {
+            commit_id: pair[1].commit.commit_id.clone(),
+            stream_position: 1,
+        },
+        governance_generation: 0,
+    }
+}
+
+fn business_original(
+    f: &HumanPcrOriginalsFixture,
+    pair: &[CommittedEventFullView; 2],
+    event: arkret_wire::Event,
+    previous: Option<&CommittedEventFullView>,
+) -> CommittedEventFullView {
+    let fact = arkret_models_collaboration::authority_commit::AccountDeviceHistoricalSignerFact {
+        event_id: event.event_id.clone(),
+        actor: event.actor_id.clone(),
+        device_id: f.device_id.clone(),
+        verification_method: f.device_verification_method.clone(),
+        key: historical_key(f, pair),
+        accepted_at: at(1),
+    };
+    let mut commit = crate::test_fixtures::commit(
+        71,
+        &event,
+        event.stream_ref().unwrap(),
+        previous.map_or(0, |row| row.commit.stream_position + 1),
+    );
+    commit.authority_ref = previous.map_or_else(
+        || arkret_wire::StreamCommitAuthorityRef::GenesisOrChangeEvent(event.event_id.clone()),
+        |row| row.commit.authority_ref.clone(),
+    );
+    commit.previous_commit_ref = previous.map(|row| row.commit.commit_id.clone());
+    commit.producer_signer_fact_digest = Some(fact.digest().unwrap());
+    CommittedEventFullView {
+        commit: crate::own_station_results::tests::seal_native_fixture_commit_at(
+            commit,
+            event.created_at,
+        ),
+        event,
+    }
+}
+
 fn append_read(
     bodies: &mut Vec<Value>,
     full: &CommittedEventFullView,
+    first: &CommittedEventFullView,
     pair: &[CommittedEventFullView; 2],
     f: &HumanPcrOriginalsFixture,
 ) {
@@ -129,22 +199,21 @@ fn append_read(
         committed_events: vec![CommittedEventView::Full(full.clone())],
         readable_floor: Some(arkret_wire::ReadableFloor {
             oldest_position: 0,
-            floor_commit_id: pair[0].commit.commit_id.clone(),
+            floor_commit_id: first.commit.commit_id.clone(),
             floor_reason: arkret_wire::ReadableFloorReason::StreamStart,
         }),
-        truncated: true,
+        truncated: full.commit.stream_position != 0,
     }));
-    bodies.push(json!({"__signer_key":ResolvedSignerKey {
-        public_key_base64url:arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(f.device_signing_key.verifying_key().to_bytes())).unwrap(),
-        authorization_ref:CommittedEventRef {event_id:pair[1].event.event_id.clone(),commit_id:pair[1].commit.commit_id.clone(),stream_ref:pair[1].commit.stream_ref.clone(),stream_position:1},
-        revision:CurrentRevision {commit_id:pair[1].commit.commit_id.clone(),stream_position:1},governance_generation:0,
-    },"__expected_native_target":CommittedEventRef {event_id:full.event.event_id.clone(),commit_id:full.commit.commit_id.clone(),stream_ref:full.commit.stream_ref.clone(),stream_position:full.commit.stream_position}}));
+    bodies.push(json!({"__signer_key":historical_key(f,pair),"__expected_native_target":CommittedEventRef {event_id:full.event.event_id.clone(),commit_id:full.commit.commit_id.clone(),stream_ref:full.commit.stream_ref.clone(),stream_position:full.commit.stream_position}}));
 }
 
 #[tokio::test]
 async fn mnemonic_root_import_checks_original_signers_and_keeps_only_selected_history_roots() {
     for refusal in [
         "none",
+        "direct",
+        "private_creation",
+        "private_upgrade",
         "expired_retry",
         "expired_response",
         "lost_challenge_response",
@@ -165,6 +234,9 @@ async fn mnemonic_root_import_checks_original_signers_and_keeps_only_selected_hi
         let success = matches!(
             refusal,
             "none"
+                | "direct"
+                | "private_creation"
+                | "private_upgrade"
                 | "expired_retry"
                 | "expired_response"
                 | "lost_challenge_response"
@@ -273,12 +345,116 @@ async fn mnemonic_root_import_checks_original_signers_and_keeps_only_selected_hi
             3,
             Some(policy_full.commit.commit_id.clone()),
         );
+        // Business creation and epoch are accepted under a separate stream.
+        use arkret_models_collaboration::events_payloads::realm::{
+            RealmCreatePayload, RealmGenesis, RealmPurpose,
+        };
+        let direct = refusal == "direct";
+        let private = matches!(refusal, "private_creation" | "private_upgrade");
+        let upgrade = refusal == "private_upgrade";
+        let object = RealmGenesis::new(
+            if direct {
+                RealmPurpose::DirectConversation
+            } else {
+                RealmPurpose::Collaboration
+            },
+            arkret_wire::GenesisSalt::new(arkret_canonical::base64url_encode([64; 32])).unwrap(),
+            arkret_wire::TrustDomainId::new("ak:trust_domain:station.example").unwrap(),
+            arkret_wire::SecurityClass::Standard,
+            f.account.station_id.clone(),
+            if direct {
+                arkret_wire::JoinRule::Closed
+            } else {
+                arkret_wire::JoinRule::Invite
+            },
+            arkret_wire::HistoryAccess::SinceJoin,
+            arkret_wire::Discoverability::Secret,
+            None,
+            None,
+        )
+        .unwrap();
+        let create = business_original(
+            &f,
+            &pair,
+            signed_scoped(
+                &f,
+                EventKind::RealmCreate,
+                RealmCreatePayload::new(object).to_value().unwrap(),
+                ScopeRef::RealmGenesis,
+                at(2),
+            ),
+            None,
+        );
+        let realm = create.event.realm_id().unwrap();
+        let mut genesis = crate::test_fixtures::genesis_payload(34, realm.clone());
+        let create = if private {
+            let mode = if upgrade {
+                "plaintext_allowed"
+            } else {
+                "mls_required"
+            };
+            let mut payload = json!({"source_realm_id":realm,"encryption_mode":mode});
+            let strategy = json!(arkret_wire::EncryptionBackupStrategy::EpochContentRoots);
+            if upgrade {
+                genesis["encryption_backup_strategy"] = strategy;
+            } else {
+                payload["encryption_backup_strategy"] = strategy;
+            }
+            let private_create = business_original(
+                &f,
+                &pair,
+                signed_scoped(
+                    &f,
+                    EventKind::SidecarCreate,
+                    payload,
+                    ScopeRef::SidecarGenesis,
+                    at(2),
+                ),
+                None,
+            );
+            let sidecar = arkret_wire::SidecarId::from_event_id(&private_create.event.event_id);
+            let digest =
+                arkret_models_collaboration::sidecar::sidecar_participant_authority_digest(
+                    &sidecar,
+                    &realm,
+                    &f.account,
+                    &create.event.event_id,
+                    &[],
+                )
+                .unwrap();
+            genesis["governance_binding"] = json!(
+                arkret_models_crypto::MlsGovernanceBindingPayload::sidecar(
+                    sidecar, None, 0, 0, 0, digest
+                )
+                .unwrap()
+            );
+            private_create
+        } else {
+            create
+        };
+        let scope = create.commit.stream_ref.scope_ref();
+        genesis["created_at"] = json!(arkret_canonical::format_timestamp_canonical(at(3)));
+        genesis["creator_leaf_authority"]["authorization_event_ref"] =
+            json!(pair[1].event.event_id);
+        genesis["creator_leaf_authority"]["leaf_signature_key_base64url"] =
+            json!(historical_key(&f, &pair).public_key_base64url);
+        let mls = business_original(
+            &f,
+            &pair,
+            signed_scoped(&f, EventKind::MlsGenesis, genesis, scope.clone(), at(3)),
+            Some(&create),
+        );
         let mut root: ContentRootBackupEntry =
             serde_json::from_value(vector["root_backup"]["plaintext"]["items"][0].clone()).unwrap();
-        root.root_context.effective_scope = ScopeRef::Realm {
-            realm_id: f.unit.create().realm_id().unwrap(),
+        root.root_context.effective_scope = scope.clone();
+        root.root_context.genesis_event_ref = mls.event.event_id.clone();
+        root.root_context.epoch = 0;
+        root.root_context.group_state_ref = mls.event.event_id.clone();
+        root.root_context.backup_strategy_ref = if upgrade {
+            mls.event.event_id.clone()
+        } else {
+            create.event.event_id.clone()
         };
-        root.root_context.backup_strategy_ref = f.unit.create().event_id.clone();
         root.root_ref = arkret_crypto::content_history::content_root_ref(
             &root.root_base64url,
             &root.root_context,
@@ -310,7 +486,10 @@ async fn mnemonic_root_import_checks_original_signers_and_keeps_only_selected_hi
             "did:key:{0}#{0}",
             material.backup_hpke_public_key_multikey
         ));
-        let roots = [root.clone(), extra.clone()];
+        let mut roots = vec![root.clone()];
+        if !private {
+            roots.push(extra.clone());
+        }
         envelope.contents = roots
             .iter()
             .map(|entry| SecretStorageContentIndex {
@@ -359,11 +538,17 @@ async fn mnemonic_root_import_checks_original_signers_and_keeps_only_selected_hi
                 .unwrap();
         carrier["encryption_context"]["key_commitment"] =
             json!(arkret_crypto::content_history::content_key_commitment(&context, &key).unwrap());
-        let pending = signed_event(
-            &f,
-            EventKind::ProfileUpdate,
-            json!({"actor_profile_id":arkret_wire::ActorProfileId::from_event_id(&pair[0].event.event_id),"patch":{"encrypted_private_fields":carrier}}),
-        );
+        let message = |carrier: &Value| {
+            let mut payload = if private {
+                json!({})
+            } else {
+                crate::test_fixtures::message_payload(1)
+            };
+            payload.as_object_mut().unwrap().remove("content");
+            payload["encrypted_content"] = carrier.clone();
+            signed_scoped(&f, EventKind::MessageCreate, payload, scope.clone(), at(5))
+        };
+        let pending = message(&carrier);
         let mut outer = serde_json::to_value(&pending).unwrap();
         for field in ["event_id", "payload", "producer_proof", "unsigned"] {
             outer.as_object_mut().unwrap().remove(field);
@@ -374,7 +559,7 @@ async fn mnemonic_root_import_checks_original_signers_and_keeps_only_selected_hi
             parsed.content_type.clone(),
             parsed.encryption_scheme,
             context.root_context.effective_scope.clone(),
-            "ak.profile.update",
+            "ak.message.create",
             context.root_context.epoch,
             context.root_context.group_state_ref.clone(),
             String::from_utf8(
@@ -396,28 +581,17 @@ async fn mnemonic_root_import_checks_original_signers_and_keeps_only_selected_hi
             },
         )
         .unwrap();
-        let plaintext = br#"{"private_note":"original PCR private history"}"#;
+        let plaintext = br#"{"kind":"ak.content.text","body":"original business history"}"#;
         carrier["ciphertext"] = json!(
             arkret_crypto::content_history::seal_content(&root.root_base64url, &header, plaintext,)
                 .unwrap()
         );
-        let mut source_full = original(
-            &f,
-            signed_event(
-                &f,
-                EventKind::ProfileUpdate,
-                json!({"actor_profile_id":arkret_wire::ActorProfileId::from_event_id(&pair[0].event.event_id),"patch":{"encrypted_private_fields":carrier}}),
-            ),
-            4,
-            Some(authorize_full.commit.commit_id.clone()),
-        );
-        source_full.commit = crate::own_station_results::tests::seal_native_fixture_commit_at(
-            source_full.commit,
-            at(5),
-        );
+        let source_full = business_original(&f, &pair, message(&carrier), Some(&mls));
         let mut bodies = setup(&f, &pair);
-        append_read(&mut bodies, &source_full, &pair, &f);
-        append_read(&mut bodies, &policy_full, &pair, &f);
+        for full in [&source_full, &create, &mls] {
+            append_read(&mut bodies, full, &create, &pair, &f);
+        }
+        append_read(&mut bodies, &policy_full, &pair[0], &pair, &f);
         let current: DeviceId = "ak:device:0196419b-0000-7000-8000-000000000009"
             .parse()
             .unwrap();
@@ -493,7 +667,7 @@ async fn mnemonic_root_import_checks_original_signers_and_keeps_only_selected_hi
                         event_id: source_full.event.event_id.clone(),
                         commit_id: source_full.commit.commit_id.clone(),
                         stream_ref: source_full.commit.stream_ref.clone(),
-                        stream_position: 4,
+                        stream_position: source_full.commit.stream_position,
                     },
                     root_refs: vec![root.root_ref.clone()],
                 }),
@@ -527,19 +701,13 @@ async fn mnemonic_root_import_checks_original_signers_and_keeps_only_selected_hi
                 bodies.push(json!({"__history_unlock":envelope,"__history_key":current_public}));
             }
         }
-        let needs_authorization = matches!(
-            refusal,
-            "none"
-                | "expired_retry"
-                | "expired_response"
-                | "lost_challenge_response"
-                | "ciphertext_flush_failure"
-                | "backup_signature"
-                | "authorizer_is_not_backup_signer"
-                | "index"
-        );
+        let needs_authorization = success
+            || matches!(
+                refusal,
+                "backup_signature" | "authorizer_is_not_backup_signer" | "index"
+            );
         if needs_authorization {
-            append_read(&mut bodies, &authorize_full, &pair, &f);
+            append_read(&mut bodies, &authorize_full, &pair[0], &pair, &f);
         }
         let active = Arc::new(AtomicBool::new(true));
         let (client, server, requests) =
@@ -561,7 +729,7 @@ async fn mnemonic_root_import_checks_original_signers_and_keeps_only_selected_hi
             .await
             .unwrap();
         let source = pcr
-            .read_original(&source_full.event.event_id)
+            .read_content_history_original(&source_full.event.event_id)
             .await
             .unwrap();
         let policy_original = pcr
@@ -666,9 +834,9 @@ async fn mnemonic_root_import_checks_original_signers_and_keeps_only_selected_hi
                 );
                 server.join().unwrap();
                 let expected = if refusal == "request_flush_failure" {
-                    11
+                    17
                 } else {
-                    12
+                    18
                 };
                 assert_eq!(
                     requests.lock().unwrap().len(),

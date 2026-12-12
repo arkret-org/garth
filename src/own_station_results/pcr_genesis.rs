@@ -19,6 +19,7 @@ mod coverage;
 mod root_backup;
 mod root_download;
 pub use coverage::HumanPcrCoverage;
+pub use root_backup::OwnStationContentHistoryEvent;
 pub use root_download::PcrHistoryBackupReader;
 
 #[cfg(test)]

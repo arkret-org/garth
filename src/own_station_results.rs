@@ -40,8 +40,8 @@ pub use public_content_epoch::read_public_content_epoch;
 
 mod pcr_genesis;
 pub use pcr_genesis::{
-    HumanPcrCoverage, OwnStationHumanPcrEvent, OwnStationHumanPcrGenesis, PcrHistoryBackupReader,
-    read_own_station_human_pcr_genesis,
+    HumanPcrCoverage, OwnStationContentHistoryEvent, OwnStationHumanPcrEvent,
+    OwnStationHumanPcrGenesis, PcrHistoryBackupReader, read_own_station_human_pcr_genesis,
 };
 
 #[derive(Default)]
