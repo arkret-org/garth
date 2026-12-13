@@ -20,15 +20,15 @@ pub fn seal_sidecar_root(
     at: DateTime<Utc>,
     sign: impl FnOnce(&[u8]) -> arkret_crypto::Result<Vec<u8>>,
 ) -> Result<KeyBackup> {
-    let sidecar_id = root
+    let realm_id = root
         .root_context
         .effective_scope
-        .sidecar_id()
-        .ok_or_else(|| rejected("expected a private chat root"))?;
+        .require_realm_id()
+        .map_err(rejected)?;
     prepared
         .validate_for_request(
             &arkret_models_crypto::SidecarBackupPrepareQuery {
-                sidecar_id: sidecar_id.clone(),
+                realm_id: realm_id.clone(),
             },
             at,
         )
@@ -68,7 +68,7 @@ pub fn seal_sidecar_capture_segment(
     prepared
         .validate_for_request(
             &arkret_models_crypto::SidecarCapturePrepareQuery {
-                sidecar_id: segment.sidecar_id.clone(),
+                realm_id: arkret_wire::RealmId::from_event_id(&segment.sidecar_id.event_id()),
                 start_event_ref: segment.start_event_ref.clone(),
             },
             at,

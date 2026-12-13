@@ -108,7 +108,7 @@ async fn owner_recovers_signed_recording_and_transcript_after_agent_and_owner_ro
             signature_key_base64url: signer.public_key_base64url.to_string(),
         };
         let prepared = SidecarCaptureSeriesContextResponseBody {
-            sidecar_id: coords.sidecar_id.clone(),
+            realm_id: arkret_wire::RealmId::from_event_id(&coords.sidecar_id.event_id()),
             start_event_ref: coords.start_event_ref.clone(),
             series_id: backup.series_id.clone(),
             series_sequence: 0,

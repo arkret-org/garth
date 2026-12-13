@@ -393,21 +393,26 @@ async fn mnemonic_root_import_checks_original_signers_and_keeps_only_selected_hi
             } else {
                 "mls_required"
             };
-            let mut payload = json!({"source_realm_id":realm,"encryption_mode":mode});
-            let strategy = json!(arkret_wire::EncryptionBackupStrategy::EpochContentRoots);
+            let mut payload = json!(create.event.payload);
+            let object = &mut payload["object"];
+            object["purpose"] = json!("sidecar");
+            object["source_realm_id"] = json!(realm);
+            object["initial_join_rule"] = json!("closed");
+            object["initial_history_access"] = json!("since_join");
+            object["initial_discoverability"] = json!("invite_only");
+            object["encryption_mode"] = json!(mode);
             if upgrade {
-                genesis["encryption_backup_strategy"] = strategy;
-            } else {
-                payload["encryption_backup_strategy"] = strategy;
+                genesis["encryption_backup_strategy"] =
+                    json!(arkret_wire::EncryptionBackupStrategy::EpochContentRoots);
             }
             let private_create = business_original(
                 &f,
                 &pair,
                 signed_scoped(
                     &f,
-                    EventKind::SidecarCreate,
+                    EventKind::RealmCreate,
                     payload,
-                    ScopeRef::SidecarGenesis,
+                    ScopeRef::RealmGenesis,
                     at(2),
                 ),
                 None,

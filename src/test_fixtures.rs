@@ -82,10 +82,14 @@ pub fn personal_sidecar_create(
     use arkret_signatures::{Ed25519DetachedJwsSigner, SignEventOptions, sign_event};
     let mut create = event(
         1,
-        EventKind::SidecarCreate,
-        serde_json::json!({"source_realm_id": source, "encryption_mode":"plaintext_allowed"}),
+        EventKind::RealmCreate,
+        serde_json::json!({"object":{"schema":"ak.schema.realm_genesis.v1","purpose":"sidecar","source_realm_id":source,
+            "genesis_salt":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","trust_domain":"ak:trust_domain:station.example",
+            "security_class":"standard","governance_station_id":controller.station_id,
+            "initial_join_rule":"closed","initial_history_access":"since_join","initial_discoverability":"invite_only",
+            "initial_encryption_backup_strategy":"ak.encryption_backup.epoch_content_roots.v1","encryption_mode":"plaintext_allowed"}}),
     );
-    create.scope_ref = ScopeRef::SidecarGenesis;
+    create.scope_ref = ScopeRef::RealmGenesis;
     create.actor_id = ActorId::account(controller.clone());
     create.producer_proof = None;
     let mut create = arkret_wire::AuthoredEvent::finalize_with_digest_suite(

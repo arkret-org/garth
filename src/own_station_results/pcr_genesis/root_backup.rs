@@ -79,13 +79,15 @@ impl OwnStationHumanPcrGenesis {
                 use arkret_models_collaboration::events_payloads::realm::RealmPurpose;
                 if !matches!(
                     created.event.as_realm_create()?.object.purpose,
-                    RealmPurpose::Collaboration | RealmPurpose::DirectConversation
+                    RealmPurpose::Collaboration
+                        | RealmPurpose::DirectConversation
+                        | RealmPurpose::Sidecar
                 ) {
                     return Err(protocol("control streams cannot issue content history"));
                 }
             }
             ScopeRef::Sidecar { .. } => {
-                created.event.as_sidecar_create()?;
+                return Err(protocol("private chat requires Realm genesis"));
             }
             _ => unreachable!(),
         }
@@ -180,24 +182,15 @@ impl OwnStationContentHistoryEvent<'_> {
             return Err(protocol("root differs from original MLS group"));
         }
         let (reference, strategy) = match &context.effective_scope {
-            ScopeRef::Realm { .. } => (
-                &creation.event_id,
-                Some(
-                    creation
-                        .as_realm_create()?
-                        .object
-                        .initial_encryption_backup_strategy,
-                ),
-            ),
-            ScopeRef::Sidecar { .. } => {
-                let create = creation.as_sidecar_create()?;
-                match create.encryption_mode {
-                    SidecarEncryptionMode::MlsRequired => {
-                        (&creation.event_id, create.encryption_backup_strategy)
-                    }
-                    SidecarEncryptionMode::PlaintextAllowed => {
-                        (&genesis.event.event_id, payload.encryption_backup_strategy)
-                    }
+            ScopeRef::Realm { .. } => {
+                let object = creation.as_realm_create()?.object;
+                if object.encryption_mode == Some(SidecarEncryptionMode::PlaintextAllowed) {
+                    (&genesis.event.event_id, payload.encryption_backup_strategy)
+                } else {
+                    (
+                        &creation.event_id,
+                        Some(object.initial_encryption_backup_strategy),
+                    )
                 }
             }
             _ => return Err(protocol("invalid root scope")),
