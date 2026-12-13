@@ -171,15 +171,8 @@ pub fn validate_floor_product_rows(
                 let parsed: arkret_models_collaboration::events_payloads::RealmGenesis =
                     closed_current_value(value, "realm_genesis")?;
                 parsed.validate().map_err(protocol)?;
-                // A Collaboration Realm is founded with genesis purpose
-                // `collaboration` or `direct_conversation`
-                // (`models/realm-and-space.md` 2.8.2).
-                if !matches!(
-                    parsed.purpose,
-                    arkret_models_collaboration::events_payloads::RealmPurpose::Collaboration
-                        | arkret_models_collaboration::events_payloads::RealmPurpose::DirectConversation
-                ) || genesis_object != value
-                {
+                // Private Realm genesis must never enter a member floor.
+                if !parsed.purpose.is_member_realm() || genesis_object != value {
                     return Err(protocol(
                         "signed genesis row is not the verified collaboration genesis object",
                     ));

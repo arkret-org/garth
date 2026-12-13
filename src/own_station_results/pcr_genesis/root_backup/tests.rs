@@ -415,7 +415,7 @@ async fn mnemonic_root_import_checks_original_signers_and_keeps_only_selected_hi
             let sidecar = arkret_wire::SidecarId::from_event_id(&private_create.event.event_id);
             let digest =
                 arkret_models_collaboration::sidecar::sidecar_participant_authority_digest(
-                    &sidecar,
+                    &arkret_wire::RealmId::from_event_id(&sidecar.event_id()),
                     &realm,
                     &f.account,
                     &create.event.event_id,
