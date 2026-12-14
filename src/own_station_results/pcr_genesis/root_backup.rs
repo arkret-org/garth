@@ -48,7 +48,6 @@ impl OwnStationHumanPcrGenesis {
         let full = source.full()?;
         let creation_id = match &full.event.scope_ref {
             ScopeRef::Realm { realm_id } if realm_id != self.realm()? => realm_id.event_id(),
-            ScopeRef::Sidecar { sidecar_id } => sidecar_id.event_id(),
             _ => return Err(protocol("history requires a business Realm or Sidecar")),
         };
         let scope = &full.event.scope_ref;
@@ -85,9 +84,6 @@ impl OwnStationHumanPcrGenesis {
                 ) {
                     return Err(protocol("control streams cannot issue content history"));
                 }
-            }
-            ScopeRef::Sidecar { .. } => {
-                return Err(protocol("private chat requires Realm genesis"));
             }
             _ => unreachable!(),
         }

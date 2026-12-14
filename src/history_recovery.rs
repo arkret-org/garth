@@ -28,9 +28,7 @@ pub async fn window_pages<'a>(
     let current = current.into();
     if let Some(current) = current {
         candidate.install_bound_snapshot(current)?;
-    } else if !matches!(window.stream_ref, StreamRef::Sidecar { .. })
-        || snapshot_window_basis(window).is_none()
-    {
+    } else if !candidate.is_sidecar() || snapshot_window_basis(window).is_none() {
         return Err(protocol("private history needs an exact Sidecar basis"));
     }
     let mut after = None;
@@ -65,7 +63,7 @@ pub async fn window_pages<'a>(
         {
             return Err(protocol("window does not match signed history coverage"));
         }
-        if matches!(window.stream_ref, StreamRef::Sidecar { .. }) {
+        if candidate.is_sidecar() {
             let (dependency, _) = snapshot.sidecar_history_definition()?;
             let original = crate::own_station_results::read_sidecar_history_create(
                 client,
@@ -156,7 +154,7 @@ pub async fn window_pages<'a>(
     }
     if let Some(current) = current
         && basis.is_none()
-        && matches!(window.stream_ref, StreamRef::Sidecar { .. })
+        && candidate.is_sidecar()
     {
         use arkret_models_collaboration::sidecar::SidecarHistorySnapshotExt as _;
         let Some(CommittedEventView::Full(creation)) = pages

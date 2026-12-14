@@ -211,12 +211,12 @@ mod tests {
     #[test]
     fn unrelated_private_current_does_not_break_realm_navigation() {
         let realm = RealmId::from_event_id(&event(7));
-        let sidecar_id = arkret_wire::SidecarId::from_event_id(&event(8));
+        let sidecar_id = RealmId::from_event_id(&event(8));
         let mut row = current(
             &realm,
             CurrentSelector::MlsGroup {
-                scope_ref: arkret_wire::ScopeRef::Sidecar {
-                    sidecar_id: sidecar_id.clone(),
+                scope_ref: arkret_wire::ScopeRef::Realm {
+                    realm_id: sidecar_id.clone(),
                 },
             },
             json!({}),
@@ -224,7 +224,9 @@ mod tests {
         let CurrentState::Value {
             source_stream_ref, ..
         } = &mut row;
-        *source_stream_ref = StreamRef::Sidecar { sidecar_id };
+        *source_stream_ref = StreamRef::Realm {
+            realm_id: sidecar_id,
+        };
         assert!(DirectStructureView::from_current(&realm, &[row]).is_ok());
     }
 

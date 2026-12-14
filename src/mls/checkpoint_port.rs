@@ -18,22 +18,17 @@ pub fn scope_checkpoint_key(scope: &ScopeRef) -> std::result::Result<String, Str
     .map_err(|error| format!("MLS scope key is not UTF-8: {error}"))
 }
 
-/// Preserve the v1 host keyspace: Realm are keyed by scope; Sidecar
-/// checkpoints additionally distinguish their group incarnation.
+/// Preserve the v1 host keyspace keyed by scope.
 pub fn scope_checkpoint_key_for_group(
     scope: &ScopeRef,
     group_id: &str,
 ) -> std::result::Result<String, String> {
     let key = scope_checkpoint_key(scope)?;
-    if matches!(scope, ScopeRef::Sidecar { .. }) {
-        let group_id = group_id.trim();
-        if group_id.is_empty() {
-            return Err("Sidecar MLS storage requires mls_group_id".into());
-        }
-        Ok(format!("{key}\u{1f}{group_id}"))
-    } else {
-        Ok(key)
+    let group_id = group_id.trim();
+    if group_id.is_empty() {
+        return Err("MLS storage requires mls_group_id".into());
     }
+    Ok(key)
 }
 
 pub struct MlsCheckpointInstall {

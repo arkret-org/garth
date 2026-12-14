@@ -146,11 +146,10 @@ impl MessageStreamProjection {
         frame.validate()?;
         if !matches!(
             (&domain.scope_ref, frame.target_ref()),
-            (ScopeRef::Realm { .. }, SignalTargetRef::Strand { .. })
-                | (
-                    ScopeRef::Sidecar { .. },
-                    SignalTargetRef::SidecarContext { .. }
-                )
+            (
+                ScopeRef::Realm { .. },
+                SignalTargetRef::Strand { .. } | SignalTargetRef::SidecarContext { .. }
+            )
         ) || !authorizer.can_display(domain, frame)
         {
             return Err(Error::Protocol(
@@ -351,7 +350,7 @@ impl MessageStreamProjection {
             (ScopeRef::Realm { .. }, SignalTargetRef::Strand { strand_id }) => {
                 Some(strand_id) == payload.strand_id.as_ref()
             }
-            (ScopeRef::Sidecar { .. }, SignalTargetRef::SidecarContext { .. }) => {
+            (ScopeRef::Realm { .. }, SignalTargetRef::SidecarContext { .. }) => {
                 private_target == Some(&preview.target_ref)
             }
             _ => false,

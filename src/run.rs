@@ -491,6 +491,15 @@ where
                                 reset_pending = false;
                                 backoff.reset();
                             }
+                            if let Some(delay_ms) = batch.reconnect_after_ms {
+                                let delay = backoff.next_delay_with_hint(Some(
+                                    std::time::Duration::from_millis(delay_ms),
+                                ));
+                                if let Some(reason) = self.backoff(provider, delay).await {
+                                    return Ok(stop(provider, reason));
+                                }
+                                continue;
+                            }
                             if let Some(options) = managed
                                 && let Some(reason) = self.wait(provider, options.beat).await
                             {
@@ -529,18 +538,23 @@ where
                 }
                 Ok(Step::Reconnect(cursor, delay)) => {
                     if let Some(cursor) = cursor {
-                        let checkpoint = AccountCursorCheckpoint {
-                            cursor,
-                            station_cas: committed
-                                .as_ref()
-                                .map(|c| c.station_cas.clone())
-                                .unwrap_or_default(),
-                        };
-                        self.cursors
-                            .save_account_checkpoint(scope.clone(), checkpoint.clone())
-                            .await
-                            .map_err(store_failure)?;
-                        committed = Some(checkpoint);
+                        if committed
+                            .as_ref()
+                            .is_none_or(|current| current.cursor == cursor)
+                        {
+                            let checkpoint = AccountCursorCheckpoint {
+                                cursor,
+                                station_cas: committed
+                                    .as_ref()
+                                    .map(|c| c.station_cas.clone())
+                                    .unwrap_or_default(),
+                            };
+                            self.cursors
+                                .save_account_checkpoint(scope.clone(), checkpoint.clone())
+                                .await
+                                .map_err(store_failure)?;
+                            committed = Some(checkpoint);
+                        }
                         pending = None;
                     }
                     hint = Some(delay);
@@ -885,6 +899,7 @@ mod tests {
         Ok(AccountSubscribeReadAction::Batch(AccountSubscribeBatch {
             frames: vec![delta_frame(cursor)],
             cursor: cursor.to_owned(),
+            reconnect_after_ms: None,
         }))
     }
 
@@ -929,6 +944,7 @@ mod tests {
         Ok(AccountSubscribeReadAction::Batch(AccountSubscribeBatch {
             frames: vec![serde_json::from_value(frame).unwrap()],
             cursor: cursor.to_owned(),
+            reconnect_after_ms: None,
         }))
     }
 
@@ -942,6 +958,7 @@ mod tests {
         Ok(AccountSubscribeReadAction::Batch(AccountSubscribeBatch {
             frames: vec![frame],
             cursor: cursor.to_owned(),
+            reconnect_after_ms: None,
         }))
     }
 
@@ -1167,6 +1184,51 @@ mod tests {
         assert_eq!(
             store.load(scope()).await.unwrap().as_deref(),
             Some("ak:cursor:resume")
+        );
+    }
+
+    #[tokio::test]
+    async fn dropped_interrupt_does_not_advance_past_committed_cursor() {
+        let store = MemoryStore::new();
+        store
+            .save_account_checkpoint(
+                scope(),
+                AccountCursorCheckpoint {
+                    cursor: "ak:cursor:durable".into(),
+                    station_cas: Default::default(),
+                },
+            )
+            .await
+            .unwrap();
+        let runner = AccountRunner::new(ImmediateExecutor, store.clone());
+        let provider = Provider::new(
+            runner.control(),
+            vec![
+                Err(Error::AccountStreamInterrupt(
+                    AccountStreamInterrupt::Dropped {
+                        cursor: "ak:cursor:skipped".into(),
+                        reconnect_after_ms: Some(1),
+                    },
+                )),
+                batch("ak:cursor:caught-up"),
+            ],
+        );
+        runner
+            .run(
+                &provider,
+                &Projector::default(),
+                scope(),
+                RunOptions::default(),
+            )
+            .await
+            .unwrap();
+        let requests = provider.requests.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(requests[0].after.as_deref(), Some("ak:cursor:durable"));
+        assert_eq!(requests[1].after.as_deref(), Some("ak:cursor:durable"));
+        assert_eq!(
+            store.load(scope()).await.unwrap().as_deref(),
+            Some("ak:cursor:caught-up")
         );
     }
 

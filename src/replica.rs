@@ -237,10 +237,18 @@ impl RealmReplica {
             .map_err(|error| Error::Protocol(error.to_string()))?;
         // Personal history originates in a Human PCR. Its native H authority
         // is private and cannot be established by a public Realm bundle.
-        if snapshot
+        if snapshot.current_state_entries.iter().any(|entry| {
+            matches!(
+                entry,
+                arkret_wire::CurrentState::Value {
+                    selector: arkret_wire::CurrentSelector::Sidecar { .. },
+                    ..
+                }
+            )
+        }) || snapshot
             .history_basis
             .as_ref()
-            .is_some_and(|basis| matches!(basis.stream_ref, StreamRef::Sidecar { .. }))
+            .is_some_and(|basis| basis.stream_ref.realm_id() != Some(&self.realm_id))
         {
             return Err(Error::Protocol(
                 "personal Sidecar history requires its authenticated home Station".into(),
@@ -976,8 +984,17 @@ pub(crate) fn validate_stream_snapshot(
     snapshot
         .validate_purpose()
         .map_err(|e| Error::Protocol(e.to_string()))?;
+    let is_sidecar = snapshot.current_state_entries.iter().any(|entry| {
+        matches!(
+            entry,
+            arkret_wire::CurrentState::Value {
+                selector: arkret_wire::CurrentSelector::Sidecar { .. },
+                ..
+            }
+        )
+    });
     if snapshot.realm_id.as_ref() != source.realm_id()
-        || (matches!(source, StreamRef::Sidecar { .. })
+        || (is_sidecar
             && (snapshot.governance_generation != 0 || snapshot.visible_stream_heads.len() != 1))
         || snapshot.visible_stream_heads.is_empty()
         || !snapshot
@@ -1756,8 +1773,8 @@ mod tests {
         multi.history_basis = None;
         // A valid signature by a project governor cannot turn a collaboration
         // Realm (even at epoch zero on the same Station) into a Human PCR.
-        let target = StreamRef::Sidecar {
-            sidecar_id: arkret_wire::SidecarId::from_event_id(&ordinary.event_id),
+        let target = StreamRef::Realm {
+            realm_id: RealmId::from_event_id(&ordinary.event_id),
         };
         let mut forged = snapshot.clone();
         forged.history_basis.as_mut().unwrap().stream_ref = target.clone();

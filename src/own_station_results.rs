@@ -112,7 +112,7 @@ pub async fn read_sidecar_history_create<Query>(
     if snapshot.session() != client.session()?
         || signed.history_basis.as_ref().is_none_or(|basis| {
             &basis.account_id != snapshot.session().account_id()
-                || !matches!(basis.stream_ref, StreamRef::Sidecar { .. })
+                || !matches!(basis.stream_ref, StreamRef::Realm { .. })
                 || reference.stream_ref != basis.stream_ref
                 || reference.stream_position != 0
                 || !basis.accepted_dependency_refs.is_empty()
@@ -239,6 +239,7 @@ enum ReplicaContext {
 #[derive(Clone)]
 pub struct OwnStationReplica {
     source: StreamRef,
+    is_sidecar: bool,
     context: Option<ReplicaContext>,
     heads: BTreeMap<StreamRef, CommitStreamHead>,
     current_heads: BTreeMap<StreamRef, CommitStreamHead>,
@@ -254,9 +255,17 @@ impl OwnStationReplica {
         Self::for_stream(StreamRef::Realm { realm_id })
     }
 
+    pub fn for_sidecar(realm_id: RealmId) -> Self {
+        Self {
+            is_sidecar: true,
+            ..Self::for_stream(StreamRef::Realm { realm_id })
+        }
+    }
+
     pub fn for_stream(source: StreamRef) -> Self {
         Self {
             source,
+            is_sidecar: false,
             context: None,
             heads: BTreeMap::new(),
             current_heads: BTreeMap::new(),
@@ -266,6 +275,10 @@ impl OwnStationReplica {
             snapshot: None,
             call_axis_stamps: BTreeMap::new(),
         }
+    }
+
+    pub fn is_sidecar(&self) -> bool {
+        self.is_sidecar
     }
     fn covers(&self, stream: &StreamRef) -> bool {
         crate::replica::stream_in_snapshot(&self.source, stream)
@@ -302,7 +315,7 @@ impl OwnStationReplica {
         stream: &StreamRef,
         retain_complete_prefix: bool,
     ) -> Result<(Self, Vec<OwnStationScanPage>)> {
-        if !matches!(stream, StreamRef::Sidecar { .. }) || stream != &self.source {
+        if !self.is_sidecar || !matches!(stream, StreamRef::Realm { .. }) || stream != &self.source {
             return Err(protocol(
                 "complete private history requires the selected Sidecar",
             ));
@@ -335,7 +348,7 @@ impl OwnStationReplica {
         let base = if retained.is_some() {
             candidate.clone()
         } else {
-            Self::for_stream(self.source.clone())
+            Self::for_sidecar(stream.require_realm_id()?.clone())
         };
         let (recovered, pages) = crate::history_recovery::replay_with_admitted_replica(
             client,
@@ -506,7 +519,7 @@ impl OwnStationReplica {
         // A re-read durable private head can resume the same authorized target
         // above its floor without loading an unrelated Realm current snapshot.
         if self.snapshot.is_none()
-            && matches!(expected.stream_ref, StreamRef::Sidecar { .. })
+            && self.is_sidecar
             && row.commit().governance_generation == 0
             && let Some(floor) = &outcome.readable_floor
         {
@@ -678,7 +691,7 @@ impl OwnStationReplica {
                 || commit.previous_commit_ref != previous_id
                 || commit.governance_generation < generation
                 || (historical_floor.is_some()
-                    && matches!(request.stream_ref, StreamRef::Sidecar { .. })
+                    && self.is_sidecar
                     && commit.governance_generation != 0)
             {
                 return Err(protocol(
@@ -704,7 +717,7 @@ impl OwnStationReplica {
         let verified_signers =
             verify_scan_originals(client, &request.stream_ref, &outcome.committed_events).await?;
         if let Some(last) = outcome.committed_events.last() {
-            if matches!(request.stream_ref, StreamRef::Sidecar { .. }) {
+            if self.is_sidecar {
                 if complete_prefix
                     && outcome
                         .committed_events
@@ -751,17 +764,25 @@ impl OwnStationReplica {
     }
 
     fn install_snapshot_value(&mut self, snapshot: &RealmStateSnapshot) -> Result<()> {
-        if self.source.realm_id().is_some() {
+        if !self.is_sidecar {
             snapshot
                 .require_full_recovery()
                 .map_err(|e| protocol(&e.to_string()))?;
-        } else if snapshot
-            .history_basis
-            .as_ref()
-            .map(|basis| &basis.stream_ref)
-            != Some(&self.source)
-        {
-            return Err(protocol("private cut differs from its selected stream"));
+        } else {
+            if !matches!(self.source, StreamRef::Realm { .. }) {
+                return Err(protocol("Sidecar replica requires a Realm stream"));
+            }
+            if snapshot
+                .history_basis
+                .as_ref()
+                .map(|basis| &basis.stream_ref)
+                != Some(&self.source)
+            {
+                return Err(protocol("private cut differs from its selected stream"));
+            }
+            snapshot
+                .sidecar_history_definition()
+                .map_err(|e| protocol(&e.to_string()))?;
         }
         validate_snapshot(snapshot, &self.source)?;
         if let Some(previous) = &self.snapshot {
@@ -933,7 +954,7 @@ impl OwnStationReplica {
         {
             return Err(protocol("ordinary floor basis mixes head, floor or stream"));
         }
-        let creation = if matches!(stream_ref, StreamRef::Sidecar { .. }) {
+        let creation = if self.is_sidecar {
             Some(snapshot.sidecar_history_definition()?.0)
         } else {
             None
@@ -1555,7 +1576,7 @@ async fn verify_prepared_originals(
                 .ok_or_else(|| protocol("exact historical signer result is missing"))?;
             let (material, fact) = verify_original_signer(original, resolution)?;
             let event = &original.full.event;
-            if matches!(event.scope_ref, arkret_wire::ScopeRef::Sidecar { .. })
+            if matches!(event.scope_ref, arkret_wire::ScopeRef::Realm { .. })
                 && matches!(
                     event.kind,
                     arkret_wire::EventKind::CallRecordingStart | arkret_wire::EventKind::CallState
@@ -2070,19 +2091,37 @@ pub async fn read_call_create(
     }
     let genesis = match scope {
         arkret_wire::ScopeRef::Realm { realm_id } => {
-            Some(read_collaboration_realm_genesis(client, realm_id).await?)
-        }
-        arkret_wire::ScopeRef::Sidecar { .. } => {
-            let snapshot = client.snapshot_head(&reference.stream_ref).await?;
-            consume_bound_snapshot(&snapshot, &reference.stream_ref)?;
-            let (create, _) = snapshot
-                .value()?
-                .sidecar_history_definition()
-                .map_err(|e| protocol(&e.to_string()))?;
-            read_sidecar_history_create(client, &snapshot, &create)
-                .await?
-                .full()?;
-            None
+            let genesis_event_id = realm_id.event_id();
+            let genesis_response = client.committed_event_get(&genesis_event_id).await?;
+            if genesis_response.session() != client.session()?
+                || genesis_response.request() != &genesis_event_id
+            {
+                return Err(protocol(
+                    "member Genesis belongs to another request or session",
+                ));
+            }
+            let is_sidecar = matches!(
+                genesis_response.value()?,
+                CommittedEventView::Full(full) if full.event.is_sidecar_genesis()
+            );
+            if is_sidecar {
+                let snapshot = client.snapshot_head(&reference.stream_ref).await?;
+                consume_bound_snapshot(&snapshot, &reference.stream_ref)?;
+                let (create, _) = snapshot
+                    .value()?
+                    .sidecar_history_definition()
+                    .map_err(|e| protocol(&e.to_string()))?;
+                read_sidecar_history_create(client, &snapshot, &create)
+                    .await?
+                    .full()?;
+                None
+            } else {
+                validate_member_realm_genesis(genesis_response.value()?, realm_id)?;
+                verify_row(client, genesis_response.value()?).await?;
+                client.session()?;
+                validate_member_realm_genesis(genesis_response.value()?, realm_id)?;
+                Some(genesis_response)
+            }
         }
         _ => return Err(protocol("Call parent has no chat stream")),
     };
@@ -2513,8 +2552,8 @@ pub(crate) mod tests {
             call_create_reference(&CommittedEventView::Full(other_scope), &scope, &id).is_err()
         );
 
-        let sidecar = arkret_wire::ScopeRef::Sidecar {
-            sidecar_id: arkret_wire::SidecarId::from_event_id(&wrong),
+        let sidecar = arkret_wire::ScopeRef::Realm {
+            realm_id: RealmId::from_event_id(&wrong),
         };
         assert!(call_create_reference(&row, &sidecar, &id).is_err());
 
@@ -3657,8 +3696,9 @@ pub(crate) mod tests {
         key: &arkret_models_identity::ResolvedSignerKey,
         definition: &serde_json::Value,
     ) {
-        let stream = StreamRef::Sidecar {
-            sidecar_id: arkret_wire::SidecarId::from_event_id(&event.event_id),
+        let realm_id = RealmId::from_event_id(&event.event_id);
+        let stream = StreamRef::Realm {
+            realm_id: realm_id.clone(),
         };
         let agent = arkret_wire::AccountId::new(
             arkret_wire::DidCoreId::new("ak:did_core:web:agent.example").unwrap(),
@@ -3706,7 +3746,7 @@ pub(crate) mod tests {
                 vec![],
             );
             old.signature.verification_method =
-                arkret_wire::DidUrl::new("did:web:station.example#notary").unwrap();
+                arkret_wire::DidUrl::new("did:web:station.example#station-signing").unwrap();
             let signed = old.history_basis.as_mut().unwrap();
             signed.account_id = agent.clone();
             signed.accepted_dependency_refs.clear();
@@ -3717,12 +3757,9 @@ pub(crate) mod tests {
                 ))
                 .unwrap();
             }
-            let StreamRef::Sidecar { sidecar_id, .. } = &stream else {
-                unreachable!()
-            };
             old.current_state_entries.push(CurrentState::Value {
                 selector: arkret_wire::CurrentSelector::Sidecar {
-                    sidecar_id: sidecar_id.clone(),
+                    realm_id: realm_id.clone(),
                 },
                 source_stream_ref: reference.stream_ref.clone(),
                 revision: arkret_wire::CurrentRevision {
@@ -3797,7 +3834,7 @@ pub(crate) mod tests {
                 agent.clone(),
                 Arc::new(std::sync::atomic::AtomicBool::new(true)),
             );
-            let mut replica = OwnStationReplica::for_stream(stream.clone());
+            let mut replica = OwnStationReplica::for_sidecar(realm_id.clone());
             let outcome =
                 crate::history_recovery::window_pages(&source, None, &mut replica, &window).await;
             assert_eq!(
@@ -3986,7 +4023,7 @@ pub(crate) mod tests {
         commit.signature = arkret_signatures::detached_object::sign_detached_object(
             &unsigned,
             arkret_wire::DetachedSignatureContext::StreamCommit,
-            arkret_wire::DidUrl::new("did:web:station.example#notary").unwrap(),
+            arkret_wire::DidUrl::new("did:web:station.example#station-signing").unwrap(),
             commit.committed_at,
             &ed25519_dalek::SigningKey::from_bytes(&[43; 32]),
         )
@@ -5640,7 +5677,7 @@ pub(crate) mod tests {
             value.signature = arkret_signatures::detached_object::sign_detached_object(
                 &arkret_canonical::unsigned_value(&value, &["signature"]).unwrap(),
                 arkret_wire::DetachedSignatureContext::RealmSnapshot,
-                arkret_wire::DidUrl::new("did:web:station.example#notary").unwrap(),
+                arkret_wire::DidUrl::new("did:web:station.example#station-signing").unwrap(),
                 value.created_at,
                 &ed25519_dalek::SigningKey::from_bytes(&[43; 32]),
             )

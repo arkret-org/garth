@@ -11,7 +11,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let transport = ClientBuilder::new(Url::parse("https://station.example")?).build()?;
     let client = ArkretClient::new(transport, MemoryStore::new());
 
-    // Every Realm, Circle and Sidecar is replicated as its own commit stream.
+    // Every Realm and Sidecar is replicated as its own commit stream.
     let realm_id = RealmId::from_event_id(&EventId::from_digest(
         arkret_canonical::DigestSuite::Sha256,
         [7; 32],

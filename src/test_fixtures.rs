@@ -113,7 +113,7 @@ pub fn personal_sidecar_create(
         accepted_at: at(1),
     };
     let definition = serde_json::to_value(arkret_models_collaboration::sidecar::Sidecar {
-        id: arkret_wire::SidecarId::from_event_id(&create.event_id),
+        id: arkret_wire::RealmId::from_event_id(&create.event_id),
         schema: "ak.schema.sidecar.v1".into(),
         encryption_mode:
             arkret_models_collaboration::sidecar::SidecarEncryptionMode::PlaintextAllowed,

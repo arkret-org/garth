@@ -38,6 +38,9 @@ impl AccountSubscribeTransport for arkret_http_client::Client {
 
 // Both HTTP and multiplexed transports use the same resume/reset and hint semantics.
 // A missing hint leaves the local jittered delay as the only floor.
+// Note: `AccountSubscribeTransport` flushes any buffered delta frames before
+// surfacing `Dropped`, and `AccountRunner` refuses to advance past a committed
+// checkpoint cursor on `ReconnectAfter`.
 pub(crate) fn reconnect_action(
     interrupt: AccountStreamInterrupt,
 ) -> Result<AccountSubscribeReadAction> {
@@ -381,6 +384,7 @@ mod tests {
                     AccountSubscribeReadAction::Batch(AccountSubscribeBatch {
                         frames: Vec::new(),
                         cursor: "ak:cursor:caught-up".into(),
+                        reconnect_after_ms: None,
                     }),
                 ));
             }
@@ -618,6 +622,7 @@ mod tests {
             Ok(AccountSubscribeReadAction::Batch(AccountSubscribeBatch {
                 frames: Vec::new(),
                 cursor: "ak:cursor:fresh".into(),
+                reconnect_after_ms: None,
             })),
         ]);
         subscription
@@ -816,6 +821,7 @@ mod tests {
             AccountSubscribeBatch {
                 frames: Vec::new(),
                 cursor: "ak:cursor:next".to_owned(),
+                reconnect_after_ms: None,
             },
         )]);
         subscription
@@ -848,6 +854,7 @@ mod tests {
             AccountSubscribeBatch {
                 frames: Vec::new(),
                 cursor: "ak:cursor:local".to_owned(),
+                reconnect_after_ms: None,
             },
         )]);
         subscription
@@ -880,6 +887,7 @@ mod tests {
             AccountSubscribeBatch {
                 frames: Vec::new(),
                 cursor: "ak:cursor:next".to_owned(),
+                reconnect_after_ms: None,
             },
         )]);
         assert!(

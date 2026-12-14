@@ -479,7 +479,7 @@ pub fn account_frame_to_client_events(
     }
     for entry in frame.sidecar_windows.iter().flatten() {
         let stream = &entry.window.stream_ref;
-        if !matches!(stream, StreamRef::Sidecar { .. }) {
+        if !matches!(stream, StreamRef::Realm { .. }) {
             return Err(Error::Protocol(
                 "private window does not name a Sidecar".into(),
             ));
@@ -708,7 +708,7 @@ mod tests {
     use arkret_models_collaboration::sync_frames::current_states::AccountCurrentCoverage;
     use arkret_wire::{
         CommittedEventFullView, CommittedEventWithheldView, EventDisclosure, EventDisclosureStatus,
-        EventId, RealmSnapshotId, ScopeRef, SidecarId, StrandId, StreamCommitId,
+        EventId, RealmId, RealmSnapshotId, ScopeRef, StrandId, StreamCommitId,
     };
     use serde_json::json;
 
@@ -731,8 +731,8 @@ mod tests {
     }
 
     fn private_stream() -> StreamRef {
-        StreamRef::Sidecar {
-            sidecar_id: SidecarId::from_event_id(&EventId::from_digest(
+        StreamRef::Realm {
+            realm_id: RealmId::from_event_id(&EventId::from_digest(
                 DigestSuite::Sha256,
                 [5; 32],
             )),
@@ -822,12 +822,12 @@ mod tests {
 
         // Each independent stream starts at its own position zero.
         let private_stream = private_stream();
-        let StreamRef::Sidecar { sidecar_id, .. } = &private_stream else {
+        let StreamRef::Realm { realm_id, .. } = &private_stream else {
             unreachable!("the fixture constructs a Sidecar stream")
         };
         let mut private_event = realm_event.clone();
-        private_event.scope_ref = ScopeRef::Sidecar {
-            sidecar_id: sidecar_id.clone(),
+        private_event.scope_ref = ScopeRef::Realm {
+            realm_id: realm_id.clone(),
         };
         state
             .apply(&delta(

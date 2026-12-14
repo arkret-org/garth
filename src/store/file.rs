@@ -562,8 +562,8 @@ mod inbox_tests {
         };
         let private = CursorScope::CommitStream {
             service_id: None,
-            stream_ref: arkret_wire::StreamRef::Sidecar {
-                sidecar_id: arkret_wire::SidecarId::from_event_id(&EventId::from_digest(
+            stream_ref: arkret_wire::StreamRef::Realm {
+                realm_id: arkret_wire::RealmId::from_event_id(&EventId::from_digest(
                     arkret_canonical::DigestSuite::Sha256,
                     [12; 32],
                 )),

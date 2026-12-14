@@ -381,7 +381,7 @@ mod tests {
                 local_id: "service",
                 also_known_as: &[],
                 version_created_at: inception_at,
-                did_key_fragment: Some("notary-key"),
+                did_key_fragment: Some("station-signing"),
             },
             &[seed; 32],
         )

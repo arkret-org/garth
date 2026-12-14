@@ -137,14 +137,14 @@ fn scope_group_mapping_preserves_the_existing_v1_keyspace() {
         checkpoint().scope_key
     );
     let id = EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [1; 32]);
-    let sidecar = ScopeRef::Sidecar {
-        sidecar_id: arkret_wire::SidecarId::from_event_id(&id),
+    let sidecar = ScopeRef::Realm {
+        realm_id: arkret_wire::RealmId::from_event_id(&id),
     };
     assert_eq!(
         scope_checkpoint_key_for_group(&sidecar, "group-one").unwrap(),
-        format!("{}\u{1f}group-one", scope_checkpoint_key(&sidecar).unwrap())
+        scope_checkpoint_key(&sidecar).unwrap()
     );
-    assert_ne!(
+    assert_eq!(
         scope_checkpoint_key_for_group(&sidecar, "group-one").unwrap(),
         scope_checkpoint_key_for_group(&sidecar, "group-two").unwrap()
     );
