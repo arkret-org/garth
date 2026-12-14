@@ -1897,7 +1897,9 @@ fn agent_pcr_genesis_original(
             })
         || original.commit.stream_position != 0
         || original.commit.previous_commit_ref.is_some()
-        || event.authorization_ref.is_none()
+        || event.authorization_ref.as_deref() != Some(arkret_wire::OWNED_AGENT_BIRTH_ANCHOR_AUTHORITY_REF)
+        || payload.birth_anchor_assertion.is_none()
+        || !agent.principal_id.as_str().starts_with("ak:did_core:key:")
         || payload.object.governance_station_id != controller.station_id
         || payload
             .object
@@ -1977,7 +1979,7 @@ fn agent_pcr_controller_original(
         || event.actual_signer().as_account_id() != Some(controller)
         || agent.station_id != controller.station_id
         || agent.principal_id == controller.principal_id
-        || event.authorization_ref.is_none()
+        || event.authorization_ref.as_deref() != Some(event.require_realm_id()?.event_id().as_str())
         || !matches!(event.scope_ref, arkret_wire::ScopeRef::Realm { .. })
         || original.commit.stream_ref != event.stream_ref()?
         || original.commit.producer_signer_fact_digest.is_some()
@@ -3895,24 +3897,10 @@ pub(crate) mod tests {
                 .unwrap(),
             station.clone(),
         );
-        let endpoint = url::Url::parse("https://agent.example/").unwrap();
-        let next_key = arkret_canonical::ed25519_pubkey_to_did_key_multibase(
-            ed25519_dalek::SigningKey::from_bytes(&[45; 32])
-                .verifying_key()
-                .as_bytes(),
-        );
-        let inception = arkret_signatures::webvh::prepare_agent_inception(
-            &arkret_signatures::webvh::AgentInceptionInput {
-                principal_endpoint: &endpoint,
-                local_id: "fixture-agent",
-                controller_principal_id: &controller.principal_id,
-                version_created_at: crate::test_fixtures::at(0),
-                root_seed: &[44; 32],
-                next_root_public_key_multibase: &next_key,
-            },
-        )
-        .unwrap();
-        let agent_did = arkret_wire::Did::new(inception.did.clone()).unwrap();
+        let birth = ed25519_dalek::SigningKey::from_bytes(&[44; 32]);
+        let public = arkret_canonical::ed25519_pubkey_to_did_key_multibase(birth.verifying_key().as_bytes());
+        let agent_did = arkret_wire::Did::new(format!("did:key:{public}")).unwrap();
+        let head = arkret_canonical::sha256_digest(agent_did.as_str().as_bytes());
         let agent_core = arkret_wire::project_did_to_core_id(&agent_did).unwrap();
         let object = RealmGenesis::new(
             RealmPurpose::AgentControl,
@@ -3926,24 +3914,26 @@ pub(crate) mod tests {
             None,
             Some(arkret_models_identity::ResolutionCommitment {
                 did: agent_did.clone(),
-                method_history_head: arkret_canonical::canonical_sha256(&inception.log_entry)
-                    .unwrap(),
-                version_id: inception.log_entry["versionId"].as_str().unwrap().into(),
+                method_history_head: head.clone(),
+                version_id: format!("synthetic-did-{head}"),
             }),
         )
         .unwrap();
-        let payload =
-            arkret_models_collaboration::events_payloads::realm::RealmCreatePayload::new(object)
-                .to_value()
-                .unwrap();
+        let proof = arkret_signatures::agent::sign_agent_birth_anchor(
+            &birth, &agent_core, &controller, &object.genesis_salt,
+            &arkret_wire::Hash::new(format!("sha256:{}", "b".repeat(64))).unwrap(),
+        ).unwrap();
+        let mut create = arkret_models_collaboration::events_payloads::realm::RealmCreatePayload::new(object);
+        create.birth_anchor_assertion = Some(proof);
+        let payload = create.to_value().unwrap();
         let mut event =
             crate::test_fixtures::event(91, arkret_wire::EventKind::RealmCreate, payload);
         event.actor_id =
             arkret_wire::ActorId::account(arkret_wire::AccountId::new(agent_core, station));
         event.executed_by = Some(arkret_wire::ActorId::account(controller));
-        event.authorization_ref = Some(arkret_wire::AuthorizationRef::from(
-            arkret_wire::DidUrl::new(format!("{}#managed-controller", agent_did.as_str())).unwrap(),
-        ));
+        event.authorization_ref = Some(arkret_wire::AuthorizationRef::new(
+            arkret_wire::OWNED_AGENT_BIRTH_ANCHOR_AUTHORITY_REF,
+        ).unwrap());
         event.scope_ref = arkret_wire::ScopeRef::RealmGenesis;
         event.created_at = crate::test_fixtures::at(2);
         event.producer_proof = None;
