@@ -75,6 +75,7 @@ pub async fn read_creator_scope(
         })
         .ok_or_else(|| protocol("creator current cut omits Realm origin"))?;
     let origin: RealmGenesis = serde_json::from_value(origin.clone()).map_err(protocol)?;
+    let member = origin.purpose.is_member_realm();
     let sequence = next_creator_read_sequence()?;
     let session = before.session();
     if intent.owner_actor_id().as_account_id() != Some(session.account_id()) {
@@ -88,22 +89,35 @@ pub async fn read_creator_scope(
         session.epoch(),
         sequence,
     )?;
-    let response = client
-        .committed_event_get(intent.scope_create_event_id())
-        .await?;
-    let CommittedEventView::Full(full) = response.value()? else {
-        return Err(protocol("creator original Create is withheld"));
+    let full = if member {
+        if intent.scope_create_event_id() != &realm.event_id() {
+            return Err(protocol("creator intent names another founding original"));
+        }
+        let original =
+            crate::own_station_results::read_collaboration_realm_genesis(client, realm).await?;
+        let CommittedEventView::Full(full) = original.value()? else {
+            return Err(protocol("creator founding original is withheld"));
+        };
+        full.clone()
+    } else {
+        let response = client
+            .committed_event_get(intent.scope_create_event_id())
+            .await?;
+        let CommittedEventView::Full(full) = response.value()? else {
+            return Err(protocol("creator original Create is withheld"));
+        };
+        let full = full.clone();
+        let reference = CommittedEventRef {
+            event_id: full.event.event_id.clone(),
+            commit_id: full.commit.commit_id.clone(),
+            stream_ref: full.commit.stream_ref.clone(),
+            stream_position: full.commit.stream_position,
+        };
+        consume_bound_event(client, &reference, response)
+            .await?
+            .value()?;
+        full
     };
-    let full = full.clone();
-    let reference = CommittedEventRef {
-        event_id: full.event.event_id.clone(),
-        commit_id: full.commit.commit_id.clone(),
-        stream_ref: full.commit.stream_ref.clone(),
-        stream_position: full.commit.stream_position,
-    };
-    consume_bound_event(client, &reference, response)
-        .await?
-        .value()?;
     let accepted_create = MlsCreatorBootstrapAcceptedCreate::new(
         intent,
         full.event,
@@ -120,6 +134,58 @@ pub async fn read_creator_scope(
     let mut after = None;
     let mut genesis = None;
     let mut bytes = 0usize;
+    // A member may read the founding original separately from the history
+    // window. Authenticate the first readable row and chain the entire suffix
+    // to the current head. Never infer Genesis absence from that suffix alone.
+    let floor = snapshot
+        .retention_and_history_floor
+        .stream_floors
+        .iter()
+        .find(|entry| entry.stream_ref == stream)
+        .map_or(0, |entry| entry.oldest_position);
+    if member && floor > 0 {
+        if floor > head.stream_position {
+            return Err(protocol("creator floor is beyond the current head"));
+        }
+        let response = client
+            .scan_commit_stream(&StreamScanRequestBody {
+                stream_ref: stream.clone(),
+                direction: StreamScanDirection::Before(Some(
+                    floor
+                        .checked_add(1)
+                        .ok_or_else(|| protocol("creator floor position exhausted"))?,
+                )),
+                limit: 1,
+            })
+            .await?;
+        let result = response.value()?;
+        let basis = result
+            .readable_floor
+            .as_ref()
+            .filter(|basis| basis.oldest_position == floor)
+            .ok_or_else(|| protocol("creator floor differs from the installed snapshot"))?;
+        let [CommittedEventView::Full(row)] = result.committed_events.as_slice() else {
+            return Err(protocol("creator floor requires its exact full original"));
+        };
+        let anchor = arkret_wire::CommitStreamHead {
+            stream_ref: stream.clone(),
+            stream_position: floor,
+            commit_id: basis.floor_commit_id.clone(),
+        };
+        bytes = serde_json::to_vec(row).map_err(protocol)?.len();
+        if bytes > 64 * 1024 * 1024 {
+            return Err(protocol("creator floor exceeds bounded read capacity"));
+        }
+        if row.event.kind == EventKind::MlsGenesis
+            && row.event.scope_ref == *intent.effective_scope()
+        {
+            genesis = Some(row.clone());
+        }
+        replica
+            .restore_bound_head(client, &anchor, response)
+            .await?;
+        after = Some(floor);
+    }
     loop {
         let next = after
             .map_or(Some(0), |value: u64| value.checked_add(1))
@@ -172,6 +238,35 @@ pub async fn read_creator_scope(
     if replica.head(&stream) != Some(head) {
         return Err(Error::AuthorityCutBehind);
     }
+    if member && floor > 0 {
+        let mut current = None;
+        for entry in &snapshot.current_state_entries {
+            let CurrentState::Value {
+                selector,
+                source_stream_ref,
+                value,
+                ..
+            } = entry;
+            if matches!(selector, CurrentSelector::MlsGroup { scope_ref } if scope_ref == intent.effective_scope())
+            {
+                let group: arkret_wire::MlsGroupValue =
+                    serde_json::from_value(value.clone()).map_err(protocol)?;
+                if source_stream_ref != &stream
+                    || group.effective_scope != *intent.effective_scope()
+                    || current.replace(group.genesis_event_ref).is_some()
+                {
+                    return Err(protocol(
+                        "creator MLS current is ambiguous or outside the stream",
+                    ));
+                }
+            }
+        }
+        if current.as_ref() != genesis.as_ref().map(|row| &row.event.event_id) {
+            return Err(protocol(
+                "creator readable history does not prove the current MLS Genesis",
+            ));
+        }
+    }
     if genesis.is_none() {
         validate_creator_genesis_absence_snapshot(intent, &accepted_create, snapshot)?;
     }
@@ -181,7 +276,8 @@ pub async fn read_creator_scope(
         })
         .await?;
     let after = after.value()?;
-    if after.governance_generation != snapshot.governance_generation
+    if after.retention_and_history_floor != snapshot.retention_and_history_floor
+        || after.governance_generation != snapshot.governance_generation
         || after.visible_stream_heads != snapshot.visible_stream_heads
     {
         return Err(Error::AuthorityCutBehind);

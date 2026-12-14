@@ -4628,6 +4628,11 @@ pub(crate) mod tests {
             _ => unreachable!(),
         })
         .unwrap();
+        // Subsequent controller writes reference the accepted Agent PCR
+        // Create, not the controller's original provisioning authority.
+        event.authorization_ref = Some(
+            arkret_wire::AuthorizationRef::new(event.event_id.to_string()).unwrap(),
+        );
         event.scope_ref = arkret_wire::ScopeRef::Realm {
             realm_id: event.require_realm_id().unwrap(),
         };
