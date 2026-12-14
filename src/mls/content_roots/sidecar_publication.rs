@@ -68,7 +68,7 @@ pub fn seal_sidecar_capture_segment(
     prepared
         .validate_for_request(
             &arkret_models_crypto::SidecarCapturePrepareQuery {
-                realm_id: arkret_wire::RealmId::from_event_id(&segment.sidecar_id.event_id()),
+                realm_id: segment.realm_id.clone(),
                 start_event_ref: segment.start_event_ref.clone(),
             },
             at,

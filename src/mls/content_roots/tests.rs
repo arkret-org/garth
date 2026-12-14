@@ -40,7 +40,7 @@ async fn recovered_capture_segment_reopens_at_its_signed_start_and_call_epoch() 
     let store = MemorySecureKeyStore::default();
     let segment = CallCaptureSegmentKey {
         item_kind: CallCaptureSegmentKeyKind::CallCaptureSegmentKey,
-        sidecar_id: arkret_wire::SidecarId::from_event_id(&EventId::from_digest(
+        realm_id: arkret_wire::RealmId::from_event_id(&EventId::from_digest(
             arkret_canonical::DigestSuite::Sha256,
             [1; 32],
         )),

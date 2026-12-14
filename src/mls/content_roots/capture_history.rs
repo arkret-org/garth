@@ -43,7 +43,7 @@ impl ContentRootVault<'_> {
             group_state_event_ref,
             epoch,
         } = history;
-        let ScopeRef::Sidecar { sidecar_id } = &start.scope_ref else {
+        let ScopeRef::Realm { realm_id } = &start.scope_ref else {
             return Err(invalid());
         };
         let original = start.as_call_recording_start().map_err(rejected)?;
@@ -104,7 +104,7 @@ impl ContentRootVault<'_> {
             .map_err(rejected)?;
         }
         let coords = CallCaptureSegmentCoordinates {
-            sidecar_id: sidecar_id.clone(),
+            realm_id: realm_id.clone(),
             call_id: original.call_id.clone(),
             recording_id: original.recording_id.clone(),
             capture_kind: original.capture_kind,

@@ -16,6 +16,12 @@ const CAS_ATTEMPTS: usize = 8;
 
 mod capture_history;
 pub use capture_history::AcceptedCaptureHistory;
+pub mod capture_production;
+pub use capture_production::{
+    ProducedEncryptedRecording, ProducedEncryptedTranscript, decrypt_authorized_recording_with_dek,
+    decrypt_authorized_transcript_with_dek, encrypt_call_recording_segment,
+    encrypt_call_transcript_segment, recording_encryption_context, transcript_encryption_context,
+};
 mod native_root_publication;
 pub mod sidecar_publication;
 pub use native_root_publication::{
