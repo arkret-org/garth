@@ -1106,7 +1106,9 @@ mod tests {
         let realm_id = realm(1);
         let first = committed_ref(realm_id.clone(), 2, 8);
         let mut second = committed_ref(realm_id.clone(), 4, 9);
-        second.stream_ref = StreamRef::RealmControl { realm_id: realm_id.clone() };
+        second.stream_ref = StreamRef::RealmControl {
+            realm_id: realm_id.clone(),
+        };
         assert!(validate_recovery_commit_boundary(&realm_id, &first, &second).is_err());
     }
 

@@ -732,10 +732,7 @@ mod tests {
 
     fn private_stream() -> StreamRef {
         StreamRef::Realm {
-            realm_id: RealmId::from_event_id(&EventId::from_digest(
-                DigestSuite::Sha256,
-                [5; 32],
-            )),
+            realm_id: RealmId::from_event_id(&EventId::from_digest(DigestSuite::Sha256, [5; 32])),
         }
     }
 
