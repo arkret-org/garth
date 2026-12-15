@@ -8,9 +8,8 @@
 //! answers it identically.
 
 use arkret_models_crypto::{
-    KeyOperationSignature, KeyPackageClaimRecord, KeyPackagesClaimResponseBody,
-    KeyPackagesConsumeRequestBody, MlsCommitPayload, RecipientMlsDurableReceipt,
-    RecipientMlsDurableSigner,
+    KeyOperationSignature, KeyPackageClaimRecord, KeyPackagesClaimResponseBody, MlsCommitPayload,
+    RecipientMlsDurableReceipt, RecipientMlsDurableSigner,
 };
 use arkret_wire::{
     ActorId, Base64UrlString, DeviceId, DidCoreId, DidUrl, DomainSeparationId, EndpointId, EventId,
@@ -293,7 +292,7 @@ pub fn signed_welcome_consume(
     joined_epoch: u64,
     durable_at: DateTime<Utc>,
     sign: impl Fn(&str, &[u8]) -> Result<KeyOperationSignature>,
-) -> Result<KeyPackagesConsumeRequestBody> {
+) -> Result<RecipientMlsDurableReceipt> {
     let refused = |detail: &str| Error::Protocol(format!("MLS Welcome consume: {detail}"));
     let record = outcome
         .claims

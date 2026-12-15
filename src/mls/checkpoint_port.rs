@@ -3,7 +3,7 @@
 
 use std::future::Future;
 
-use arkret_models_crypto::KeyPackagesConsumeRequestBody;
+use arkret_models_crypto::RecipientMlsDurableReceipt;
 use arkret_wire::{EventId, ScopeRef};
 
 use super::checkpoint::MlsLocalCheckpointEnvelope;
@@ -37,7 +37,7 @@ pub struct MlsCheckpointInstall {
     pub accepted_event_id: EventId,
     /// Persist in the same unit as a joined checkpoint; send only after
     /// durability. A retry retains these exact signed bytes.
-    pub consume: Option<KeyPackagesConsumeRequestBody>,
+    pub consume: Option<RecipientMlsDurableReceipt>,
 }
 
 pub trait MlsCheckpointPort: MaybeSend {

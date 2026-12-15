@@ -37,7 +37,7 @@ pub fn seal_sidecar_root(
     if prepared.root_context != root.root_context {
         return Err(rejected("Sidecar root differs from the admitted epoch"));
     }
-    let (draft, public) = deposit_draft(
+    let (draft, _) = deposit_draft(
         &prepared.backup_hpke,
         producer,
         controller,
@@ -52,7 +52,7 @@ pub fn seal_sidecar_root(
         prepared.recovery_policy_ref.clone(),
     )?;
     draft
-        .seal(vec![root.clone()], &public, sign)
+        .seal_sidecar_root(root.clone(), prepared, sign)
         .map_err(rejected)
 }
 
