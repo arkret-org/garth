@@ -575,9 +575,8 @@ mod tests {
         ) -> Result<SessionRefreshOptions> {
             let mut options = fallback.clone();
             if let Some(SessionGrantRefreshRequestBody::Agent(request)) = &mut options.request {
-                request.session_grant = state.session_grant.clone();
                 request.agent_session_refresh_proof.request_canonical_digest = arkret_models_collaboration::session_grant_bodies::agent_session_refresh_request_digest(
-                    &request.session_grant,&request.principal_id,&request.agent_key_authorization_ref,&state.audience_id,&request.agent_session_refresh_proof.verification_method,
+                    &state.session_grant,&request.principal_id,&request.agent_key_authorization_ref,&state.audience_id,&request.agent_session_refresh_proof.verification_method,
                 )?;
             }
             Ok(options)
@@ -744,7 +743,6 @@ mod tests {
         SessionRefreshOptions {
             request: Some(SessionGrantRefreshRequestBody::Agent(
                 AgentSessionGrantRefreshRequestBody {
-                    session_grant: state().session_grant.clone(),
                     audience_id: Some(audience),
                     principal_id: DidCoreId::new("ak:did_core:webvh:z6mkfixture:alice.example")
                         .unwrap(),

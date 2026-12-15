@@ -1155,7 +1155,9 @@ fn prepare_original(
             sender: HistoricalSignerKeyQuerySender::Service {
                 actor: event.actual_signer().clone(),
                 verification_method: proof.verification_method.clone(),
-                committed_event_ref: reference,
+                committed_event_ref: arkret_models_identity::HistoricalTargetRef::from_committed_ref(
+                    &reference,
+                ),
             },
         }
     } else if let Some(actor) = event.actual_signer().as_realm_actor_id() {
@@ -1179,7 +1181,9 @@ fn prepare_original(
             actor_id: event.actor_id.clone(),
             device_id,
             verification_method: proof.verification_method.clone(),
-            committed_event_ref: reference,
+            committed_event_ref: arkret_models_identity::HistoricalTargetRef::from_committed_ref(
+                &reference,
+            ),
         }
     } else {
         if event.actual_signer().as_account_id().is_none() {
@@ -1202,13 +1206,17 @@ fn prepare_original(
                 actor: arkret_wire::ActorId::account(human.account_id.clone()),
                 device_id: human.device_id.clone(),
                 verification_method: proof.verification_method.clone(),
-                committed_event_ref: reference,
+                committed_event_ref: arkret_models_identity::HistoricalTargetRef::from_committed_ref(
+                    &reference,
+                ),
             }
         } else {
             HistoricalSignerKeyQuerySender::Agent {
                 actor: event.actual_signer().clone(),
                 verification_method: proof.verification_method.clone(),
-                committed_event_ref: reference,
+                committed_event_ref: arkret_models_identity::HistoricalTargetRef::from_committed_ref(
+                    &reference,
+                ),
             }
         };
         SignerKeyQuerySelector::HistoricalEvent { sender }
@@ -2964,10 +2972,18 @@ pub(crate) mod tests {
                         };
                         assert_eq!(actor.as_account_id(), request.recipient_account_id.as_ref());
                         assert_eq!(
-                            serde_json::to_value(committed_event_ref).unwrap(),
+                            serde_json::to_value(
+                                committed_event_ref.with_stream(request.stream_ref.clone())
+                            )
+                            .unwrap(),
                             *expected
                         );
-                        assert_ne!(committed_event_ref, &key.authorization_ref);
+                        assert_ne!(
+                            committed_event_ref,
+                            &arkret_models_identity::HistoricalTargetRef::from_committed_ref(
+                                &key.authorization_ref
+                            )
+                        );
                     }
 
                     if body
@@ -3625,10 +3641,9 @@ pub(crate) mod tests {
                             actor: event.actor_id.clone(),
                             device_id: first_fact.device_id.clone(),
                             verification_method: first_fact.verification_method.clone(),
-                            committed_event_ref: CommittedEventRef {
+                            committed_event_ref: arkret_models_identity::HistoricalTargetRef {
                                 event_id: event.event_id.clone(),
                                 commit_id: commit.commit_id.clone(),
-                                stream_ref: commit.stream_ref.clone(),
                                 stream_position: commit.stream_position,
                             },
                         },

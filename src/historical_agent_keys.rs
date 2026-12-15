@@ -177,7 +177,9 @@ pub fn query_selector(selector: &EventAgentSelector) -> SignerKeyQuerySelector {
         sender: HistoricalSignerKeyQuerySender::Agent {
             actor: selector.agent_actor_id.clone(),
             verification_method: selector.verification_method.clone(),
-            committed_event_ref: selector.target_ref.clone(),
+            committed_event_ref: arkret_models_identity::HistoricalTargetRef::from_committed_ref(
+                &selector.target_ref,
+            ),
         },
     }
 }

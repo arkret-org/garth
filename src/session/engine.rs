@@ -76,8 +76,7 @@ impl PartialEq for PendingSessionGrantRefresh {
                     SessionGrantRefreshRequestBody::Human(a),
                     SessionGrantRefreshRequestBody::Human(b),
                 ) => {
-                    a.session_grant == b.session_grant
-                        && a.device_id == b.device_id
+                    a.device_id == b.device_id
                         && a.audience_id == b.audience_id
                         && a.accepted_device_possession_proof == b.accepted_device_possession_proof
                 }
@@ -85,8 +84,7 @@ impl PartialEq for PendingSessionGrantRefresh {
                     SessionGrantRefreshRequestBody::Agent(a),
                     SessionGrantRefreshRequestBody::Agent(b),
                 ) => {
-                    a.session_grant == b.session_grant
-                        && a.principal_id == b.principal_id
+                    a.principal_id == b.principal_id
                         && a.audience_id == b.audience_id
                         && a.agent_key_authorization_ref == b.agent_key_authorization_ref
                         && a.agent_session_refresh_proof == b.agent_session_refresh_proof
@@ -643,7 +641,7 @@ fn refresh_request(
         "session refresh DPoP key thumbprint is required",
     )?;
 
-    let (session_grant, audience) = match &request {
+    let audience = match &request {
         SessionGrantRefreshRequestBody::Human(request) => {
             if current.device_id.as_ref() != Some(&request.device_id)
                 || request
@@ -655,7 +653,7 @@ fn refresh_request(
                     "session refresh device or issuer-qualified predecessor changed",
                 ));
             }
-            (&request.session_grant, request.audience_id.as_ref())
+            request.audience_id.as_ref()
         }
         SessionGrantRefreshRequestBody::Agent(request) => {
             if current.device_id.is_some()
@@ -663,12 +661,9 @@ fn refresh_request(
             {
                 return Err(protocol("session refresh Agent holder changed"));
             }
-            (&request.session_grant, request.audience_id.as_ref())
+            request.audience_id.as_ref()
         }
     };
-    if session_grant != &current.session_grant {
-        return Err(protocol("session refresh exact predecessor changed"));
-    }
     if audience != Some(&current.audience_id) {
         return Err(protocol("session refresh audience changed"));
     }
@@ -679,7 +674,7 @@ fn refresh_request(
     }
 
     request
-        .validate()
+        .validate(&current.session_grant)
         .map_err(|error| protocol(error.to_string()))?;
     Ok((request, expected_dpop_jkt))
 }
@@ -711,9 +706,12 @@ fn state_from_issue_outcome(
     }
     let (principal_id, device_id, request_audience) = match request {
         SessionGrantRequestBody::Human(request) => (
-            &request.principal_id,
-            Some(&request.device_id),
-            &request.audience_id,
+            &request
+                .accepted_device_possession_proof
+                .account_id
+                .principal_id,
+            Some(&request.accepted_device_possession_proof.device_id),
+            &request.accepted_device_possession_proof.audience_id,
         ),
         SessionGrantRequestBody::Recovery(request) => (
             &request.principal_id,
@@ -1157,14 +1155,7 @@ pub(super) mod tests {
                     .unwrap(),
             )
             .unwrap();
-        arkret_auth::session_grant::human_session_grant_request(
-            request_id,
-            principal_id(),
-            device_id(),
-            audience(),
-            proof,
-        )
-        .unwrap()
+        arkret_auth::session_grant::human_session_grant_request(proof).unwrap()
     }
 
     pub(crate) fn opaque_secret(
@@ -1243,7 +1234,6 @@ pub(super) mod tests {
         SessionRefreshOptions {
             request: Some(SessionGrantRefreshRequestBody::Agent(
                 AgentSessionGrantRefreshRequestBody {
-                    session_grant: session_grant.clone(),
                     audience_id: Some(audience()),
                     principal_id: principal_id(),
                     agent_key_authorization_ref: agent_key_authorization_ref(),
@@ -1728,7 +1718,7 @@ pub(super) mod tests {
         let SessionGrantRefreshRequestBody::Agent(request) = &requests[0] else {
             panic!("test authors the Agent refresh branch");
         };
-        assert_eq!(request.session_grant, active_state().session_grant);
+        assert_eq!(request.principal_id, active_state().account_id.principal_id);
         assert_eq!(request.audience_id.as_ref(), Some(&audience()));
         let state = engine.current_state().unwrap();
         assert_eq!(state.grant_ref, grant_ref(2));
