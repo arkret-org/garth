@@ -54,6 +54,14 @@ pub async fn resolve_historical_agent_keys(
         else {
             continue;
         };
+        if arkret_models_identity::HistoricalTargetRef::for_stream(
+            &selector.target_ref,
+            &selector.stream_ref,
+        )
+        .is_err()
+        {
+            continue;
+        }
         let resolved = port
             .cached_keys(&selector.agent_actor_id, &selector.verification_method)
             .iter()
@@ -189,7 +197,8 @@ pub fn historical_key(
     selector: &EventAgentSelector,
     recipient: &arkret_wire::AccountId,
 ) -> Option<[u8; 32]> {
-    if entry.recipient_account_id != *recipient
+    if selector.target_ref.stream_ref != selector.stream_ref
+        || entry.recipient_account_id != *recipient
         || entry.stream_ref != selector.stream_ref
         || entry.target_ref != selector.target_ref
         || entry.receiver_id != selector.receiver_id

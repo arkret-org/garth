@@ -1144,6 +1144,13 @@ fn prepare_original(
         stream_ref: full.commit.stream_ref.clone(),
         stream_position: full.commit.stream_position,
     };
+    let target = arkret_models_identity::HistoricalTargetRef::for_stream(
+        &reference,
+        &event
+            .stream_ref()
+            .map_err(|err| protocol(&err.to_string()))?,
+    )
+    .map_err(|err| protocol(&err.to_string()))?;
     let selector = if matches!(event.actual_signer(), arkret_wire::ActorId::Service { .. })
         && (event.applet_id.is_some()
             || (source == OriginalSource::Ordinary
@@ -1155,9 +1162,7 @@ fn prepare_original(
             sender: HistoricalSignerKeyQuerySender::Service {
                 actor: event.actual_signer().clone(),
                 verification_method: proof.verification_method.clone(),
-                committed_event_ref: arkret_models_identity::HistoricalTargetRef::from_committed_ref(
-                    &reference,
-                ),
+                committed_event_ref: target,
             },
         }
     } else if let Some(actor) = event.actual_signer().as_realm_actor_id() {
@@ -1181,9 +1186,7 @@ fn prepare_original(
             actor_id: event.actor_id.clone(),
             device_id,
             verification_method: proof.verification_method.clone(),
-            committed_event_ref: arkret_models_identity::HistoricalTargetRef::from_committed_ref(
-                &reference,
-            ),
+            committed_event_ref: target,
         }
     } else {
         if event.actual_signer().as_account_id().is_none() {
@@ -1206,17 +1209,13 @@ fn prepare_original(
                 actor: arkret_wire::ActorId::account(human.account_id.clone()),
                 device_id: human.device_id.clone(),
                 verification_method: proof.verification_method.clone(),
-                committed_event_ref: arkret_models_identity::HistoricalTargetRef::from_committed_ref(
-                    &reference,
-                ),
+                committed_event_ref: target,
             }
         } else {
             HistoricalSignerKeyQuerySender::Agent {
                 actor: event.actual_signer().clone(),
                 verification_method: proof.verification_method.clone(),
-                committed_event_ref: arkret_models_identity::HistoricalTargetRef::from_committed_ref(
-                    &reference,
-                ),
+                committed_event_ref: target,
             }
         };
         SignerKeyQuerySelector::HistoricalEvent { sender }
@@ -1485,6 +1484,69 @@ fn historical_signer_request(
         recipient_actor_id: recipient.as_realm_actor_id().map(|_| recipient.clone()),
         queries,
     })
+}
+
+/// Verify only an own-account accepted pairing original during login. A GET
+/// cannot itself establish the coordinate for a historical signer query.
+pub async fn verify_pairing_original(
+    client: &arkret_http_client::Client,
+    account: &arkret_wire::AccountId,
+    pcr: &RealmId,
+    expected: &EventId,
+    row: &CommittedEventView,
+) -> Result<()> {
+    let original = prepare_original(row, OriginalSource::HumanPcrHistory)?
+        .ok_or_else(|| protocol("pairing requires a disclosed original"))?;
+    let full = original.full;
+    let actor = arkret_wire::ActorId::account(account.clone());
+    let stream = StreamRef::Realm {
+        realm_id: pcr.clone(),
+    };
+    if full.event.kind != arkret_wire::EventKind::DeviceAuthorize
+        || full.event.event_id.event_digest().digest_suite().ok()
+            != Some(pcr.digest_suite_code().digest_suite())
+        || original.human.is_none()
+        || full.event.actual_signer() != &actor
+        || full.event.actor_id != actor
+        || &full.event.event_id != expected
+        || &full.commit.event_ref != expected
+        || full.commit.stream_ref != stream
+        || full.commit.governance_generation != 0
+        || full.commit.stream_position == 0
+    {
+        return Err(protocol("pairing original is outside the bound Human PCR"));
+    }
+    let before = full
+        .commit
+        .stream_position
+        .checked_add(1)
+        .ok_or_else(|| protocol("pairing position overflow"))?;
+    let page = client
+        .scan_commit_stream(&StreamScanRequestBody {
+            stream_ref: stream.clone(),
+            direction: StreamScanDirection::Before(Some(before)),
+            limit: 1,
+        })
+        .await?;
+    if page.committed_events.as_slice() != std::slice::from_ref(row) {
+        return Err(protocol("pairing GET differs from accepted PCR original"));
+    }
+    let request = SignerKeysQueryRequestBody {
+        request_id: request_id()?,
+        stream_ref: stream,
+        recipient_account_id: Some(account.clone()),
+        recipient_actor_id: None,
+        queries: vec![original.selector.clone()],
+    };
+    let outcome = client.signer_keys_query(&request).await?;
+    outcome
+        .validate_for_request(&request)
+        .map_err(|e| protocol(&e.to_string()))?;
+    let [resolution] = outcome.resolutions.as_slice() else {
+        return Err(protocol("pairing producer resolution must be unique"));
+    };
+    verify_original_signer(&original, resolution)?;
+    Ok(())
 }
 
 async fn verify_row_from_source(
