@@ -84,8 +84,10 @@ pub use executor::WasmExecutor;
 pub use executor::{Executor, HostClock, SystemClock};
 pub use facade::ArkretClient;
 pub use historical_station_keys::{
+    check_sidecar_audience_refresh, check_sidecar_audience_successor,
     fetch_historical_station_key_directory, fetch_historical_station_keys_for_commits,
     historical_station_key_directory, required_historical_station_ids,
+    verify_sidecar_audience_state,
 };
 pub use maybe_send::{MaybeSend, MaybeSendSync};
 pub use message_authoring::{
@@ -114,7 +116,8 @@ pub use outbound::{
 pub use projection::{
     AccountUpdateContext, ClientEvent, ClientProjector, CommittedDelta, DecodedInbound,
     DecodedMessage, InboundDecoder, RealmProjectionFrame, RealmProjectionState,
-    account_batch_to_client_events, account_frame_to_client_events, reconcile_realm_projection,
+    SidecarAudienceBasis, SidecarAudienceWindow, account_batch_to_client_events,
+    account_frame_to_client_events, reconcile_realm_projection,
 };
 pub use replica::{RealmReplica, StreamReplica, VerifiedFloorSnapshot, VerifiedScanPage};
 pub use run::{

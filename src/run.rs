@@ -369,10 +369,17 @@ where
             Some(options),
             || true,
             async || Ok(()),
+            async || projector.invalidate_sidecar_access(None).await,
             async |batch: &AccountSubscribeBatch,
                    initial: bool,
                    checkpoint: AccountCursorCheckpoint,
                    cursors: &C| {
+                crate::projection::verify_private_windows(batch, projector)
+                    .await
+                    .map_err(|source| RunError {
+                        class: RunErrorClass::ProjectorFailure,
+                        source,
+                    })?;
                 let events =
                     account_batch_to_client_events(batch, initial).map_err(|source| RunError {
                         class: RunErrorClass::ProtocolViolation,
@@ -409,6 +416,7 @@ where
         managed: Option<RunOptions>,
         demand_active: impl Fn() -> bool,
         reset: impl AsyncFn() -> Result<()>,
+        invalidate: impl AsyncFn() -> Result<()>,
         commit: impl AsyncFn(&AccountSubscribeBatch, bool, AccountCursorCheckpoint, &C) -> RunResult<()>,
     ) -> RunResult<RunStopReason>
     where
@@ -424,6 +432,11 @@ where
         let mut backoff =
             ReconnectScope::Account(device_id).schedule_with(managed.unwrap_or_default());
         let store_failure = |e| fail(provider, RunErrorClass::StoreFailure, e);
+        let suspend = async || {
+            invalidate()
+                .await
+                .map_err(|e| fail(provider, RunErrorClass::ProjectorFailure, e))
+        };
         let mut committed = self
             .cursors
             .load_account_checkpoint(scope.clone())
@@ -433,6 +446,12 @@ where
         let mut installed_filter = None;
         let mut retries = 0;
         let mut reset_pending = false;
+        // A resumed cursor still needs the fresh private cuts on open. Ordinary
+        // successful long-poll continuation must not request another baseline.
+        // The server can paginate the selected private streams across rounds.
+        // Only the individual verified cuts may reactivate their own streams.
+        suspend().await?;
+        let mut catchup = true;
         loop {
             if self.control.is_cancelled() {
                 return Ok(stop(provider, RunStopReason::Cancelled));
@@ -444,6 +463,8 @@ where
             let transport = match provider.provide().await {
                 Ok(transport) => transport,
                 Err(error) if is_retryable(&error) => {
+                    suspend().await?;
+                    catchup = true;
                     if let Some(reason) = self
                         .backoff(
                             provider,
@@ -455,7 +476,10 @@ where
                     }
                     continue;
                 }
-                Err(error) => return Err(fail(provider, classify_error(&error), error)),
+                Err(error) => {
+                    suspend().await?;
+                    return Err(fail(provider, classify_error(&error), error));
+                }
             };
             provider.observe(RunEvent::Online);
             // Keep the exact demand across retries, including a pending replacement.
@@ -464,7 +488,6 @@ where
                 let mut request = provider
                     .account_request(after.clone())
                     .map_err(|e| fail(provider, classify_error(&e), e))?;
-                request.catchup = Some(after.is_none());
                 request.after = after;
                 if request.after.is_none() || installed_filter.as_ref() == Some(&request.filter) {
                     request.replace_filter = None;
@@ -474,16 +497,32 @@ where
                     .map_err(|e| fail(provider, RunErrorClass::ProtocolViolation, e.into()))?;
                 pending = Some(request);
             }
-            let request = pending.as_ref().expect("validated request");
+            let request = pending.as_mut().expect("validated request");
+            // A replacement starts a fresh selection. Wait for the first page
+            // boundary, then resume remaining streams with ordinary polling.
+            if !catchup && request.replace_filter == Some(true) {
+                suspend().await?;
+            }
+            request.catchup = Some(catchup || request.replace_filter == Some(true));
             let step = transition(transport.subscribe(request).await, committed.as_ref());
+            if !matches!(step, Ok(Step::Project(..))) {
+                suspend().await?;
+            }
+            catchup = true;
             let mut hint = None;
             let retry = match step {
                 Ok(Step::Project(batch, next)) => {
-                    match commit(&batch, committed.is_none(), next.clone(), &self.cursors).await {
+                    let projected =
+                        commit(&batch, committed.is_none(), next.clone(), &self.cursors).await;
+                    if projected.is_err() || batch.reconnect_after_ms.is_some() {
+                        suspend().await?;
+                    }
+                    match projected {
                         Ok(()) => {
                             let progress = committed.as_ref() != Some(&next);
                             committed = Some(next);
                             installed_filter = Some(request.filter.clone());
+                            catchup = batch.reconnect_after_ms.is_some();
                             pending = None;
                             provider.observe(RunEvent::Checkpointed);
                             if progress {
@@ -1077,6 +1116,65 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn replacing_the_live_filter_requests_catchup_only_on_the_first_page() {
+        struct Changing(Provider);
+        impl TransportProvider for Changing {
+            type Transport = ScriptedTransport;
+
+            async fn provide(&self) -> Result<Self::Transport> {
+                self.0.provide().await
+            }
+
+            fn account_request(&self, after: Option<String>) -> Result<AccountSubscribeParameters> {
+                let mut request = AccountSubscribeParameters::default();
+                if after.is_some() {
+                    let mut filter = arkret_models_collaboration::sync_frames::account_subscribe::AccountFilter::default();
+                    filter.stream_refs = Some(vec![
+                        crate::test_fixtures::realm_stream(),
+                        arkret_wire::StreamRef::Realm {
+                            realm_id: arkret_wire::RealmId::from_event_id(
+                                &arkret_wire::EventId::from_digest(
+                                    arkret_canonical::DigestSuite::Sha256,
+                                    [9; 32],
+                                ),
+                            ),
+                        },
+                    ]);
+                    request.filter = Some(filter);
+                    request.replace_filter = Some(true);
+                }
+                Ok(request)
+            }
+        }
+
+        let runner = AccountRunner::new(ImmediateExecutor, MemoryStore::new());
+        let provider = Changing(Provider::new(
+            runner.control(),
+            vec![
+                batch("ak:cursor:YQ"),
+                batch("ak:cursor:Yg"),
+                batch("ak:cursor:Yw"),
+            ],
+        ));
+        runner
+            .run(
+                &provider,
+                &Projector::default(),
+                scope(),
+                RunOptions::default(),
+            )
+            .await
+            .unwrap();
+        let requests = provider.0.requests.lock().unwrap();
+        assert_eq!(requests.len(), 3);
+        assert_eq!(requests[1].after.as_deref(), Some("ak:cursor:YQ"));
+        assert_eq!(requests[1].replace_filter, Some(true));
+        assert_eq!(requests[1].catchup, Some(true));
+        assert_eq!(requests[2].replace_filter, None);
+        assert_eq!(requests[2].catchup, Some(false));
+    }
+
+    #[tokio::test]
     async fn to_device_loss_is_projected_before_its_cursor_is_checkpointed() {
         let store = MemoryStore::new();
         let runner = AccountRunner::new(ImmediateExecutor, store.clone());
@@ -1661,6 +1759,8 @@ mod tests {
                 && r.after.as_deref() == Some("ak:cursor:durable")
                 && r.replace_filter == Some(true)));
             assert_eq!(requests[4].after.as_deref(), Some("ak:cursor:accepted"));
+            assert_eq!(requests[0].catchup, Some(true));
+            assert_eq!(requests[4].catchup, Some(false));
             assert_eq!(requests[4].replace_filter, None);
             assert_eq!(requests[5].after, None);
             assert_eq!(requests[5].catchup, Some(true));

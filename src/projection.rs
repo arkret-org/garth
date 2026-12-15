@@ -136,6 +136,21 @@ pub(crate) fn validate_client_event_payloads(events: &[ClientEvent]) -> Result<(
     Ok(())
 }
 
+/// Original signed evidence only. A missing cut cannot bootstrap private access.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SidecarAudienceWindow {
+    pub stream_ref: StreamRef,
+    pub audience_state: Option<arkret_models_collaboration::sidecar::SidecarAudienceState>,
+}
+
+/// An independently authorized readable stream and its last durably verified cut.
+/// Read-only historical access confers no authority to send.
+pub struct SidecarAudienceBasis {
+    pub home_station: arkret_wire::DidCoreId,
+    pub resolution: arkret_models_identity::AuthenticatedServiceResolution,
+    pub previous: Option<arkret_models_collaboration::sidecar::SidecarAudienceState>,
+}
+
 /// Account-subscribe batch metadata that is not emitted as a granular event.
 ///
 /// Realm deltas, to-device messages and notifications deliberately do not live
@@ -156,6 +171,9 @@ pub struct AccountUpdateContext {
     #[serde(default)]
     pub sidecar_admissions:
         Vec<arkret_models_collaboration::sync_frames::account_subscribe::SidecarAdmission>,
+    /// Preserve signed state-only deliveries, including windows without events.
+    #[serde(default)]
+    pub sidecar_audiences: Vec<SidecarAudienceWindow>,
     pub to_device_ack_token: Option<String>,
     pub to_device_limited: bool,
     pub to_device_next_cursor: Option<String>,
@@ -184,6 +202,29 @@ pub struct AccountUpdateContext {
 /// satisfy that executor's `Send` bound at the spawn site; a local UI executor
 /// can project through `!Send` state without manufacturing thread safety.
 pub trait ClientProjector {
+    /// Immediately suspend private access on interruption or denial. Keep the
+    /// durable audience watermark; a reconnect must not resurrect an old cut.
+    /// None applies to the entire subscription. Some suspends only that stream.
+    fn invalidate_sidecar_access<'a>(
+        &'a self,
+        _stream: Option<&'a StreamRef>,
+    ) -> impl std::future::Future<Output = Result<()>> + 'a {
+        async { Ok(()) }
+    }
+
+    /// Resolve current access and authenticated home history independently of
+    /// the untrusted window. Hosts without Sidecar support fail closed.
+    fn sidecar_audience_basis<'a>(
+        &'a self,
+        _stream: &'a StreamRef,
+    ) -> impl std::future::Future<Output = Result<SidecarAudienceBasis>> + 'a {
+        async {
+            Err(Error::Protocol(
+                "Sidecar audience verification requires current authority".into(),
+            ))
+        }
+    }
+
     fn project(
         &self,
         batch: Vec<ClientEvent>,
@@ -484,6 +525,10 @@ pub fn account_frame_to_client_events(
                 "private window does not name a Sidecar".into(),
             ));
         }
+        context.sidecar_audiences.push(SidecarAudienceWindow {
+            stream_ref: stream.clone(),
+            audience_state: entry.audience_state.clone(),
+        });
         for view in &entry.committed_events {
             append_delta(&mut realm_events, stream, view.clone())?;
         }
@@ -684,7 +729,50 @@ fn same_stream_heads(left: &[CommitStreamHead], right: &[CommitStreamHead]) -> b
             .all(|head| right.iter().any(|candidate| candidate == head))
 }
 
-/// Fan a whole validated batch, preserving frame order.
+/// Verify all private cuts before publishing any part of the batch. A single
+/// batch can have several successive windows for the same independent stream.
+pub(crate) async fn verify_private_windows(
+    batch: &AccountSubscribeBatch,
+    projector: &(impl ClientProjector + ?Sized),
+) -> Result<()> {
+    let mut bases = std::collections::BTreeMap::new();
+    for entry in batch
+        .frames
+        .iter()
+        .flat_map(|frame| frame.sidecar_windows.iter().flatten())
+    {
+        entry.validate()?;
+        let stream = &entry.window.stream_ref;
+        if !bases.contains_key(stream) {
+            bases.insert(
+                stream.clone(),
+                projector.sidecar_audience_basis(stream).await?,
+            );
+        }
+        let basis = bases
+            .get_mut(stream)
+            .expect("basis inserted for this stream");
+        if let Some(state) = &entry.audience_state {
+            crate::verify_sidecar_audience_state(
+                state,
+                stream,
+                &basis.home_station,
+                &basis.resolution,
+                basis.previous.as_ref(),
+            )?;
+            basis.previous = Some(state.clone());
+        } else {
+            // A former project member may still read the owner's history.
+            // Revoke only this stream's send authority; retain its last signed
+            // cut so the next page cannot replay an earlier revision.
+            projector.invalidate_sidecar_access(Some(stream)).await?;
+        }
+    }
+    Ok(())
+}
+
+/// Fan a whole structurally validated batch, preserving frame order.
+/// This pure conversion does not authenticate or install private authority.
 pub fn account_batch_to_client_events(
     batch: &AccountSubscribeBatch,
     initial_catchup: bool,

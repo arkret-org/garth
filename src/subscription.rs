@@ -81,6 +81,12 @@ pub trait AccountBatchProjector {
         true
     }
 
+    /// Immediately suspend private access on interruption or denial. Keep the
+    /// durable audience watermark; a reconnect must not resurrect an old cut.
+    fn invalidate_sidecar_access(&self) -> impl std::future::Future<Output = Result<()>> + '_ {
+        async { Ok(()) }
+    }
+
     /// Durably invalidate the Account baseline before requesting a fresh
     /// snapshot. This never resets Realm MLS state or device-message receipts.
     fn reset_baseline(&self) -> impl Future<Output = Result<()>> + '_ {
@@ -199,6 +205,7 @@ impl<E: Executor, C: CursorStore> AccountSubscription<E, C> {
                 None,
                 || projector.is_active(),
                 async || projector.reset_baseline().await,
+                async || projector.invalidate_sidecar_access().await,
                 async |batch, _, checkpoint, cursors| {
                     projector
                         .project_and_checkpoint(batch, scope.clone(), checkpoint, cursors)
@@ -287,6 +294,7 @@ mod tests {
     struct Projector {
         calls: AtomicUsize,
         resets: AtomicUsize,
+        suspensions: AtomicUsize,
         control: Option<SubscriptionControl>,
         fail: bool,
     }
@@ -296,6 +304,7 @@ mod tests {
             Self {
                 calls: AtomicUsize::new(0),
                 resets: AtomicUsize::new(0),
+                suspensions: AtomicUsize::new(0),
                 control,
                 fail,
             }
@@ -303,6 +312,10 @@ mod tests {
     }
 
     impl AccountBatchProjector for Projector {
+        async fn invalidate_sidecar_access(&self) -> Result<()> {
+            self.suspensions.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
         async fn reset_baseline(&self) -> Result<()> {
             self.resets.fetch_add(1, Ordering::SeqCst);
             Ok(())
@@ -419,7 +432,7 @@ mod tests {
             assert_eq!(requests.len(), if failures == 1 { 2 } else { 4 });
             assert!(requests.iter().all(|request| request.after.as_deref()
                 == Some("ak:cursor:durable")
-                && request.catchup == Some(false)));
+                && request.catchup == Some(true)));
         }
     }
 
@@ -523,6 +536,8 @@ mod tests {
             })
         ));
         assert_eq!(transport.calls.load(Ordering::SeqCst), 4);
+        // One initial suspension plus each interrupted attempt.
+        assert_eq!(projector.suspensions.load(Ordering::SeqCst), 5);
         assert_eq!(projector.resets.load(Ordering::SeqCst), 0);
         assert_eq!(projector.calls.load(Ordering::SeqCst), 0);
         assert_eq!(
@@ -537,7 +552,7 @@ mod tests {
                 .iter()
                 .all(
                     |request| request.after.as_deref() == Some("ak:cursor:durable")
-                        && request.catchup == Some(false)
+                        && request.catchup == Some(true)
                 )
         );
     }
@@ -589,7 +604,7 @@ mod tests {
                 requests[0].after.as_deref(),
                 resumed.then_some("ak:cursor:old")
             );
-            assert_eq!(requests[0].catchup, Some(!resumed));
+            assert_eq!(requests[0].catchup, Some(true));
             assert_eq!(requests[0].replace_filter, resumed.then_some(true));
         }
     }
