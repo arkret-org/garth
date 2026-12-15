@@ -401,10 +401,6 @@ async fn mnemonic_root_import_checks_original_signers_and_keeps_only_selected_hi
             object["initial_history_access"] = json!("since_join");
             object["initial_discoverability"] = json!("invite_only");
             object["encryption_mode"] = json!(mode);
-            if upgrade {
-                genesis["encryption_backup_strategy"] =
-                    json!(arkret_wire::EncryptionBackupStrategy::EpochContentRoots);
-            }
             let private_create = business_original(
                 &f,
                 &pair,
@@ -455,11 +451,7 @@ async fn mnemonic_root_import_checks_original_signers_and_keeps_only_selected_hi
         root.root_context.genesis_event_ref = mls.event.event_id.clone();
         root.root_context.epoch = 0;
         root.root_context.group_state_ref = mls.event.event_id.clone();
-        root.root_context.backup_strategy_ref = if upgrade {
-            mls.event.event_id.clone()
-        } else {
-            create.event.event_id.clone()
-        };
+        root.root_context.backup_strategy_ref = create.event.event_id.clone();
         root.root_ref = arkret_crypto::content_history::content_root_ref(
             &root.root_base64url,
             &root.root_context,
@@ -665,8 +657,6 @@ async fn mnemonic_root_import_checks_original_signers_and_keeps_only_selected_hi
                     .unwrap(),
                 issued_at: challenge_epoch,
                 expires_at: challenge_epoch + chrono::Duration::seconds(50),
-                subject_actor_id: None,
-                custody_authorization_ref: None,
                 content_history: Some(arkret_models_crypto::ContentHistoryBackupAccess {
                     source: CommittedEventRef {
                         event_id: source_full.event.event_id.clone(),

@@ -144,7 +144,6 @@ fn deposit_draft(
         series_id,
         series_sequence,
         supersedes,
-        custody: None,
     };
     Ok((draft, bytes[start..].to_vec()))
 }

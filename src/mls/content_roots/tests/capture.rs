@@ -193,7 +193,6 @@ async fn owner_recovers_signed_recording_and_transcript_after_agent_and_owner_ro
             created_at: at,
             expires_at: None,
             supersedes: None,
-            custody: None,
         };
         let replacement = draft
             .seal_capture_segment(segment, &rotated.backup_hpke_public_key, |bytes| {

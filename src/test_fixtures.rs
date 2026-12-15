@@ -138,7 +138,6 @@ pub fn message_payload(seed: u8) -> Value {
 
 pub fn genesis_payload(seed: u8, realm: RealmId) -> Value {
     let payload = arkret_models_collaboration::events_payloads::MlsGenesisPayload {
-        encryption_backup_strategy: None,
         cipher_suite: arkret_wire::NonEmptyString::new(
             "MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519",
         )

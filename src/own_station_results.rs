@@ -315,7 +315,8 @@ impl OwnStationReplica {
         stream: &StreamRef,
         retain_complete_prefix: bool,
     ) -> Result<(Self, Vec<OwnStationScanPage>)> {
-        if !self.is_sidecar || !matches!(stream, StreamRef::Realm { .. }) || stream != &self.source {
+        if !self.is_sidecar || !matches!(stream, StreamRef::Realm { .. }) || stream != &self.source
+        {
             return Err(protocol(
                 "complete private history requires the selected Sidecar",
             ));
@@ -1897,7 +1898,8 @@ fn agent_pcr_genesis_original(
             })
         || original.commit.stream_position != 0
         || original.commit.previous_commit_ref.is_some()
-        || event.authorization_ref.as_deref() != Some(arkret_wire::OWNED_AGENT_BIRTH_ANCHOR_AUTHORITY_REF)
+        || event.authorization_ref.as_deref()
+            != Some(arkret_wire::OWNED_AGENT_BIRTH_ANCHOR_AUTHORITY_REF)
         || payload.birth_anchor_assertion.is_none()
         || !agent.principal_id.as_str().starts_with("ak:did_core:key:")
         || payload.object.governance_station_id != controller.station_id
@@ -2798,8 +2800,6 @@ pub(crate) mod tests {
                     challenge.audience =
                         arkret_wire::NonEmptyString::new(history_audience.clone()).unwrap();
                     assert_eq!(request.content_history, challenge.content_history);
-                    assert!(request.subject_actor_id.is_none());
-                    assert!(request.custody_authorization_ref.is_none());
                     if body["__fresh_request"] == true {
                         assert_ne!(history_request.as_ref(), Some(&request.request_id));
                         history_unlock = None;
@@ -3898,7 +3898,8 @@ pub(crate) mod tests {
             station.clone(),
         );
         let birth = ed25519_dalek::SigningKey::from_bytes(&[44; 32]);
-        let public = arkret_canonical::ed25519_pubkey_to_did_key_multibase(birth.verifying_key().as_bytes());
+        let public =
+            arkret_canonical::ed25519_pubkey_to_did_key_multibase(birth.verifying_key().as_bytes());
         let agent_did = arkret_wire::Did::new(format!("did:key:{public}")).unwrap();
         let head = arkret_canonical::sha256_digest(agent_did.as_str().as_bytes());
         let agent_core = arkret_wire::project_did_to_core_id(&agent_did).unwrap();
@@ -3920,10 +3921,15 @@ pub(crate) mod tests {
         )
         .unwrap();
         let proof = arkret_signatures::agent::sign_agent_birth_anchor(
-            &birth, &agent_core, &controller, &object.genesis_salt,
+            &birth,
+            &agent_core,
+            &controller,
+            &object.genesis_salt,
             &arkret_wire::Hash::new(format!("sha256:{}", "b".repeat(64))).unwrap(),
-        ).unwrap();
-        let mut create = arkret_models_collaboration::events_payloads::realm::RealmCreatePayload::new(object);
+        )
+        .unwrap();
+        let mut create =
+            arkret_models_collaboration::events_payloads::realm::RealmCreatePayload::new(object);
         create.birth_anchor_assertion = Some(proof);
         let payload = create.to_value().unwrap();
         let mut event =
@@ -3931,9 +3937,10 @@ pub(crate) mod tests {
         event.actor_id =
             arkret_wire::ActorId::account(arkret_wire::AccountId::new(agent_core, station));
         event.executed_by = Some(arkret_wire::ActorId::account(controller));
-        event.authorization_ref = Some(arkret_wire::AuthorizationRef::new(
-            arkret_wire::OWNED_AGENT_BIRTH_ANCHOR_AUTHORITY_REF,
-        ).unwrap());
+        event.authorization_ref = Some(
+            arkret_wire::AuthorizationRef::new(arkret_wire::OWNED_AGENT_BIRTH_ANCHOR_AUTHORITY_REF)
+                .unwrap(),
+        );
         event.scope_ref = arkret_wire::ScopeRef::RealmGenesis;
         event.created_at = crate::test_fixtures::at(2);
         event.producer_proof = None;

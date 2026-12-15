@@ -142,7 +142,6 @@ impl OwnStationContentHistoryEvent<'_> {
         &self,
         context: &arkret_models_crypto::ContentRootContext,
     ) -> Result<()> {
-        use arkret_models_collaboration::sidecar::SidecarEncryptionMode;
         let full = self.full()?;
         let group = self.group.full()?;
         let creation = &self.create.full()?.event;
@@ -177,22 +176,12 @@ impl OwnStationContentHistoryEvent<'_> {
         {
             return Err(protocol("root differs from original MLS group"));
         }
-        let (reference, strategy) = match &context.effective_scope {
-            ScopeRef::Realm { .. } => {
-                let object = creation.as_realm_create()?.object;
-                if object.encryption_mode == Some(SidecarEncryptionMode::PlaintextAllowed) {
-                    (&genesis.event.event_id, payload.encryption_backup_strategy)
-                } else {
-                    (
-                        &creation.event_id,
-                        Some(object.initial_encryption_backup_strategy),
-                    )
-                }
-            }
-            _ => return Err(protocol("invalid root scope")),
-        };
-        if reference != &context.backup_strategy_ref
-            || strategy.as_ref() != Some(&context.encryption_backup_strategy)
+        if !matches!(context.effective_scope, ScopeRef::Realm { .. }) {
+            return Err(protocol("invalid root scope"));
+        }
+        let strategy = creation.as_realm_create()?.object.initial_encryption_backup_strategy;
+        if creation.event_id != context.backup_strategy_ref
+            || strategy != context.encryption_backup_strategy
         {
             return Err(protocol(
                 "selected root differs from original backup strategy",
@@ -250,8 +239,6 @@ impl OwnStationContentHistoryEvent<'_> {
         backup.validate()?;
         if backup.actor_id != actor
             || backup.backup_kind != BackupKind::SecretStorage
-            || backup.custodian_actor_id.is_some()
-            || backup.custody_authorization_ref.is_some()
             || backup
                 .signature_proof
                 .agent_authorization_event_ref

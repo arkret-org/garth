@@ -47,8 +47,6 @@ impl Download {
         Self {
             request: KeysBackupsIssueUnlockChallengeRequestBody {
                 request_id: RequestId::new_v7_at(now.timestamp_millis().max(0) as u64),
-                subject_actor_id: None,
-                custody_authorization_ref: None,
                 content_history: Some(history),
             },
             challenge: None,
@@ -135,8 +133,6 @@ impl OwnStationContentHistoryEvent<'_> {
             };
             state.request.validate()?;
             if state.request.content_history.as_ref() != Some(&history)
-                || state.request.subject_actor_id.is_some()
-                || state.request.custody_authorization_ref.is_some()
                 || state.challenge.is_some() != state.proof.is_some()
             {
                 return Err(rejected("saved request differs from exact history intent"));
@@ -224,8 +220,6 @@ impl OwnStationContentHistoryEvent<'_> {
                         ))
                         .map_err(rejected)?,
                     },
-                    subject_actor_id: None,
-                    custody_authorization_ref: None,
                     content_history: Some(history.clone()),
                 };
                 proof.signature_proof.signature =
@@ -304,8 +298,6 @@ impl OwnStationContentHistoryEvent<'_> {
             || proof.issued_at != challenge.issued_at
             || proof.expires_at != challenge.expires_at
             || proof.content_history != request.content_history
-            || proof.subject_actor_id.is_some()
-            || proof.custody_authorization_ref.is_some()
             || proof.signature_proof.verification_method != self.download_signing_method(reader)?
             || proof.signature_proof.signature_algorithm != KeyBackupSignatureAlgorithm::Ed25519
         {
@@ -341,8 +333,6 @@ fn validate_ciphertext(backup: &KeyBackup, summary: &KeyBackupSummary) -> Result
         || backup.backup_kind != summary.backup_kind
         || backup.series_id != summary.series_id
         || backup.ciphertext_digest != summary.ciphertext_digest
-        || backup.custodian_actor_id.is_some()
-        || backup.custody_authorization_ref.is_some()
     {
         return Err(rejected(
             "downloaded immutable object differs from its selected summary",

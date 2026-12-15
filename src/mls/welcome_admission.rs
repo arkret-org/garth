@@ -9,8 +9,8 @@
 
 use arkret_models_crypto::{
     KeyOperationSignature, KeyPackageClaimRecord, KeyPackagesClaimResponseBody,
-    KeyPackagesConsumeFields, KeyPackagesConsumeRequestBody, MlsCommitPayload,
-    RecipientMlsDurableReceipt, RecipientMlsDurableSigner, keypackages_consume_signing_input,
+    KeyPackagesConsumeRequestBody, MlsCommitPayload, RecipientMlsDurableReceipt,
+    RecipientMlsDurableSigner,
 };
 use arkret_wire::{
     ActorId, Base64UrlString, DeviceId, DidCoreId, DidUrl, DomainSeparationId, EndpointId, EventId,
@@ -371,6 +371,7 @@ pub fn signed_welcome_consume(
     .as_str()
     .to_owned();
     let mut receipt = RecipientMlsDurableReceipt {
+        claim_id: welcome.keypackage_claim_ref.clone(),
         domain: NonEmptyString::new(
             DomainSeparationId::MLS_RECIPIENT_DURABLE_RECEIPT_V1.to_owned(),
         )
@@ -399,18 +400,7 @@ pub fn signed_welcome_consume(
             .map_err(|error| refused(&error.to_string()))?,
     )?;
     receipt.validate_shape().map_err(refused)?;
-    let unsigned = KeyPackagesConsumeFields {
-        claim_id: welcome.keypackage_claim_ref.clone(),
-        recipient_durable_receipt: receipt,
-    };
-    let signature = sign(
-        &method,
-        &keypackages_consume_signing_input(&unsigned)
-            .map_err(|error| refused(&error.to_string()))?,
-    )?;
-    let request = unsigned.into_signed(signature);
-    request.validate_shape().map_err(refused)?;
-    Ok(request)
+    Ok(receipt)
 }
 
 #[cfg(test)]
@@ -927,10 +917,7 @@ mod tests {
             signer(&inputs),
         )
         .unwrap();
-        assert_eq!(
-            command.recipient_durable_receipt.recipient_id,
-            claims.claim_receipt.destination_id
-        );
+        assert_eq!(command.recipient_id, claims.claim_receipt.destination_id);
         let successor = DidCoreId::new("ak:did_core:web:successor.example").unwrap();
         assert!(
             signed_welcome_consume(
@@ -1176,7 +1163,7 @@ mod tests {
             signer(&inputs),
         )
         .unwrap();
-        let receipt = &request.recipient_durable_receipt;
+        let receipt = &request;
         assert_eq!(request.claim_id, welcome.keypackage_claim_ref);
         assert_eq!(receipt.claim_request_id, claims.claim_request_id);
         assert_eq!(
@@ -1196,15 +1183,9 @@ mod tests {
             welcome.durable_receipt_digest().unwrap()
         );
         let inputs = inputs.into_inner();
-        assert_eq!(
-            inputs,
-            vec![
-                receipt.canonical_signing_bytes().unwrap(),
-                keypackages_consume_signing_input(&request.unsigned()).unwrap(),
-            ]
-        );
+        assert_eq!(inputs, vec![receipt.canonical_signing_bytes().unwrap(),]);
         let key = ed25519_dalek::SigningKey::from_bytes(&[42; 32]).verifying_key();
-        for (input, signature) in inputs.iter().zip([&receipt.signature, &request.signature]) {
+        for (input, signature) in inputs.iter().zip([&receipt.signature]) {
             let bytes = arkret_canonical::base64url_decode(signature.signature.as_str()).unwrap();
             let signature = ed25519_dalek::Signature::from_slice(&bytes).unwrap();
             assert!(key.verify_strict(input, &signature).is_ok());

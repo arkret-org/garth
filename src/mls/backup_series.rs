@@ -128,8 +128,6 @@ mod tests {
         let mut value = KeyBackup {
             backup_id: backup_id(sequence),
             actor_id: actor_id(),
-            custodian_actor_id: None,
-            custody_authorization_ref: None,
             device_id: Some(device_id()),
             backup_kind: BackupKind::SecretStorage,
             mixed_secret_storage: Some(false),
