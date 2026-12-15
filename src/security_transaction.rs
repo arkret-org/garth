@@ -539,7 +539,7 @@ where
         loop {
             let current = self
                 .store
-                .load_committed(&request.terminal_receipt.transaction_id)
+                .load_committed(&request.transaction_id)
                 .await?
                 .ok_or_else(|| Error::Protocol("Recovery has no frozen create request".into()))?;
             let create: SecurityTransactionCreateRequestBody =
@@ -549,7 +549,9 @@ where
                     "completion belongs to another branch".into(),
                 ));
             };
-            if create.recovery_receipt != request.terminal_receipt {
+            if create.recovery_receipt.transaction_id != request.transaction_id
+                || create.recovery_receipt.receipt_digest()? != request.receipt_digest
+            {
                 return Err(Error::Protocol("completion changed frozen R".into()));
             }
             if let Some(bytes) = &current.pending_recovery_completion {
@@ -557,7 +559,8 @@ where
                     serde_json::from_slice(bytes)?;
                 original.validate_structural()?;
                 if arkret_canonical::canonical_json_bytes(&original)? != *bytes
-                    || original.terminal_receipt != request.terminal_receipt
+                    || original.transaction_id != request.transaction_id
+                    || original.receipt_digest != request.receipt_digest
                     || original.initial_session != request.initial_session
                 {
                     return Err(Error::Protocol(
@@ -601,7 +604,8 @@ where
         }
         rejected.validate_structural()?;
         fresh.validate_structural()?;
-        if rejected.terminal_receipt != fresh.terminal_receipt
+        if rejected.transaction_id != fresh.transaction_id
+            || rejected.receipt_digest != fresh.receipt_digest
             || rejected.initial_session != fresh.initial_session
             || fresh.accepted_device_possession_proof.expires_at
                 <= rejected.accepted_device_possession_proof.expires_at
@@ -614,7 +618,7 @@ where
         loop {
             let current = self
                 .store
-                .load_committed(&rejected.terminal_receipt.transaction_id)
+                .load_committed(&rejected.transaction_id)
                 .await?
                 .ok_or_else(|| Error::Protocol("Recovery record disappeared".into()))?;
             let Some(bytes) = current.pending_recovery_completion.as_ref() else {
@@ -626,7 +630,8 @@ where
                 let winner: arkret_models_identity::RecoveryCompletionGrantRequestBody =
                     serde_json::from_slice(bytes)?;
                 winner.validate_structural()?;
-                if winner.terminal_receipt != fresh.terminal_receipt
+                if winner.transaction_id != fresh.transaction_id
+                    || winner.receipt_digest != fresh.receipt_digest
                     || winner.initial_session != fresh.initial_session
                 {
                     return Err(Error::Protocol(
@@ -892,6 +897,16 @@ mod tests {
         serde_json::from_value(fixture["single_submit_recovery_kat"]["receipt"].clone()).unwrap()
     }
 
+    fn completion_receipt() -> RecoveryReceipt {
+        let fixture = arkret_schema_conformance::spec_json_artifact(
+            "fixtures/security-transaction-resilience-fixture.json",
+        )
+        .unwrap();
+        serde_json::from_value(
+            fixture["single_submit_recovery_kat"]["expected_outcome"]["recovery_receipt"].clone(),
+        )
+        .unwrap()
+    }
     fn completion_request() -> arkret_models_identity::RecoveryCompletionGrantRequestBody {
         let fixture = arkret_schema_conformance::spec_json_artifact(
             "fixtures/security-transaction-resilience-fixture.json",
@@ -917,7 +932,8 @@ mod tests {
         ))
         .unwrap();
         arkret_models_identity::RecoveryCompletionGrantRequestBody::new(
-            original.terminal_receipt.clone(),
+            original.transaction_id.clone(),
+            original.receipt_digest.clone(),
             original.initial_session.clone(),
             proof,
         )
@@ -927,11 +943,12 @@ mod tests {
         store: &MemorySecurityTransactionStore,
         request: &arkret_models_identity::RecoveryCompletionGrantRequestBody,
     ) -> DurableSecurityTransaction {
+        let receipt = completion_receipt();
         let create = SecurityTransactionCreateRequestBody::Recovery(
-            RecoveryTransactionCreateRequestBody::new(request.terminal_receipt.clone()).unwrap(),
+            RecoveryTransactionCreateRequestBody::new(receipt).unwrap(),
         );
         let state = DurableSecurityTransaction {
-            transaction_id: request.terminal_receipt.transaction_id.clone(),
+            transaction_id: request.transaction_id.clone(),
             canonical_create_request: arkret_canonical::canonical_json_bytes(&create).unwrap(),
             staged_secret_ref: None,
             pending_continue: None,
@@ -1031,7 +1048,7 @@ mod tests {
             arkret_canonical::canonical_json_bytes(&fresh).unwrap()
         );
         let stored = store
-            .load_committed(&original.terminal_receipt.transaction_id)
+            .load_committed(&original.transaction_id)
             .await
             .unwrap()
             .unwrap();
@@ -1044,7 +1061,7 @@ mod tests {
         assert_eq!(
             create,
             SecurityTransactionCreateRequestBody::Recovery(
-                RecoveryTransactionCreateRequestBody::new(original.terminal_receipt).unwrap()
+                RecoveryTransactionCreateRequestBody::new(completion_receipt()).unwrap()
             )
         );
     }
