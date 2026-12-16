@@ -897,6 +897,16 @@ mod tests {
         serde_json::from_value(fixture["single_submit_recovery_kat"]["receipt"].clone()).unwrap()
     }
 
+    fn completion_receipt() -> RecoveryReceipt {
+        let fixture = arkret_schema_conformance::spec_json_artifact(
+            "fixtures/security-transaction-resilience-fixture.json",
+        )
+        .unwrap();
+        serde_json::from_value(
+            fixture["single_submit_recovery_kat"]["expected_outcome"]["recovery_receipt"].clone(),
+        )
+        .unwrap()
+    }
     fn completion_request() -> arkret_models_identity::RecoveryCompletionGrantRequestBody {
         let fixture = arkret_schema_conformance::spec_json_artifact(
             "fixtures/security-transaction-resilience-fixture.json",
@@ -933,8 +943,10 @@ mod tests {
         store: &MemorySecurityTransactionStore,
         request: &arkret_models_identity::RecoveryCompletionGrantRequestBody,
     ) -> DurableSecurityTransaction {
-        let receipt = completed_recovery_receipt();
+        let receipt = completion_receipt();
+        assert_eq!(receipt, completed_recovery_receipt());
         assert_eq!(receipt.transaction_id, request.transaction_id);
+        assert_eq!(receipt.receipt_digest().unwrap(), request.receipt_digest);
         let create = SecurityTransactionCreateRequestBody::Recovery(
             RecoveryTransactionCreateRequestBody::new(receipt).unwrap(),
         );
@@ -1052,7 +1064,7 @@ mod tests {
         assert_eq!(
             create,
             SecurityTransactionCreateRequestBody::Recovery(
-                RecoveryTransactionCreateRequestBody::new(completed_recovery_receipt()).unwrap()
+                RecoveryTransactionCreateRequestBody::new(completion_receipt()).unwrap()
             )
         );
     }

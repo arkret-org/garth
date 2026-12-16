@@ -327,6 +327,12 @@ pub struct AccountRunner<E, C> {
     control: SyncLoopControl,
 }
 
+pub(crate) struct ProjectionLifecycle<A, R, I> {
+    pub(crate) demand_active: A,
+    pub(crate) reset: R,
+    pub(crate) invalidate: I,
+}
+
 impl<E, C> AccountRunner<E, C>
 where
     E: Executor,
@@ -367,9 +373,11 @@ where
             provider,
             scope.clone(),
             Some(options),
-            || true,
-            async || Ok(()),
-            async || projector.invalidate_sidecar_access(None).await,
+            ProjectionLifecycle {
+                demand_active: || true,
+                reset: async || Ok(()),
+                invalidate: async || projector.invalidate_sidecar_access(None).await,
+            },
             async |batch: &AccountSubscribeBatch,
                    initial: bool,
                    checkpoint: AccountCursorCheckpoint,
@@ -414,14 +422,21 @@ where
         provider: &TP,
         scope: CursorScope,
         managed: Option<RunOptions>,
-        demand_active: impl Fn() -> bool,
-        reset: impl AsyncFn() -> Result<()>,
-        invalidate: impl AsyncFn() -> Result<()>,
+        lifecycle: ProjectionLifecycle<
+            impl Fn() -> bool,
+            impl AsyncFn() -> Result<()>,
+            impl AsyncFn() -> Result<()>,
+        >,
         commit: impl AsyncFn(&AccountSubscribeBatch, bool, AccountCursorCheckpoint, &C) -> RunResult<()>,
     ) -> RunResult<RunStopReason>
     where
         TP::Transport: AccountSubscribeTransport,
     {
+        let ProjectionLifecycle {
+            demand_active,
+            reset,
+            invalidate,
+        } = lifecycle;
         let CursorScope::Account { device_id, .. } = &scope else {
             return Err(fail(
                 provider,
@@ -1128,19 +1143,21 @@ mod tests {
             fn account_request(&self, after: Option<String>) -> Result<AccountSubscribeParameters> {
                 let mut request = AccountSubscribeParameters::default();
                 if after.is_some() {
-                    let mut filter = arkret_models_collaboration::sync_frames::account_subscribe::AccountFilter::default();
-                    filter.stream_refs = Some(vec![
-                        crate::test_fixtures::realm_stream(),
-                        arkret_wire::StreamRef::Realm {
-                            realm_id: arkret_wire::RealmId::from_event_id(
-                                &arkret_wire::EventId::from_digest(
-                                    arkret_canonical::DigestSuite::Sha256,
-                                    [9; 32],
+                    use arkret_models_collaboration::sync_frames::account_subscribe::AccountFilter;
+                    request.filter = Some(AccountFilter {
+                        stream_refs: Some(vec![
+                            crate::test_fixtures::realm_stream(),
+                            arkret_wire::StreamRef::Realm {
+                                realm_id: arkret_wire::RealmId::from_event_id(
+                                    &arkret_wire::EventId::from_digest(
+                                        arkret_canonical::DigestSuite::Sha256,
+                                        [9; 32],
+                                    ),
                                 ),
-                            ),
-                        },
-                    ]);
-                    request.filter = Some(filter);
+                            },
+                        ]),
+                        ..Default::default()
+                    });
                     request.replace_filter = Some(true);
                 }
                 Ok(request)
@@ -1320,10 +1337,12 @@ mod tests {
             )
             .await
             .unwrap();
-        let requests = provider.requests.lock().unwrap();
-        assert_eq!(requests.len(), 2);
-        assert_eq!(requests[0].after.as_deref(), Some("ak:cursor:durable"));
-        assert_eq!(requests[1].after.as_deref(), Some("ak:cursor:durable"));
+        {
+            let requests = provider.requests.lock().unwrap();
+            assert_eq!(requests.len(), 2);
+            assert_eq!(requests[0].after.as_deref(), Some("ak:cursor:durable"));
+            assert_eq!(requests[1].after.as_deref(), Some("ak:cursor:durable"));
+        }
         assert_eq!(
             store.load(scope()).await.unwrap().as_deref(),
             Some("ak:cursor:caught-up")

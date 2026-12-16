@@ -1898,7 +1898,7 @@ fn bound_self_agent_pcr_genesis_source(
     };
     let source = agent_pcr_genesis_original(client, &submission.event, original)?;
     if source != OriginalSource::Ordinary
-        && (&original.event != &submission.event || submission.approval_signatures.is_some())
+        && (original.event != submission.event || submission.approval_signatures.is_some())
     {
         return Err(protocol(
             "Agent PCR acceptance differs from the submitted Event",
@@ -1992,7 +1992,7 @@ fn bound_self_agent_pcr_controller_source(
     };
     let source = agent_pcr_controller_original(client, &submission.event, original)?;
     if source != OriginalSource::Ordinary
-        && (&original.event != &submission.event || submission.approval_signatures.is_some())
+        && (original.event != submission.event || submission.approval_signatures.is_some())
     {
         return Err(protocol(
             "Agent PCR acceptance differs from the submitted Event",

@@ -203,9 +203,11 @@ impl<E: Executor, C: CursorStore> AccountSubscription<E, C> {
                 },
                 scope.clone(),
                 None,
-                || projector.is_active(),
-                async || projector.reset_baseline().await,
-                async || projector.invalidate_sidecar_access().await,
+                crate::run::ProjectionLifecycle {
+                    demand_active: || projector.is_active(),
+                    reset: async || projector.reset_baseline().await,
+                    invalidate: async || projector.invalidate_sidecar_access().await,
+                },
                 async |batch, _, checkpoint, cursors| {
                     projector
                         .project_and_checkpoint(batch, scope.clone(), checkpoint, cursors)
