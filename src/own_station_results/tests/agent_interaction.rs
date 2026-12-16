@@ -95,7 +95,6 @@ async fn a_public_mode_written_during_the_read_replaces_the_discarded_private_de
         selector: arkret_wire::CurrentSelector::AgentInteraction {
             agent_account_id: account("agent"),
         },
-        source_stream_ref: accepted.stream_ref.clone(),
         revision: arkret_wire::CurrentRevision {
             commit_id: accepted.commit_id.clone(),
             stream_position: accepted.stream_position,

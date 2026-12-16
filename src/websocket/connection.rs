@@ -12,7 +12,7 @@ use arkret_models_collaboration::sync_frames::websocket::{
     WebSocketOpenParameters, WebSocketServerFrame,
 };
 use arkret_wire::{
-    DomainSeparationId, WEBSOCKET_HARD_MAX_FRAME_BYTES, WebSocketCloseCode, WebSocketOperationId,
+    WEBSOCKET_HARD_MAX_FRAME_BYTES, WebSocketCloseCode, WebSocketOperationId,
     WebSocketTransportError,
 };
 
@@ -550,7 +550,7 @@ fn fresh_jti(connection_id: &str, nonce: &str, sequence: u32) -> String {
     arkret_canonical::canonical::sha256_base64url(
         format!(
             "{}|{connection_id}|{nonce}|{sequence}",
-            DomainSeparationId::WEBSOCKET_AUTH_V1
+            arkret_wire::WEBSOCKET_AUTH_REPLAY_CONTEXT
         )
         .as_bytes(),
     )

@@ -179,7 +179,10 @@ impl OwnStationContentHistoryEvent<'_> {
         if !matches!(context.effective_scope, ScopeRef::Realm { .. }) {
             return Err(protocol("invalid root scope"));
         }
-        let strategy = creation.as_realm_create()?.object.initial_encryption_backup_strategy;
+        let strategy = creation
+            .as_realm_create()?
+            .object
+            .initial_encryption_backup_strategy;
         if creation.event_id != context.backup_strategy_ref
             || strategy != context.encryption_backup_strategy
         {

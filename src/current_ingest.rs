@@ -135,15 +135,13 @@ pub fn validate_floor_product_rows(
     for row in rows {
         let arkret_wire::CurrentState::Value {
             selector,
-            source_stream_ref,
             revision,
             value,
         } = row;
         if !selectors.insert(arkret_canonical::canonical_json_bytes(selector).map_err(protocol)?) {
             return Err(protocol("signed floor repeats a current selector"));
         }
-        if source_stream_ref != &realm_stream
-            || revision.stream_position > signed_head.stream_position
+        if revision.stream_position > signed_head.stream_position
             || (revision.stream_position == signed_head.stream_position
                 && revision.commit_id != signed_head.commit_id)
         {
@@ -208,7 +206,7 @@ pub fn validate_floor_product_rows(
                 root = true;
             }
             CurrentSelector::ScopeReadReceiptPolicy => {
-                if !matches!(source_stream_ref, StreamRef::Realm { .. }) {
+                if !matches!(&realm_stream, StreamRef::Realm { .. }) {
                     return Err(protocol("receipt policy requires a Realm stream"));
                 }
                 closed_current_value::<
@@ -290,7 +288,7 @@ pub fn validate_floor_product_rows(
                 if !pin_home_visible(pin_scope, realm_id, rows) {
                     return Err(protocol("signed Pin home is outside the disclosed Realm"));
                 }
-                checked_pin_value(value, source_stream_ref, revision)?;
+                checked_pin_value(value, &realm_stream, revision)?;
             }
             CurrentSelector::MessageReactions { .. } => {
                 validate_reaction_current(row, rows, signed_head, None)?;
@@ -357,7 +355,7 @@ pub fn validate_floor_product_rows(
                 let parsed: arkret_wire::CalendarScheduleSourceValue =
                     closed_current_value(value, "calendar_schedule_source")?;
                 parsed
-                    .validate_for_current(realm_id, source_stream_ref, revision)
+                    .validate_for_current(realm_id, &realm_stream, revision)
                     .map_err(protocol)?;
             }
             CurrentSelector::Relation {
@@ -368,7 +366,7 @@ pub fn validate_floor_product_rows(
                 relation
                     .validate_current_for_domain(realm_id, primary_conflict_domain)
                     .map_err(protocol)?;
-                if relation.effective_scope.as_ref() != Some(&source_stream_ref.scope_ref()) {
+                if relation.effective_scope.as_ref() != Some(&realm_stream.scope_ref()) {
                     return Err(protocol(
                         "Relation projection differs from its signed Realm stream",
                     ));
@@ -569,9 +567,8 @@ pub fn validate_floor_product_rows(
                 if !rows.iter().any(|row| {
                     matches!(row,
                         arkret_wire::CurrentState::Value {
-                            selector: CurrentSelector::CallState {call_id: found},
-                            source_stream_ref: stream, ..
-                        } if found == call_id && stream == source_stream_ref
+                            selector: CurrentSelector::CallState {call_id: found}, ..
+                        } if found == call_id
                     )
                 }) {
                     return Err(protocol(
@@ -588,13 +585,13 @@ pub fn validate_floor_product_rows(
                         let roster: arkret_models_collaboration::events_payloads::call::CallRosterCurrentValue =
                             closed_current_value(value, "call_roster")?;
                         roster
-                            .validate_for_axis(source_stream_ref, revision)
+                            .validate_for_axis(&realm_stream, revision)
                             .map_err(protocol)?;
                         let CurrentSelector::CallRoster { call_id } = selector else {
                             unreachable!()
                         };
                         arkret_signatures::media::verify_call_roster_bindings(
-                            &source_stream_ref.scope_ref(),
+                            &realm_stream.scope_ref(),
                             call_id,
                             &roster,
                         )
@@ -604,7 +601,7 @@ pub fn validate_floor_product_rows(
                         let moderation: arkret_models_collaboration::events_payloads::call::CallModerationCurrentValue =
                             closed_current_value(value, "call_moderation")?;
                         moderation
-                            .validate_for_axis(source_stream_ref, revision)
+                            .validate_for_axis(&realm_stream, revision)
                             .map_err(protocol)?;
                     }
                 }
@@ -760,7 +757,6 @@ fn validate_reaction_current(
     use arkret_wire::{CurrentSelector, CurrentState};
     let CurrentState::Value {
         selector: CurrentSelector::MessageReactions { target_ref },
-        source_stream_ref,
         revision,
         value,
     } = row
@@ -774,11 +770,10 @@ fn validate_reaction_current(
         .map(|previous| {
             let CurrentState::Value {
                 selector,
-                source_stream_ref: old_stream,
                 revision,
                 value,
             } = previous;
-            if selector != current_selector(row) || old_stream != source_stream_ref {
+            if selector != current_selector(row) {
                 return Err(protocol(
                     "reaction current changes its selector or source stream",
                 ));
@@ -791,7 +786,7 @@ fn validate_reaction_current(
     current
         .validate_installation(
             target_ref,
-            source_stream_ref,
+            &head.stream_ref,
             revision,
             head,
             retained
@@ -800,10 +795,14 @@ fn validate_reaction_current(
         )
         .map_err(protocol)?;
     let message = arkret_wire::MessageId::new(target_ref).map_err(protocol)?;
-    if !rows.iter().any(|entry| matches!(entry, CurrentState::Value {
-        selector: CurrentSelector::MessageRevision { message_id }, source_stream_ref: target_stream, ..
-    } if message_id == &message && target_stream == source_stream_ref)) {
-        return Err(protocol("reaction current has no currently disclosed target"));
+    if !rows.iter().any(|entry| {
+        matches!(entry, CurrentState::Value {
+            selector: CurrentSelector::MessageRevision { message_id }, ..
+        } if message_id == &message)
+    }) {
+        return Err(protocol(
+            "reaction current has no currently disclosed target",
+        ));
     }
     if rows.iter().any(|entry| {
         matches!(entry, CurrentState::Value {
@@ -822,19 +821,22 @@ pub(crate) fn validate_reaction_current_continuity(
     previous: Option<&arkret_wire::RealmStateSnapshot>,
 ) -> crate::Result<()> {
     use arkret_wire::{CurrentSelector, CurrentState};
+    let realm_stream = snapshot.realm_id.as_ref().map(|realm_id| StreamRef::Realm {
+        realm_id: realm_id.clone(),
+    });
     for row in &snapshot.current_state_entries {
-        let CurrentState::Value {
-            selector,
-            source_stream_ref,
-            ..
-        } = row;
+        let CurrentState::Value { selector, .. } = row;
         if !matches!(selector, CurrentSelector::MessageReactions { .. }) {
             continue;
         }
-        let head = snapshot
-            .visible_stream_heads
-            .iter()
-            .find(|head| &head.stream_ref == source_stream_ref)
+        let head = realm_stream
+            .as_ref()
+            .and_then(|stream| {
+                snapshot
+                    .visible_stream_heads
+                    .iter()
+                    .find(|head| &head.stream_ref == stream)
+            })
             .ok_or_else(|| protocol("reaction current has no disclosed head"))?;
         let old = previous.and_then(|old| {
             old.current_state_entries
@@ -847,16 +849,17 @@ pub(crate) fn validate_reaction_current_continuity(
         for old in &previous.current_state_entries {
             let CurrentState::Value {
                 selector: CurrentSelector::MessageReactions { target_ref },
-                source_stream_ref,
                 ..
             } = old
             else {
                 continue;
             };
             let message = arkret_wire::MessageId::new(target_ref).map_err(protocol)?;
-            let target_visible = snapshot.current_state_entries.iter().any(|row| matches!(row, CurrentState::Value {
-                selector: CurrentSelector::MessageRevision { message_id }, source_stream_ref: stream, ..
-            } if message_id == &message && stream == source_stream_ref));
+            let target_visible = snapshot.current_state_entries.iter().any(|row| {
+                matches!(row, CurrentState::Value {
+                    selector: CurrentSelector::MessageRevision { message_id }, ..
+                } if message_id == &message)
+            });
             if target_visible
                 && !snapshot
                     .current_state_entries
@@ -876,10 +879,17 @@ pub fn validate_current_product(
     snapshot: &arkret_wire::RealmStateSnapshot,
     realm: &arkret_wire::RealmId,
 ) -> crate::Result<()> {
+    let stream = StreamRef::Realm {
+        realm_id: realm.clone(),
+    };
+    let head = snapshot
+        .visible_stream_heads
+        .iter()
+        .find(|head| head.stream_ref == stream)
+        .ok_or_else(|| protocol("own Station snapshot omits Realm coverage"))?;
     for row in &snapshot.current_state_entries {
         let arkret_wire::CurrentState::Value {
             selector,
-            source_stream_ref,
             revision,
             value,
         } = row;
@@ -887,11 +897,6 @@ pub fn validate_current_product(
             selector,
             arkret_wire::CurrentSelector::MessageReactions { .. }
         ) {
-            let head = snapshot
-                .visible_stream_heads
-                .iter()
-                .find(|head| &head.stream_ref == source_stream_ref)
-                .ok_or_else(|| protocol("reaction current has no disclosed stream head"))?;
             validate_reaction_current(row, &snapshot.current_state_entries, head, None)?;
         }
         if let arkret_wire::CurrentSelector::CapabilityGrant { grant_id } = selector {
@@ -905,33 +910,16 @@ pub fn validate_current_product(
             }
         }
         if let arkret_wire::CurrentSelector::ScopeReadReceiptPolicy = selector {
-            if source_stream_ref.realm_id() != Some(realm) {
-                return Err(protocol("receipt policy belongs to another Realm"));
-            }
             let current =
                 arkret_models_collaboration::events_payloads::CurrentScopeReadReceiptPolicy {
                     selector: selector.clone(),
-                    source_stream_ref: source_stream_ref.clone(),
                     revision: revision.clone(),
                     value: closed_current_value(value, "scope_read_receipt_policy")?,
                 };
             current.validate().map_err(protocol)?;
         }
     }
-    let stream = StreamRef::Realm {
-        realm_id: realm.clone(),
-    };
-    let head = snapshot
-        .visible_stream_heads
-        .iter()
-        .find(|head| head.stream_ref == stream)
-        .ok_or_else(|| protocol("own Station snapshot omits Realm coverage"))?;
-    let rows = snapshot
-        .current_state_entries
-        .iter()
-        .filter(|row| matches!(row, arkret_wire::CurrentState::Value { source_stream_ref, .. } if source_stream_ref == &stream))
-        .cloned()
-        .collect::<Vec<_>>();
+    let rows = snapshot.current_state_entries.clone();
     let (object, revision) = rows
         .iter()
         .find_map(|row| match row {
@@ -1005,7 +993,6 @@ mod tests {
             selector: CurrentSelector::MessageRevision {
                 message_id: target.clone(),
             },
-            source_stream_ref: stream.clone(),
             revision: revision.clone(),
             value: json!({}),
         };
@@ -1013,7 +1000,6 @@ mod tests {
             selector: CurrentSelector::MessageReactions {
                 target_ref: target.to_string(),
             },
-            source_stream_ref: stream.clone(),
             revision: revision.clone(),
             value: json!({"entries":[{"actor_id":crate::test_fixtures::actor_id(),"key":"👍","source":{
                 "event_id":arkret_wire::EventId::from_digest(arkret_canonical::DigestSuite::Sha256,[32;32]),
@@ -1075,7 +1061,6 @@ mod tests {
             selector: CurrentSelector::ObjectRedaction {
                 target_ref: target.to_string(),
             },
-            source_stream_ref: head.stream_ref.clone(),
             revision: CurrentRevision {
                 commit_id: head.commit_id.clone(),
                 stream_position: 11,
@@ -1154,13 +1139,11 @@ mod tests {
         let rows = vec![
             CurrentState::Value {
                 selector: CurrentSelector::RealmGenesis,
-                source_stream_ref: stream.clone(),
                 revision: origin.clone(),
                 value: genesis.clone(),
             },
             CurrentState::Value {
                 selector: CurrentSelector::RealmAuthorityRoot,
-                source_stream_ref: stream.clone(),
                 revision: origin.clone(),
                 value: json!({"controller_actor_id":actor,"controller_epoch":0,"authority_generation":"0","authority_event_ref":realm.event_id()}),
             },
@@ -1168,7 +1151,6 @@ mod tests {
                 selector: CurrentSelector::Policy {
                     policy_id: policy_id.clone(),
                 },
-                source_stream_ref: stream,
                 revision,
                 value: policy,
             },
@@ -1226,7 +1208,6 @@ mod tests {
         ] {
             rows.push(CurrentState::Value {
                 selector,
-                source_stream_ref: fixture.head.stream_ref.clone(),
                 revision: revision.clone(),
                 value,
             });
@@ -1254,7 +1235,6 @@ mod tests {
         ] {
             rows.push(CurrentState::Value {
                 selector: selector.clone(),
-                source_stream_ref: fixture.head.stream_ref.clone(),
                 revision: revision.clone(),
                 value,
             });
@@ -1270,7 +1250,6 @@ mod tests {
         ] {
             rows.push(CurrentState::Value {
                 selector: selector.clone(),
-                source_stream_ref: fixture.head.stream_ref.clone(),
                 revision: revision.clone(),
                 value,
             });
@@ -1457,7 +1436,6 @@ mod tests {
                 applet_id: registration.applet_id.clone(),
                 service_id: registration.service_id.clone(),
             },
-            source_stream_ref: fixture.head.stream_ref.clone(),
             revision: CurrentRevision {
                 commit_id: fixture.head.commit_id.clone(),
                 stream_position: fixture.head.stream_position,

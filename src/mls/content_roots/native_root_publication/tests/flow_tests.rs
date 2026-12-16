@@ -76,7 +76,6 @@ fn signed_material(
         RealmActorMaterialCurrentEntry::Present {
             current_state: CurrentState::Value {
                 selector,
-                source_stream_ref: source.stream_ref.clone(),
                 revision: CurrentRevision {
                     commit_id: source.commit_id.clone(),
                     stream_position: source.stream_position,

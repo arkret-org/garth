@@ -5,9 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use arkret_models_identity::{CurrentPrincipalRequestBody, ResolvedSignerKey};
 use arkret_signatures::{Ed25519PayloadSigner, SignEventOptions};
 use arkret_test_kit::pcr_genesis::{HumanPcrFixtureInput, HumanPcrOriginalsFixture};
-use arkret_wire::{
-    ActorId, CurrentRevision, DetachedSignatureContext, EventKind, StreamCommitAuthorityRef,
-};
+use arkret_wire::{ActorId, CurrentRevision, EventKind, StreamCommitAuthorityRef};
 use serde_json::{Value, json};
 
 use super::*;
@@ -57,10 +55,6 @@ pub(super) fn original(
     commit.previous_commit_ref = previous;
     commit.authority_ref =
         StreamCommitAuthorityRef::GenesisOrChangeEvent(f.unit.create().event_id.clone());
-    assert_eq!(
-        commit.signature.context,
-        DetachedSignatureContext::StreamCommit
-    );
     CommittedEventFullView {
         event,
         commit: seal_native_fixture_commit_at(

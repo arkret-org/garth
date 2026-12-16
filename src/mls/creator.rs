@@ -58,19 +58,15 @@ pub async fn read_creator_scope(
     let snapshot = before.value()?;
     let mut replica = OwnStationReplica::new(realm.clone());
     replica.install_bound_snapshot(&before)?;
-    let realm_stream = StreamRef::Realm {
-        realm_id: realm.clone(),
-    };
     let origin = snapshot
         .current_state_entries
         .iter()
         .find_map(|row| match row {
             CurrentState::Value {
                 selector: CurrentSelector::RealmGenesis,
-                source_stream_ref,
                 value,
                 ..
-            } if source_stream_ref == &realm_stream => Some(value),
+            } => Some(value),
             _ => None,
         })
         .ok_or_else(|| protocol("creator current cut omits Realm origin"))?;
@@ -242,17 +238,13 @@ pub async fn read_creator_scope(
         let mut current = None;
         for entry in &snapshot.current_state_entries {
             let CurrentState::Value {
-                selector,
-                source_stream_ref,
-                value,
-                ..
+                selector, value, ..
             } = entry;
             if matches!(selector, CurrentSelector::MlsGroup { scope_ref } if scope_ref == intent.effective_scope())
             {
                 let group: arkret_wire::MlsGroupValue =
                     serde_json::from_value(value.clone()).map_err(protocol)?;
-                if source_stream_ref != &stream
-                    || group.effective_scope != *intent.effective_scope()
+                if group.effective_scope != *intent.effective_scope()
                     || current.replace(group.genesis_event_ref).is_some()
                 {
                     return Err(protocol(

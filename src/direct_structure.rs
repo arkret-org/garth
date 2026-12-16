@@ -20,10 +20,7 @@ impl DirectStructureView {
         let mut parents = BTreeMap::new();
         for entry in entries {
             let CurrentState::Value {
-                selector,
-                value,
-                source_stream_ref,
-                ..
+                selector, value, ..
             } = entry;
             match selector {
                 CurrentSelector::Strand { strand_id } => {
@@ -32,7 +29,6 @@ impl DirectStructureView {
                     if strand.realm_id != *realm || strand.id.as_ref() != Some(strand_id) {
                         return Err("Strand current locator mismatch".into());
                     }
-                    require_source(realm, source_stream_ref)?;
                     if arkret_models_collaboration::objects::profiles::resolve_primary_track(
                         &strand.tracks,
                         None,
@@ -55,16 +51,11 @@ impl DirectStructureView {
                     if space.realm_id != *realm || space.id.as_ref() != Some(space_id) {
                         return Err("Space current locator mismatch".into());
                     }
-                    require_source(realm, source_stream_ref)?;
                     if space.kind == "topic" {
                         view.spaces.insert(space_id.clone(), space);
                     }
                 }
                 CurrentSelector::SpaceParent { space_id } => {
-                    match source_stream_ref {
-                        arkret_wire::StreamRef::Realm { realm_id } if realm_id == realm => {}
-                        _ => return Err("Parent current belongs to another stream".into()),
-                    }
                     let parent: Option<SpaceId> = serde_json::from_value(
                         value
                             .get("parent_space_id")
@@ -93,16 +84,9 @@ impl DirectStructureView {
     }
 }
 
-fn require_source(realm: &RealmId, source: &arkret_wire::StreamRef) -> Result<(), String> {
-    match source {
-        arkret_wire::StreamRef::Realm { realm_id } if realm_id == realm => Ok(()),
-        _ => Err("Structure current source does not match its scope".into()),
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use arkret_wire::{CurrentRevision, StreamCommitId, StreamRef};
+    use arkret_wire::{CurrentRevision, StreamCommitId};
     use serde_json::json;
 
     use super::*;
@@ -112,16 +96,13 @@ mod tests {
     }
 
     fn current(
-        realm: &RealmId,
+        _realm: &RealmId,
         selector: CurrentSelector,
         value: serde_json::Value,
     ) -> CurrentState {
         CurrentState::Value {
             selector,
             value,
-            source_stream_ref: StreamRef::Realm {
-                realm_id: realm.clone(),
-            },
             revision: CurrentRevision {
                 commit_id: StreamCommitId::from_digest([1; 32]),
                 stream_position: 9,
@@ -212,47 +193,15 @@ mod tests {
     fn unrelated_private_current_does_not_break_realm_navigation() {
         let realm = RealmId::from_event_id(&event(7));
         let sidecar_id = RealmId::from_event_id(&event(8));
-        let mut row = current(
+        let row = current(
             &realm,
             CurrentSelector::MlsGroup {
                 scope_ref: arkret_wire::ScopeRef::Realm {
-                    realm_id: sidecar_id.clone(),
+                    realm_id: sidecar_id,
                 },
             },
             json!({}),
         );
-        let CurrentState::Value {
-            source_stream_ref, ..
-        } = &mut row;
-        *source_stream_ref = StreamRef::Realm {
-            realm_id: sidecar_id,
-        };
         assert!(DirectStructureView::from_current(&realm, &[row]).is_ok());
-    }
-
-    #[test]
-    fn strand_structure_requires_the_same_realm_source() {
-        let realm = RealmId::from_event_id(&event(7));
-        let chat = StrandId::from_event_id(&event(9));
-        let value = json!({"id":chat,"schema":"ak.schema.strand.v1","realm_id":realm,
-            "tracks":{"discussion":{"is_primary":true,"enabled":true}},
-            "state":"active", "created_by":{"kind":"account","account_id":{
-                "principal_id":"ak:did_core:web:alice.example","station_id":"ak:did_core:web:station.example"}},
-            "created_at":"2026-10-04T00:00:00.000Z"});
-        let mut row = current(&realm, CurrentSelector::Strand { strand_id: chat }, value);
-        assert_eq!(
-            DirectStructureView::from_current(&realm, &[row.clone()])
-                .unwrap()
-                .chats
-                .len(),
-            1
-        );
-        let CurrentState::Value {
-            source_stream_ref, ..
-        } = &mut row;
-        *source_stream_ref = StreamRef::Realm {
-            realm_id: RealmId::from_event_id(&event(10)),
-        };
-        assert!(DirectStructureView::from_current(&realm, &[row]).is_err());
     }
 }

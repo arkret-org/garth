@@ -553,8 +553,14 @@ async fn native_genesis_rejects_bad_key_target_unavailable_and_retirement() {
         let realm = full.event.realm_id().unwrap();
         if failure == "signature" {
             let proof = full.event.producer_proof.as_mut().unwrap();
-            let (header, _) = proof.jws.split_once("..").unwrap();
-            proof.jws = format!("{header}..{}", arkret_canonical::base64url_encode([0; 64]));
+            if let Some(jws) = proof.jws.as_mut() {
+                let (header, _) = jws.split_once("..").unwrap();
+                *jws = format!("{header}..{}", arkret_canonical::base64url_encode([0; 64]));
+            } else if let Some(sig) = proof.signature.as_mut() {
+                *sig = arkret_canonical::base64url_encode([0; 64]);
+            } else {
+                panic!("expected producer proof signature or jws");
+            }
         }
         if failure == "fact_digest" {
             full.commit.producer_signer_fact_digest = Some(
@@ -670,7 +676,11 @@ async fn native_genesis_rejects_uncommitted_fact_and_wrong_realm_before_signer_q
                     realm_id: realm.clone(),
                 }
             }
-            "proof" => full.event.producer_proof.as_mut().unwrap().jws = "invalid".into(),
+            "proof" => {
+                let proof = full.event.producer_proof.as_mut().unwrap();
+                proof.signature = None;
+                proof.jws = Some("invalid".into());
+            }
             _ => {}
         }
         let body = if failure == "withheld" {

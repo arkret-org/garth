@@ -348,9 +348,7 @@ mod tests {
     use arkret_signatures::webvh::{
         ServiceInceptionInput, prepare_service_inception_with_did_key_seed,
     };
-    use arkret_wire::{
-        Base64UrlString, DetachedSignatureAlgorithm, DetachedSignatureContext, Did, DidUrl, Hash,
-    };
+    use arkret_wire::{Base64UrlString, DetachedSignatureContext, Did, DidUrl, Hash};
     use chrono::{Duration, TimeZone as _};
     use rand_chacha::ChaCha20Rng;
     use rand_core::SeedableRng as _;
@@ -388,10 +386,7 @@ mod tests {
         )
         .unwrap();
         let signature = DetachedObjectSignature {
-            context: DetachedSignatureContext::StreamCommit,
-            signature_algorithm: DetachedSignatureAlgorithm::Ed25519,
             verification_method: DidUrl::new(prepared.did_key_id.clone()).unwrap(),
-            signed_digest: Hash::new(format!("sha256:{}", "0".repeat(64))).unwrap(),
             created_at: inception_at + Duration::seconds(10),
             signature: Base64UrlString::new("AA").unwrap(),
         };
@@ -824,10 +819,7 @@ mod tests {
         )
         .unwrap();
         let signature = DetachedObjectSignature {
-            context: DetachedSignatureContext::RealmSnapshot,
-            signature_algorithm: DetachedSignatureAlgorithm::Ed25519,
             verification_method: method,
-            signed_digest: Hash::new(format!("sha256:{}", "0".repeat(64))).unwrap(),
             created_at: at,
             signature: Base64UrlString::new("AA").unwrap(),
         };

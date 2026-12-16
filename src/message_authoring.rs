@@ -117,12 +117,9 @@ impl FrozenMessageSubmission {
         let suite = request
             .submission
             .event
-            .producer_proof
-            .as_ref()
-            .expect("checked proof")
-            .event_digest
-            .digest_suite()
-            .map_err(|error| Error::Protocol(error.to_string()))?;
+            .event_id
+            .digest_suite_code()
+            .digest_suite();
         request
             .submission
             .event
@@ -476,18 +473,17 @@ impl DomainRevisionContext {
     /// The host authenticates the current result before constructing this context.
     pub fn from_current(
         selector: &arkret_wire::CurrentSelector,
-        stream: &arkret_wire::StreamRef,
+        _stream: &arkret_wire::StreamRef,
         expected: Option<arkret_wire::CurrentRevision>,
         current: Option<&arkret_wire::CurrentState>,
     ) -> Result<Self> {
         let current = match current {
             Some(arkret_wire::CurrentState::Value {
                 selector: actual_selector,
-                source_stream_ref,
                 revision,
                 ..
             }) => {
-                if selector != actual_selector || stream != source_stream_ref {
+                if selector != actual_selector {
                     return Err(Error::Protocol(
                         "domain revision context belongs to another subject or stream".to_owned(),
                     ));
@@ -882,7 +878,6 @@ mod tests {
         };
         let current = CurrentState::Value {
             selector: selector.clone(),
-            source_stream_ref: stream.clone(),
             revision: current_revision.clone(),
             value: json!({ "current_device_generation_ref": 2 }),
         };

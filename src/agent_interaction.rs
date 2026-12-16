@@ -31,15 +31,12 @@ pub(crate) fn present_from_snapshot(
         .filter_map(|row| match row {
             CurrentState::Value {
                 selector: CurrentSelector::AgentInteraction { agent_account_id },
-                source_stream_ref,
                 revision,
                 value,
-            } if agent_account_id == &selector.agent_account_id => {
-                Some((source_stream_ref, revision, value))
-            }
+            } if agent_account_id == &selector.agent_account_id => Some((revision, value)),
             _ => None,
         });
-    let Some((source_stream_ref, revision, value)) = rows.next() else {
+    let Some((revision, value)) = rows.next() else {
         return Ok(None);
     };
     if rows.next().is_some() {
@@ -62,7 +59,6 @@ pub(crate) fn present_from_snapshot(
         current_state: ExactCurrentState::AgentInteraction(
             arkret_models_collaboration::agent_interaction::CurrentAgentInteraction {
                 selector: selector.clone(),
-                source_stream_ref: source_stream_ref.clone(),
                 revision: revision.clone(),
                 value,
             },
@@ -201,7 +197,6 @@ mod tests {
             selector: CurrentSelector::AgentInteraction {
                 agent_account_id: selector.agent_account_id.clone(),
             },
-            source_stream_ref: effective_stream_head.stream_ref.clone(),
             revision: arkret_wire::CurrentRevision {
                 commit_id: effective_stream_head.commit_id.clone(),
                 stream_position: effective_stream_head.stream_position,
@@ -238,17 +233,6 @@ mod tests {
         let mut bad = snapshot.clone();
         let CurrentState::Value { revision, .. } = &mut bad.current_state_entries[0];
         revision.stream_position += 1;
-        assert!(present_from_snapshot(&request, &bad).is_err());
-        let mut bad = snapshot.clone();
-        let CurrentState::Value {
-            source_stream_ref, ..
-        } = &mut bad.current_state_entries[0];
-        *source_stream_ref = StreamRef::Realm {
-            realm_id: arkret_wire::RealmId::from_event_id(&arkret_wire::EventId::from_digest(
-                arkret_canonical::DigestSuite::Sha256,
-                [9; 32],
-            )),
-        };
         assert!(present_from_snapshot(&request, &bad).is_err());
     }
 }

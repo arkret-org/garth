@@ -5,9 +5,9 @@ pub(crate) mod native_tls;
 
 use arkret_canonical::DigestSuite;
 use arkret_wire::{
-    ActorId, Base64UrlString, DetachedObjectSignature, DetachedSignatureAlgorithm,
-    DetachedSignatureContext, DeviceId, DidCoreId, DidUrl, Event, EventId, EventKind, Hash,
-    RealmId, ScopeRef, StreamCommit, StreamCommitAuthorityRef, StreamCommitId, StreamRef,
+    ActorId, Base64UrlString, DetachedObjectSignature, DetachedSignatureContext, DeviceId,
+    DidCoreId, DidUrl, Event, EventId, EventKind, Hash, RealmId, ScopeRef, StreamCommit,
+    StreamCommitAuthorityRef, StreamCommitId, StreamRef,
 };
 use chrono::{DateTime, TimeZone, Utc};
 use serde_json::Value;
@@ -55,14 +55,15 @@ pub fn event(seed: u8, kind: EventKind, payload: Value) -> Event {
     // Shape fixtures do not claim producer signature verification.
     let digest = Hash::new(format!("sha256:{}", "00".repeat(32))).unwrap();
     event.producer_proof = Some(arkret_wire::ProducerEventProof {
-        kind: "detached_jws".into(),
         verification_method: DidUrl::new("did:web:alice.example#runtime-1").unwrap(),
-        event_digest: digest.clone(),
         created_at: at(0),
         domain: Some("arkret-event-v1".into()),
         audience: None,
         proof_purpose: None,
-        jws: arkret_wire::test_support::structural_only_detached_jws(&digest),
+        signature: None,
+        jws: Some(arkret_wire::test_support::structural_only_detached_jws(
+            &digest,
+        )),
     });
     event
 }
@@ -192,12 +193,9 @@ pub fn commit(seed: u8, event: &Event, stream_ref: StreamRef, position: u64) -> 
     }
 }
 
-pub fn detached_signature(context: DetachedSignatureContext) -> DetachedObjectSignature {
+pub fn detached_signature(_context: DetachedSignatureContext) -> DetachedObjectSignature {
     DetachedObjectSignature {
-        context,
-        signature_algorithm: DetachedSignatureAlgorithm::Ed25519,
         verification_method: DidUrl::new("did:web:authority.example#key-1").unwrap(),
-        signed_digest: Hash::new(format!("sha256:{}", "a".repeat(64))).unwrap(),
         created_at: at(1),
         signature: Base64UrlString::new("AA").unwrap(),
     }

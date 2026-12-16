@@ -53,7 +53,7 @@ pub enum SignalReceiveOutcome {
         /// Exact governance basis authenticated by the producer proof and AEAD.
         product_authority: Option<Box<arkret_models_collaboration::SignalProductAuthority>>,
         call_invitation:
-            Option<Box<arkret_models_collaboration::call_invitation::CallInvitationDeliveryView>>,
+            Option<Box<arkret_models_collaboration::call_invitation::CallInvitationJoinContext>>,
         authority_commit_id: arkret_wire::StreamCommitId,
         plaintext: Box<SignalPlaintext>,
         effective_expires_at: DateTime<Utc>,
@@ -115,9 +115,9 @@ impl SignalReceiver {
                 "Call Signal requires an ordinary Realm scope".into(),
             ));
         }
-        if let Some(delivery) = &delivery_authority.call_invitation {
+        if let Some(invitation) = &delivery_authority.call_invitation {
             arkret_signatures::call_invitation::verify_call_invitation(
-                &delivery.invitation,
+                invitation,
                 envelope,
                 &public_key,
                 now,
@@ -128,8 +128,7 @@ impl SignalReceiver {
                     "call invitation delivery contains another plaintext kind".into(),
                 ));
             };
-            delivery
-                .invitation
+            invitation
                 .validate_plaintext(call)
                 .map_err(|error| Error::Protocol(error.to_string()))?;
         }
@@ -160,7 +159,15 @@ impl SignalReceiver {
             domain: Box::new(domain),
             signer_verification_method: delivery_authority.key.verification_method.clone(),
             product_authority: delivery_authority.product_authority.clone(),
-            call_invitation: delivery_authority.call_invitation.clone(),
+            call_invitation: delivery_authority.call_invitation.as_deref().map(|invitation| {
+                Box::new(
+                    arkret_models_collaboration::call_invitation::CallInvitationJoinContext {
+                        kind: arkret_models_collaboration::call_invitation::CallInvitationJoinKind::Invitation,
+                        invitation: invitation.clone(),
+                        envelope: envelope.clone(),
+                    },
+                )
+            }),
             authority_commit_id: envelope.authority_commit_id.clone(),
             plaintext: Box::new(plaintext),
             effective_expires_at,

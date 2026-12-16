@@ -215,18 +215,7 @@ impl OwnStationFloorSnapshot {
         Ok(self.snapshot()?.retention_and_history_floor.history_access)
     }
     pub fn rows(&self) -> Result<Vec<CurrentState>> {
-        Ok(self
-            .response
-            .value()?
-            .current_state_entries
-            .iter()
-            .filter(|row| match row {
-                CurrentState::Value {
-                    source_stream_ref, ..
-                } => source_stream_ref == &self.stream_ref,
-            })
-            .cloned()
-            .collect())
+        Ok(self.response.value()?.current_state_entries.clone())
     }
 }
 
@@ -808,7 +797,6 @@ impl OwnStationReplica {
         for row in &snapshot.current_state_entries {
             let CurrentState::Value {
                 selector,
-                source_stream_ref,
                 revision,
                 value,
             } = row;
@@ -823,7 +811,7 @@ impl OwnStationReplica {
                 .map_err(|error| protocol(&error.to_string()))?;
             let digest = arkret_canonical::canonical_sha256(value)
                 .map_err(|error| protocol(&error.to_string()))?;
-            incoming_axes.insert(key, (source_stream_ref.clone(), revision.clone(), digest));
+            incoming_axes.insert(key, (self.source.clone(), revision.clone(), digest));
         }
         for (key, (stream, revision, digest)) in &self.call_axis_stamps {
             let Some((next_stream, next_revision, next_digest)) = incoming_axes.get(key) else {
@@ -3840,7 +3828,6 @@ pub(crate) mod tests {
                 selector: arkret_wire::CurrentSelector::Sidecar {
                     realm_id: realm_id.clone(),
                 },
-                source_stream_ref: reference.stream_ref.clone(),
                 revision: arkret_wire::CurrentRevision {
                     commit_id: reference.commit_id.clone(),
                     stream_position: reference.stream_position,
@@ -4714,9 +4701,8 @@ pub(crate) mod tests {
         .unwrap();
         // Subsequent controller writes reference the accepted Agent PCR
         // Create, not the controller's original provisioning authority.
-        event.authorization_ref = Some(
-            arkret_wire::AuthorizationRef::new(event.event_id.to_string()).unwrap(),
-        );
+        event.authorization_ref =
+            Some(arkret_wire::AuthorizationRef::new(event.event_id.to_string()).unwrap());
         event.scope_ref = arkret_wire::ScopeRef::Realm {
             realm_id: event.require_realm_id().unwrap(),
         };
@@ -5498,7 +5484,6 @@ pub(crate) mod tests {
                         id: cut.realm_id.clone().unwrap(),
                     },
                 },
-                source_stream_ref: original.stream_ref.clone(),
                 revision: arkret_wire::CurrentRevision {
                     commit_id: original.commit_id.clone(),
                     stream_position: original.stream_position,
