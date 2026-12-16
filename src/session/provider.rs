@@ -13,6 +13,12 @@ type TransportCache<T> = Arc<Mutex<Option<(SessionGrantState, T)>>>;
 
 pub trait AuthenticatedTransportFactory: Clone + crate::MaybeSendSync + 'static {
     type Transport: Clone + crate::MaybeSend;
+    fn endpoint_auth_pins(
+        &self,
+        _owner: &arkret_wire::AccountId,
+    ) -> Result<arkret_wire::EndpointAuthPins> {
+        Ok(arkret_wire::EndpointAuthPins::default())
+    }
 
     fn build(&self, state: &SessionGrantState) -> Result<Self::Transport>;
 
@@ -50,6 +56,15 @@ impl<
 > arkret_http_client::own_station_results::OwnStationSessionSource
     for ProviderOwnStationSource<T, F, E>
 {
+    fn endpoint_auth_pins(
+        &self,
+        owner: &arkret_wire::AccountId,
+    ) -> arkret_http_client::Result<arkret_wire::EndpointAuthPins> {
+        self.factory
+            .endpoint_auth_pins(owner)
+            .map_err(|error| arkret_http_client::Error::Protocol(error.to_string()))
+    }
+
     fn snapshot(
         &self,
     ) -> arkret_http_client::Result<

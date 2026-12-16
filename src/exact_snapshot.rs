@@ -17,7 +17,7 @@ use arkret_wire::{
 
 use crate::{AuthorityClient, AuthorityTransport, Error, Result};
 
-/// Registered refusal of `ak.self.realm_state_snapshot.read.by_ref.v1`.
+/// Registered refusal of `ak.self.realm_state_snapshot.resource.get.v1`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExactSnapshotRefusal {
     /// The Station does not advertise
@@ -55,7 +55,7 @@ pub fn exact_snapshot_read_advertised(describe: &ServiceDescribe) -> bool {
     describe.service_kind == ServiceKind::Station
         && describe
             .select_transport_binding(
-                ServiceOperationId::SelfRealmStateSnapshotReadByRefV1,
+                ServiceOperationId::SelfRealmStateSnapshotResourceGetV1,
                 &[BindingKind::HttpJson],
             )
             .is_some()

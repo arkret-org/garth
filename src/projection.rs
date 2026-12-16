@@ -111,6 +111,36 @@ pub enum ClientEvent {
     MlsWelcome(Box<arkret_wire::MlsWelcomeDelivery>),
 }
 
+/// Check the complete holder batch against the authenticated local actor before
+/// applying any value or tombstone. AEAD verification remains a holder operation.
+pub fn validate_account_data_updates(events: &[Event], owner: &arkret_wire::ActorId) -> Result<()> {
+    owner.validate()?;
+    for event in events {
+        if &event.actor_id != owner {
+            return Err(Error::Protocol(
+                "account data belongs to another actor".into(),
+            ));
+        }
+        let payload = event.as_account_data_set()?;
+        if !payload.body.is_absent() || payload.encrypted_payload.is_some() == payload.tombstone {
+            return Err(Error::Protocol(
+                "holder update must carry one encrypted value or tombstone".into(),
+            ));
+        }
+        if let Some(encrypted) = payload.encrypted_payload {
+            let envelope = serde_json::from_value(Value::Object(encrypted.into_iter().collect()))
+                .map_err(|e| Error::Protocol(format!("account data envelope: {e}")))?;
+            arkret_crypto::account_data_crypto::validate_account_data_encrypted_value(
+                &envelope,
+                owner,
+                payload.key.as_str(),
+            )
+            .map_err(|e| Error::Protocol(e.to_string()))?;
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn validate_client_event_payloads(events: &[ClientEvent]) -> Result<()> {
     let validate = |event: &Event| {
         arkret_event_draft::validate_event_for_submit(event)
@@ -184,7 +214,6 @@ pub struct AccountUpdateContext {
     #[serde(default)]
     pub station_cas_account_data: Vec<StationCasAccountDataContainer>,
 
-    pub partial: bool,
     /// True for a `catchup_complete` frame: the catch-up window has been
     /// fully delivered and later frames are live deltas.
     pub catchup_complete: bool,
@@ -487,13 +516,12 @@ pub fn account_frame_to_client_events(
     let mut context = AccountUpdateContext {
         initial_catchup,
         sidecar_admissions: frame.sidecar_admissions.clone().unwrap_or_default(),
-        partial: frame.partial.unwrap_or(false),
         catchup_complete: frame.kind == AccountSubscribeFrameKind::CatchupComplete,
         ..AccountUpdateContext::default()
     };
     if let Some(to_device) = &frame.to_device {
         context.to_device_ack_token = to_device.acknowledgement_token.clone();
-        context.to_device_limited = to_device.limited.unwrap_or(false);
+        context.to_device_limited = to_device.has_more;
         context.to_device_next_cursor = to_device.next_cursor.clone();
         context.to_device_lost = to_device.lost.unwrap_or(false);
     }
@@ -802,6 +830,32 @@ mod tests {
 
     use super::*;
     use crate::test_fixtures::{commit, event, realm_id, realm_stream};
+
+    #[test]
+    fn account_data_batch_rejects_cross_owner_and_ambiguous_carriers() {
+        let kat = arkret_schema_conformance::spec_json_artifact(
+            "fixtures/account-data-cas-convergence-fixture.json",
+        )
+        .unwrap();
+        let kat = &kat["encrypted_value_kat"];
+        let owner: arkret_wire::ActorId =
+            serde_json::from_value(kat["context"]["actor_id"].clone()).unwrap();
+        let mut update = event(
+            4,
+            EventKind::AccountDataSet,
+            json!({
+                "key": kat["context"]["account_data_key"], "expected_server_revision":0,
+                "encrypted_payload": kat["envelope"],
+            }),
+        );
+        update.actor_id = owner.clone();
+        validate_account_data_updates(std::slice::from_ref(&update), &owner).unwrap();
+        let mut changed = update.clone();
+        changed.actor_id = crate::test_fixtures::actor_id();
+        assert!(validate_account_data_updates(&[update.clone(), changed], &owner).is_err());
+        update.payload.insert("tombstone".into(), json!(true));
+        assert!(validate_account_data_updates(&[update], &owner).is_err());
+    }
 
     fn message_event() -> Event {
         event(
@@ -1160,7 +1214,6 @@ mod tests {
             account_data: None,
 
             notifications: None,
-            partial: None,
             priority: None,
             reconnect_after_ms: None,
             realm_list: None,

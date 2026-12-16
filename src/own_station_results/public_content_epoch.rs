@@ -36,7 +36,6 @@ pub async fn read_public_content_epoch(
         installation_nonce: None,
         full_manifest_digest: None,
         effective_scope: context.effective_scope.clone(),
-        mls_group_id: context.effective_scope.canonical_mls_group_id()?,
         target_commit_event_ref: current.current_mls_commit_event_ref.clone(),
         target_epoch: current.epoch,
         caller_actor_id: arkret_sdk::ActorId::account(source.session()?.account_id().clone()),
@@ -93,7 +92,6 @@ pub async fn read_public_content_epoch(
             serde_json::from_value(serde_json::to_value(&original.payload)?)?;
         let material_request = arkret_sdk::MlsMemberGroupStateMaterialReadRequestBody {
             effective_scope: request.effective_scope.clone(),
-            mls_group_id: request.mls_group_id.clone(),
             epoch: context.epoch,
             group_state_event_id: context.group_state_ref.clone(),
             caller_actor_id: request.caller_actor_id.clone(),
@@ -132,6 +130,9 @@ pub async fn read_public_content_epoch(
             );
         }
     }
+    crate::endpoint_auth::check_roster_prefixes(&pages, |owner| {
+        Ok(source.endpoint_auth_pins(owner)?)
+    })?;
     let roster = arkret_sdk::verify_mls_self_historical_content_roster(
         arkret_sdk::MlsHistoricalContentRosterMaterials {
             request: &request,

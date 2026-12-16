@@ -44,6 +44,7 @@ pub trait SignalSink: MaybeSendSync {
 #[derive(Clone, Debug, PartialEq)]
 pub enum SignalReceiveOutcome {
     Accepted {
+        sent_at: chrono::DateTime<chrono::Utc>,
         /// The verified sender actor, endpoint and scope the sequence
         /// high-water was enforced against. Downstream projections key on this
         /// rather than re-deriving sender facts from the plaintext.
@@ -156,6 +157,7 @@ impl SignalReceiver {
         }
 
         Ok(SignalReceiveOutcome::Accepted {
+            sent_at: envelope.sent_at,
             domain: Box::new(domain),
             signer_verification_method: delivery_authority.key.verification_method.clone(),
             product_authority: delivery_authority.product_authority.clone(),

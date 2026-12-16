@@ -82,16 +82,19 @@ fn founding_original_for_station(
         &mut authored,
         &Ed25519DetachedJwsSigner::new(
             SigningKey::from_bytes(&[41; 32]),
-            format!(
-                "did:web:alice.example#{}",
-                crate::test_fixtures::device_id()
-            ),
+            crate::test_fixtures::anchor()
+                .device_verification_method
+                .to_string(),
         ),
         SignEventOptions::new().with_created_at(crate::test_fixtures::at(2)),
     )
     .unwrap();
     let event = authored.into_event();
     let fact = AccountDeviceHistoricalSignerFact {
+        endpoint_auth_bundle_id: crate::test_fixtures::anchor()
+            .endpoint_auth_bundle
+            .endpoint_auth_bundle_id
+            .clone(),
         event_id: event.event_id.clone(),
         actor: event.actor_id.clone(),
         device_id: crate::test_fixtures::device_id(),
@@ -238,11 +241,7 @@ fn native_client_materials_for_station(
         genesis_commit: original.commit.clone(),
         producer_signer_fact: None,
         authority_transitions: vec![],
-        current_generation: 0,
-        current_service_id: route.service_id.clone(),
         current_route_record: serde_json::to_value(&route.resolution).unwrap(),
-        realm_stream_head: head,
-        bundle_issued_at: now,
         current_assertion: assertion,
     };
     let keys = RealmAuthorityKeyMap::new().with_key(
@@ -401,14 +400,7 @@ fn native_server(
                 let request: SignerKeysQueryRequestBody =
                     serde_json::from_slice(&bytes[header_end..header_end + size]).unwrap();
                 assert!(request.recipient_account_id.is_none());
-                assert!(
-                    request
-                        .recipient_actor_id
-                        .as_ref()
-                        .unwrap()
-                        .as_realm_actor_id()
-                        .is_some()
-                );
+                assert!(request.recipient_actor_id.is_none());
                 let selector = request.queries[0].clone();
                 let SignerKeyQuerySelector::HistoricalEvent {
                     sender:
@@ -433,10 +425,16 @@ fn native_server(
                 {
                     committed_event_ref.stream_position = 1;
                 }
+                let rejected_selector =
+                    (selector != request.queries[0]).then(|| serde_json::json!(selector));
                 let resolution = if body["__unavailable"] == true {
                     SignerKeyResolution::Unavailable { selector }
                 } else {
                     SignerKeyResolution::HistoricalResolved {
+                        endpoint_auth_bundle_id: crate::test_fixtures::anchor()
+                            .endpoint_auth_bundle
+                            .endpoint_auth_bundle_id
+                            .clone(),
                         selector,
                         key: serde_json::from_value(key.clone()).unwrap(),
                         accepted_at: crate::test_fixtures::at(1),
@@ -445,14 +443,24 @@ fn native_server(
                 if retire_during_query {
                     active.active.store(false, Ordering::SeqCst);
                 }
-                serde_json::to_value(arkret_models_identity::SignerKeyQueryResponseBody {
-                    request_id: request.request_id,
-                    stream_ref: request.stream_ref,
-                    recipient_account_id: request.recipient_account_id,
-                    recipient_actor_id: request.recipient_actor_id,
-                    resolutions: vec![resolution],
-                })
-                .unwrap()
+                let mut response =
+                    serde_json::to_value(arkret_models_identity::SignerKeyQueryResponseBody {
+                        endpoint_auth_bundles: if body["__unavailable"] == true {
+                            vec![]
+                        } else {
+                            vec![crate::test_fixtures::anchor().endpoint_auth_bundle.clone()]
+                        },
+                        request_id: request.request_id,
+                        stream_ref: request.stream_ref,
+                        recipient_account_id: request.recipient_account_id,
+                        recipient_actor_id: request.recipient_actor_id,
+                        resolutions: vec![resolution],
+                    })
+                    .unwrap();
+                if let Some(replacement) = rejected_selector {
+                    response["resolutions"][0]["selector"] = replacement;
+                }
+                response
             } else {
                 body
             };
@@ -494,7 +502,7 @@ async fn native_and_account_genesis_verify_real_producer_without_scan() {
             let paths = paths.lock().unwrap();
             assert_eq!(paths.len(), 2);
             assert!(paths[0].starts_with("get /_arkret/self/committed-events/"));
-            assert!(paths[1].contains("/signer-keys/query"));
+            assert!(paths[1].contains("/signer-keys/resolve"));
             assert!(paths.iter().all(|path| !path.contains("scan")));
         }
         let (account, server, paths) =
@@ -514,6 +522,7 @@ async fn ordinary_native_consumer_still_requires_the_exact_stream_original() {
     let (full, _) = founding_original();
     let realm = full.event.realm_id().unwrap();
     let scan = StreamScanResponseBody {
+        endpoint_auth_bundles: Vec::new(),
         committed_events: vec![],
         readable_floor: None,
         truncated: false,

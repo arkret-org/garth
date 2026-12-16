@@ -160,12 +160,13 @@ impl RealmReplica {
             .filter(|_| self.authority_request.is_some())
         {
             require_same_commit_coordinates(
-                &previous.realm_stream_head,
-                &incoming.realm_stream_head,
+                &previous.current_assertion.realm_stream_head,
+                &incoming.current_assertion.realm_stream_head,
             )?;
             if incoming.genesis_event != previous.genesis_event
                 || incoming.genesis_commit != previous.genesis_commit
-                || incoming.current_generation < previous.current_generation
+                || incoming.current_assertion.current_generation
+                    < previous.current_assertion.current_generation
                 || !incoming
                     .authority_transitions
                     .starts_with(&previous.authority_transitions)
@@ -174,27 +175,30 @@ impl RealmReplica {
                     "fresh authority replaces the verified lineage".to_owned(),
                 ));
             }
-            if incoming.realm_stream_head.stream_position
-                < previous.realm_stream_head.stream_position
+            if incoming.current_assertion.realm_stream_head.stream_position
+                < previous.current_assertion.realm_stream_head.stream_position
             {
                 return Err(Error::AuthorityCutBehind);
             }
-            if incoming.realm_stream_head.stream_position
-                == previous.realm_stream_head.stream_position
-                && incoming.realm_stream_head.commit_id != previous.realm_stream_head.commit_id
+            if incoming.current_assertion.realm_stream_head.stream_position
+                == previous.current_assertion.realm_stream_head.stream_position
+                && incoming.current_assertion.realm_stream_head.commit_id
+                    != previous.current_assertion.realm_stream_head.commit_id
             {
                 return Err(Error::Protocol(
                     "fresh authority forks the installed Realm head".to_owned(),
                 ));
             }
         }
-        if let Some(head) = self.verified_head(&incoming.realm_stream_head.stream_ref) {
-            require_same_commit_coordinates(head, &incoming.realm_stream_head)?;
-            if head.stream_position > incoming.realm_stream_head.stream_position {
+        if let Some(head) =
+            self.verified_head(&incoming.current_assertion.realm_stream_head.stream_ref)
+        {
+            require_same_commit_coordinates(head, &incoming.current_assertion.realm_stream_head)?;
+            if head.stream_position > incoming.current_assertion.realm_stream_head.stream_position {
                 return Err(Error::AuthorityCutBehind);
             }
-            if head.stream_position == incoming.realm_stream_head.stream_position
-                && head.commit_id != incoming.realm_stream_head.commit_id
+            if head.stream_position == incoming.current_assertion.realm_stream_head.stream_position
+                && head.commit_id != incoming.current_assertion.realm_stream_head.commit_id
             {
                 return Err(Error::Protocol(
                     "fresh authority forks the verified Realm tail".to_owned(),
@@ -352,7 +356,7 @@ impl RealmReplica {
         if self
             .authority
             .as_ref()
-            .map(|bundle| bundle.current_generation)
+            .map(|bundle| bundle.current_assertion.current_generation)
             != Some(snapshot.governance_generation)
         {
             return Err(Error::Protocol(
@@ -583,14 +587,21 @@ impl RealmReplica {
         }
         let verified = verify_realm_authority_bundle(authority, freshness, keys)
             .map_err(|error| Error::Protocol(error.to_string()))?;
-        if request.stream_ref == authority.realm_stream_head.stream_ref {
+        if request.stream_ref == authority.current_assertion.realm_stream_head.stream_ref {
             for item in &outcome.committed_events {
                 let commit = item.commit();
-                if commit.stream_position > authority.realm_stream_head.stream_position {
+                if commit.stream_position
+                    > authority
+                        .current_assertion
+                        .realm_stream_head
+                        .stream_position
+                {
                     // Known-tenure rows must still authenticate before this
                     // is treated as a concurrent append. A new tenure first
                     // needs its independently verified authority chain.
-                    if commit.governance_generation <= authority.current_generation {
+                    if commit.governance_generation
+                        <= authority.current_assertion.current_generation
+                    {
                         let result = match item {
                             CommittedEventView::Full(full) => {
                                 verified.verify_committed_item(full, keys)
@@ -603,8 +614,12 @@ impl RealmReplica {
                     }
                     return Err(Error::AuthorityCutBehind);
                 }
-                if commit.stream_position == authority.realm_stream_head.stream_position
-                    && commit.commit_id != authority.realm_stream_head.commit_id
+                if commit.stream_position
+                    == authority
+                        .current_assertion
+                        .realm_stream_head
+                        .stream_position
+                    && commit.commit_id != authority.current_assertion.realm_stream_head.commit_id
                 {
                     return Err(Error::Protocol(
                         "scan Realm Commit forks the verified authority head".to_owned(),
@@ -707,12 +722,21 @@ impl RealmReplica {
         verified
             .verify_commit(commit, keys)
             .map_err(|error| Error::Protocol(error.to_string()))?;
-        if commit.stream_ref == authority.realm_stream_head.stream_ref {
-            if commit.stream_position > authority.realm_stream_head.stream_position {
+        if commit.stream_ref == authority.current_assertion.realm_stream_head.stream_ref {
+            if commit.stream_position
+                > authority
+                    .current_assertion
+                    .realm_stream_head
+                    .stream_position
+            {
                 return Err(Error::AuthorityCutBehind);
             }
-            if commit.stream_position == authority.realm_stream_head.stream_position
-                && commit.commit_id != authority.realm_stream_head.commit_id
+            if commit.stream_position
+                == authority
+                    .current_assertion
+                    .realm_stream_head
+                    .stream_position
+                && commit.commit_id != authority.current_assertion.realm_stream_head.commit_id
             {
                 return Err(Error::Protocol(
                     "signed anchor forks the fresh Realm head".to_owned(),
@@ -1212,6 +1236,7 @@ mod tests {
         let commit = crate::test_fixtures::commit(21, &event, stream_ref.clone(), 0);
         let floor_commit_id = commit.commit_id.clone();
         let outcome = StreamScanResponseBody {
+            endpoint_auth_bundles: Vec::new(),
             committed_events: vec![CommittedEventView::Full(CommittedEventFullView {
                 commit,
                 event,
@@ -1399,11 +1424,7 @@ mod tests {
             genesis_commit: genesis_commit.clone(),
             producer_signer_fact: None,
             authority_transitions: vec![],
-            current_generation: 0,
-            current_service_id: station,
             current_route_record: serde_json::to_value(&route.resolution).unwrap(),
-            realm_stream_head: head,
-            bundle_issued_at: now,
             current_assertion: assertion,
         };
         let authority_request = RealmAuthorityBundleRequestBody {
@@ -1805,6 +1826,7 @@ mod tests {
             .apply_verified_scan(
                 &prefix_tail,
                 StreamScanResponseBody {
+                    endpoint_auth_bundles: Vec::new(),
                     committed_events: vec![CommittedEventView::Full(CommittedEventFullView {
                         commit: ordinary_commit.clone(),
                         event: ordinary.clone(),
@@ -1951,6 +1973,7 @@ mod tests {
             event: ordinary.clone(),
         };
         let outcome = StreamScanResponseBody {
+            endpoint_auth_bundles: Vec::new(),
             committed_events: vec![
                 CommittedEventView::Full(CommittedEventFullView {
                     commit: genesis_commit,
@@ -1996,13 +2019,12 @@ mod tests {
         // the same page before it can advance the replica.
         let current_bundle = replica.authority.as_ref().unwrap().clone();
         let mut earlier_bundle = current_bundle.clone();
-        earlier_bundle.realm_stream_head = CommitStreamHead {
+        earlier_bundle.current_assertion.realm_stream_head = CommitStreamHead {
             stream_ref: stream_ref.clone(),
             stream_position: 0,
             commit_id: outcome.committed_events[0].commit().commit_id.clone(),
         };
-        earlier_bundle.current_assertion.realm_stream_head =
-            earlier_bundle.realm_stream_head.clone();
+
         earlier_bundle.current_assertion.signature = sign_detached_object(
             &arkret_canonical::unsigned_value(&earlier_bundle.current_assertion, &["signature"])
                 .unwrap(),
@@ -2141,8 +2163,8 @@ mod tests {
         );
         assert_eq!(replica, before);
         let mut forked = refreshed.clone();
-        forked.realm_stream_head.stream_position += 1;
-        forked.current_assertion.realm_stream_head = forked.realm_stream_head.clone();
+        forked.current_assertion.realm_stream_head.stream_position += 1;
+
         forked.current_assertion.signature = sign_detached_object(
             &arkret_canonical::unsigned_value(&forked.current_assertion, &["signature"]).unwrap(),
             DetachedSignatureContext::RealmAuthorityCurrentAssertion,
@@ -2160,8 +2182,9 @@ mod tests {
         );
         assert_eq!(replica, before);
         let mut forked = refreshed.clone();
-        forked.realm_stream_head.commit_id = arkret_wire::StreamCommitId::from_digest([0x71; 32]);
-        forked.current_assertion.realm_stream_head = forked.realm_stream_head.clone();
+        forked.current_assertion.realm_stream_head.commit_id =
+            arkret_wire::StreamCommitId::from_digest([0x71; 32]);
+
         forked.current_assertion.signature = sign_detached_object(
             &arkret_canonical::unsigned_value(&forked.current_assertion, &["signature"]).unwrap(),
             DetachedSignatureContext::RealmAuthorityCurrentAssertion,
@@ -2214,6 +2237,7 @@ mod tests {
             ..request.clone()
         };
         let empty = StreamScanResponseBody {
+            endpoint_auth_bundles: Vec::new(),
             committed_events: vec![],
             ..outcome
         };
@@ -2268,6 +2292,7 @@ mod tests {
                 .authority
                 .as_ref()
                 .unwrap()
+                .current_assertion
                 .current_service_id
                 .clone(),
             to_service_id: successor_id.clone(),
@@ -2288,6 +2313,18 @@ mod tests {
                 DetachedSignatureContext::RealmAuthorityHandoffNewAcceptance,
             ),
         };
+        let core = arkret_canonical::unsigned_value(
+            &handoff,
+            &[
+                "handoff_id",
+                "old_authority_signature",
+                "new_authority_acceptance_signature",
+            ],
+        )
+        .unwrap();
+        handoff.handoff_id = arkret_wire::RealmAuthorityHandoffId::from_digest(
+            arkret_canonical::sha256_bytes(arkret_canonical::canonical_json_bytes(&core).unwrap()),
+        );
         let unsigned = arkret_canonical::unsigned_value(
             &handoff,
             &[
@@ -2320,8 +2357,6 @@ mod tests {
                 change_commit: handoff_change.commit,
                 handoff: handoff.clone(),
             });
-        successor_bundle.current_generation = 1;
-        successor_bundle.current_service_id = successor_id.clone();
         successor_bundle.current_route_record =
             serde_json::to_value(&successor.resolution).unwrap();
         successor_bundle.current_assertion.current_generation = 1;
@@ -2425,6 +2460,7 @@ mod tests {
                 .authority
                 .as_ref()
                 .unwrap()
+                .current_assertion
                 .current_service_id
                 .clone(),
             crate::test_fixtures::message_payload(3),
@@ -2465,13 +2501,12 @@ mod tests {
         )
         .unwrap();
         let mut appended_bundle = reloaded.authority.as_ref().unwrap().clone();
-        appended_bundle.realm_stream_head = CommitStreamHead {
+        appended_bundle.current_assertion.realm_stream_head = CommitStreamHead {
             stream_ref: stream_ref.clone(),
             stream_position: 2,
             commit_id: successor_commit.commit_id.clone(),
         };
-        appended_bundle.current_assertion.realm_stream_head =
-            appended_bundle.realm_stream_head.clone();
+
         let appended_request = RealmAuthorityBundleRequestBody {
             realm_id: request.stream_ref.require_realm_id().unwrap().clone(),
             nonce: arkret_wire::Base64UrlString::new("BgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgY")
@@ -2500,6 +2535,7 @@ mod tests {
             .apply_verified_scan(
                 &continuation,
                 StreamScanResponseBody {
+                    endpoint_auth_bundles: Vec::new(),
                     committed_events: vec![CommittedEventView::Full(CommittedEventFullView {
                         commit: successor_commit.clone(),
                         event: successor_event,

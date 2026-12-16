@@ -11,7 +11,7 @@ use arkret_models_crypto::{
     EventContentPreEncryptionHeader, EventContentRoutingContext, KeyBackupPlaintext,
     RecoveryPolicy, RecoveryPolicyRef, SecretStorageContentIndex, SecretStorageItemKind,
 };
-use arkret_models_identity::{CurrentPrincipalRequestBody, ResolvedSignerKey};
+use arkret_models_identity::ResolvedSignerKey;
 use arkret_signatures::{Ed25519PayloadSigner, SignEventOptions};
 use arkret_test_kit::pcr_genesis::{HumanPcrFixtureInput, HumanPcrOriginalsFixture};
 use arkret_wire::{CommittedEventFullView, CommittedEventRef, CommittedEventView, CurrentRevision};
@@ -159,6 +159,7 @@ fn business_original(
     previous: Option<&CommittedEventFullView>,
 ) -> CommittedEventFullView {
     let fact = arkret_models_collaboration::authority_commit::AccountDeviceHistoricalSignerFact {
+        endpoint_auth_bundle_id: f.endpoint_auth_bundle.endpoint_auth_bundle_id.clone(),
         event_id: event.event_id.clone(),
         actor: event.actor_id.clone(),
         device_id: f.device_id.clone(),
@@ -196,6 +197,7 @@ fn append_read(
 ) {
     bodies.push(json!(CommittedEventView::Full(full.clone())));
     bodies.push(json!(arkret_wire::StreamScanResponseBody {
+        endpoint_auth_bundles: Vec::new(),
         committed_events: vec![CommittedEventView::Full(full.clone())],
         readable_floor: Some(arkret_wire::ReadableFloor {
             oldest_position: 0,
@@ -204,7 +206,7 @@ fn append_read(
         }),
         truncated: full.commit.stream_position != 0,
     }));
-    bodies.push(json!({"__signer_key":historical_key(f,pair),"__expected_native_target":CommittedEventRef {event_id:full.event.event_id.clone(),commit_id:full.commit.commit_id.clone(),stream_ref:full.commit.stream_ref.clone(),stream_position:full.commit.stream_position}}));
+    bodies.push(json!({"__bundle":f.endpoint_auth_bundle,"__signer_key":historical_key(f,pair),"__expected_native_target":CommittedEventRef {event_id:full.event.event_id.clone(),commit_id:full.commit.commit_id.clone(),stream_ref:full.commit.stream_ref.clone(),stream_position:full.commit.stream_position}}));
 }
 
 #[tokio::test]
@@ -308,15 +310,66 @@ async fn mnemonic_root_import_checks_original_signers_and_keeps_only_selected_hi
         let mut authorize: DeviceAuthorizePayload =
             serde_json::from_value(serde_json::to_value(&pair[1].event.payload).unwrap()).unwrap();
         authorize.device_id = backup_device.clone();
-        authorize.device_public_key_did = arkret_wire::NonEmptyString::new(format!(
+        authorize.device_public_key_did = arkret_wire::DidKey::new(format!(
             "did:key:{}",
             arkret_canonical::ed25519_pubkey_to_did_key_multibase(
                 backup_key.verifying_key().as_bytes()
             )
         ))
         .unwrap();
+        use arkret_signatures::endpoint_auth::candidate::EndpointCapabilityProposal;
+        use arkret_signatures::endpoint_auth::sign_endpoint_input;
+        let anchor = authorize.account_generation_cert.take().unwrap();
+        let proposal = EndpointCapabilityProposal {
+            account_id: f.account.clone(),
+            device_generation: anchor.device_generation,
+            issuer_device_id: f.device_id.clone(),
+            delegation_depth: 1,
+            endpoint_subject: arkret_wire::EndpointSubject::HumanDevice {
+                device_id: backup_device.clone(),
+                signing_key: arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(
+                    backup_key.verifying_key().to_bytes(),
+                ))
+                .unwrap(),
+                hpke_key: anchor.anchor_hpke_key.clone(),
+                algorithms: anchor.anchor_algorithms.clone(),
+            },
+            not_before: authorize.not_before,
+            expires_at: authorize.not_before + chrono::Duration::days(1),
+        };
+        let proof = proposal
+            .clone()
+            .with_candidate_pop(
+                sign_endpoint_input(&proposal.signing_input().unwrap(), &backup_key.to_bytes())
+                    .unwrap(),
+            )
+            .unwrap();
+        let input = proof
+            .issuer_signing_input(&proposal, proposal.not_before)
+            .unwrap();
+        authorize.expires_at = Some(Some(proposal.expires_at));
+        authorize.endpoint_capability_cert = Some(
+            proof
+                .finish(
+                    &proposal,
+                    proposal.not_before,
+                    &anchor.anchor_signing_key,
+                    sign_endpoint_input(&input, &f.device_signing_key.to_bytes()).unwrap(),
+                )
+                .unwrap(),
+        );
         authorize.authorized_by = DeviceOrPrincipalRef::DeviceId(f.device_id.clone());
         authorize.authorization_binding_kind = DeviceAuthorizationBindingKind::AcceptedDevice;
+        authorize.pairing_proof_context = Some(
+            arkret_models_collaboration::device_pairing::PairingProofContext {
+                gate_audience_uri: "https://account.example".into(),
+                client_nonce: arkret_models_collaboration::device_pairing::DevicePairingNonce::new(
+                    "AAAAAAAAAAAAAAAAAAAAAA",
+                )
+                .unwrap(),
+                issued_at: authorize.not_before,
+            },
+        );
         authorize.pairing_challenge_transcript_digest = Some(
             arkret_wire::Hash::new(arkret_canonical::sha256_digest(
                 b"authenticated pairing fixture",
@@ -434,19 +487,26 @@ async fn mnemonic_root_import_checks_original_signers_and_keeps_only_selected_hi
             create
         };
         let scope = create.commit.stream_ref.scope_ref();
-        genesis["created_at"] = json!(arkret_canonical::format_timestamp_canonical(at(3)));
-        genesis["creator_leaf_authority"]["authorization_event_ref"] =
-            json!(pair[1].event.event_id);
-        genesis["creator_leaf_authority"]["leaf_signature_key_base64url"] =
-            json!(historical_key(&f, &pair).public_key_base64url);
+        let mut genesis: arkret_models_collaboration::events_payloads::MlsGenesisPayload =
+            serde_json::from_value(genesis).unwrap();
+        genesis.creator_leaf_authority.authorization_event_ref = pair[1].event.event_id.clone();
+        genesis.creator_leaf_authority.leaf_signature_key_base64url =
+            historical_key(&f, &pair).public_key_base64url;
         let mls = business_original(
             &f,
             &pair,
-            signed_scoped(&f, EventKind::MlsGenesis, genesis, scope.clone(), at(3)),
+            signed_scoped(
+                &f,
+                EventKind::MlsGenesis,
+                json!(genesis),
+                scope.clone(),
+                at(3),
+            ),
             Some(&create),
         );
         let mut root: ContentRootBackupEntry =
-            serde_json::from_value(vector["root_backup"]["plaintext"]["items"][0].clone()).unwrap();
+            serde_json::from_value(vector["root_backup"]["plaintext"]["secret_entries"][0].clone())
+                .unwrap();
         root.root_context.effective_scope = scope.clone();
         root.root_context.genesis_event_ref = mls.event.event_id.clone();
         root.root_context.epoch = 0;
@@ -515,13 +575,17 @@ async fn mnemonic_root_import_checks_original_signers_and_keeps_only_selected_hi
         .unwrap();
         let mut carrier = vector["kat"]["envelope"].clone();
         carrier["encryption_context"]["epoch"] = json!(root.root_context.epoch.to_string());
-        carrier["encryption_context"]["group_state_ref"] = json!(root.root_context.group_state_ref);
+        carrier["encryption_context"]["group_state_event_id"] =
+            json!(root.root_context.group_state_ref);
         carrier["encryption_context"]["root_ref"] = json!(root.root_ref);
         carrier["encryption_context"]["protection"]["root_refs"] = json!([root.root_ref]);
-        carrier["encryption_context"]["protection"]["backup_refs"] = json!([envelope.backup_id]);
-        let mut context: ContentContext =
-            serde_json::from_value(vector["kat"]["content_context"].clone()).unwrap();
-        context.root_context = root.root_context.clone();
+        carrier["encryption_context"]["protection"]["backup_ids"] = json!([envelope.backup_id]);
+        let mut context: ContentContext = serde_json::from_value::<
+            arkret_models_crypto::ContentKdfContext,
+        >(vector["kat"]["content_context"].clone())
+        .unwrap()
+        .resolve(root.root_context.clone())
+        .unwrap();
         context.root_ref = root.root_ref.clone();
         context.producer.actor_id = ActorId::account(f.account.clone());
         context.producer.endpoint = EndpointId::Device {
@@ -608,11 +672,11 @@ async fn mnemonic_root_import_checks_original_signers_and_keeps_only_selected_hi
                 .unwrap(),
             series_id: envelope.series_id.clone(),
             series_sequence: envelope.series_sequence,
-            supersedes_id: envelope.supersedes_id.clone().map(Some),
+            supersedes_id: envelope.supersedes_id.clone(),
             supersedes_digest: envelope.supersedes_digest.clone(),
             created_at: envelope.created_at,
             updated_at: None,
-            expires_at: envelope.expires_at,
+            expires_at: envelope.expires_at.flatten(),
             retention: envelope.retention.as_ref().map(|value| {
                 serde_json::to_value(value)
                     .unwrap()
@@ -711,15 +775,7 @@ async fn mnemonic_root_import_checks_original_signers_and_keeps_only_selected_hi
             .unwrap()
             .origin()
             .ascii_serialization();
-        let principal = client
-            .current_principal(&CurrentPrincipalRequestBody {
-                request_id: "ak:request:0196419b-0000-7000-8000-000000000001"
-                    .parse()
-                    .unwrap(),
-                account_id: f.account.clone(),
-            })
-            .await
-            .unwrap();
+        let principal = client.current_principal(&f.account).await.unwrap();
         let pcr = read_own_station_human_pcr_genesis(&client, principal)
             .await
             .unwrap();

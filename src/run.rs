@@ -939,7 +939,6 @@ mod tests {
             account_data: None,
 
             notifications: None,
-            partial: None,
             priority: None,
             reconnect_after_ms: None,
             realm_list: None,
@@ -1006,7 +1005,7 @@ mod tests {
         let frame = serde_json::from_value(json!({
             "kind": "delta",
             "cursor": cursor,
-            "to_device": {"deliveries": [], "lost": true}
+            "to_device": {"deliveries": [], "lost": true, "has_more":false}
         }))
         .unwrap();
         Ok(AccountSubscribeReadAction::Batch(AccountSubscribeBatch {

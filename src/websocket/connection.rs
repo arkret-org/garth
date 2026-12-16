@@ -673,7 +673,6 @@ mod tests {
     fn welcome() -> String {
         serde_json::to_string(&json!({
             "kind": "welcome",
-            "connection_id": CONNECTION_ID,
             "max_frame_bytes": 65536,
             "max_channel_count": 16,
             "max_connection_pending_bytes": 65536,
@@ -750,7 +749,7 @@ mod tests {
                 .to_owned(),
         );
         let signal_control = WebSocketInbound::Text(
-            "{\"channel_id\":\"signal-2\",\"frame_scope\":\"channel\",\"kind\":\"control\",\"payload\":{\"kind\":\"heartbeat\"}}"
+            "{\"channel_id\":\"signal-2\",\"kind\":\"control\",\"payload\":{\"kind\":\"heartbeat\"}}"
                 .to_owned(),
         );
         let (mut connection, ..) = establish(vec![account_data, signal_control]).await;
@@ -871,10 +870,8 @@ mod tests {
         let reauth = WebSocketInbound::Text(
             serde_json::to_string(&json!({
                 "kind": "reauth_required",
-                "connection_id": CONNECTION_ID,
                 "nonce": REAUTH_NONCE,
-                "expires_at": "2026-09-19T12:05:05.000Z",
-                "reason": "grant_expiring"
+                "expires_at": "2026-09-19T12:05:05.000Z"
             }))
             .unwrap(),
         );

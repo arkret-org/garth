@@ -16,7 +16,8 @@ fn fixture() -> (
 ) {
     let f = arkret_schema_conformance::spec_json_artifact("fixtures/content-history-fixture.json")
         .unwrap();
-    let root = serde_json::from_value(f["root_backup"]["plaintext"]["items"][0].clone()).unwrap();
+    let root =
+        serde_json::from_value(f["root_backup"]["plaintext"]["secret_entries"][0].clone()).unwrap();
     let backup = serde_json::from_value(f["root_backup"]["envelope"].clone()).unwrap();
     let producer: ContentEndpoint =
         serde_json::from_value(f["kat"]["content_context"]["producer"].clone()).unwrap();

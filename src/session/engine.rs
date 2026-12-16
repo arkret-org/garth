@@ -746,33 +746,9 @@ fn state_from_issue_outcome(
             }
         }
         SessionGrantRequestBody::Agent(request) => {
-            // The caller's signed intent covers this complete DPoP proof. Read
-            // its public holder commitment, not metadata from the opaque secret.
-            // The issuer owns proof signature/freshness and current authority;
-            // an exact late issue replay must not rerun that admission here.
-            let mut parts = request.dpop_binding_proof.proof_jwt.split('.');
-            let (Some(protected), Some(_), Some(_), None) =
-                (parts.next(), parts.next(), parts.next(), parts.next())
-            else {
-                return Err(protocol(
-                    "Agent request has no compact DPoP holder commitment",
-                ));
-            };
-            let header = arkret_canonical::parse_json_rejecting_duplicate_keys(
-                &arkret_canonical::base64url_decode(protected)
-                    .map_err(|error| protocol(error.to_string()))?,
-            )
-            .map_err(|error| protocol(error.to_string()))?;
-            if header["typ"] != "dpop+jwt" || header["alg"] != "Ed25519" {
-                return Err(protocol(
-                    "Agent request has an unsupported DPoP holder commitment",
-                ));
-            }
-            let holder = arkret_models_identity::CanonicalSessionPublicJwk::new(
-                serde_json::to_string(&header["jwk"])
-                    .map_err(|error| protocol(error.to_string()))?,
-            )?;
-            if outcome.session_public_key != holder {
+            // The signed Agent proof binds the holder thumbprint. Per-attempt
+            // transport DPoP is checked independently by the issuer.
+            if dpop_jkt != request.proof.holder_jkt {
                 return Err(protocol(
                     "issued session grant holder differs from the signed request",
                 ));
@@ -917,7 +893,7 @@ pub(super) mod tests {
         UnsignedAgentSessionRefreshProof,
     };
     use arkret_models_collaboration::session_grants::{
-        RequestedAgentSessionGrantScope, SessionGrantDpopBindingProof,
+        AgentSessionGrantTarget, RequestedAgentSessionGrantScope,
     };
     use arkret_wire::{Base64UrlString, DidUrl, RealmId};
     use chrono::Duration;
@@ -1093,17 +1069,11 @@ pub(super) mod tests {
                 strand_ids: Vec::new(),
                 track_names: Vec::new(),
             },
-            dpop_binding_proof: SessionGrantDpopBindingProof {
-                proof_jwt: arkret_signatures::dpop::build_dpop_proof(
-                    &arkret_signatures::dpop::DpopProofRequest::new(
-                        "POST",
-                        "https://authority.example/_arkret/gate/account/session-grants",
-                    )
-                    .issued_at(now()),
-                    &ed25519_dalek::SigningKey::from_bytes(&[0x42; 32]),
-                )
-                .unwrap()
-                .proof_jwt,
+            target: AgentSessionGrantTarget {
+                holder_jkt: session_dpop_jkt(),
+                issuer_id: audience(),
+                canonical_target_uri:
+                    "https://authority.example/_arkret/gate/account/session-grants".into(),
             },
             verification_method: DidUrl::new("did:webvh:z6mkfixture:agent.example#runtime-key-1")
                 .unwrap(),

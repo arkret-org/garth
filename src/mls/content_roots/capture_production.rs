@@ -452,7 +452,7 @@ mod tests {
             "recording_id": rec_id,
             "capture_producer": producer,
             "capture_kind": "recording",
-            "mode": "audio",
+            "recording_media_kind": "audio",
             "visible_notice": true,
             "capture_metadata": RecordingStartMetadata {
                 key_ref: Some(key_ref.clone()),
@@ -579,7 +579,7 @@ mod tests {
             "recording_id": tr_id,
             "capture_producer": producer,
             "capture_kind": "transcript",
-            "mode": "audio",
+            "recording_media_kind": "audio",
             "visible_notice": true,
             "capture_metadata": RecordingStartMetadata {
                 key_ref: Some(key_ref),

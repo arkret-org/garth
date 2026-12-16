@@ -2,7 +2,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use arkret_models_identity::{CurrentPrincipalRequestBody, ResolvedSignerKey};
+use arkret_models_identity::ResolvedSignerKey;
 use arkret_signatures::{Ed25519PayloadSigner, SignEventOptions};
 use arkret_test_kit::pcr_genesis::{HumanPcrFixtureInput, HumanPcrOriginalsFixture};
 use arkret_wire::{ActorId, CurrentRevision, EventKind, StreamCommitAuthorityRef};
@@ -27,15 +27,6 @@ fn fixture() -> HumanPcrOriginalsFixture {
         created_at: crate::test_fixtures::at(0),
     })
     .unwrap()
-}
-
-fn principal_request(f: &HumanPcrOriginalsFixture) -> CurrentPrincipalRequestBody {
-    CurrentPrincipalRequestBody {
-        request_id: "ak:request:0196419b-0000-7000-8000-000000000001"
-            .parse()
-            .unwrap(),
-        account_id: f.account.clone(),
-    }
 }
 
 pub(super) fn original(
@@ -77,6 +68,7 @@ pub(super) fn founding(f: &HumanPcrOriginalsFixture) -> [CommittedEventFullView;
 
 fn scan(rows: &[CommittedEventFullView], f: &[CommittedEventFullView; 2]) -> Value {
     json!(StreamScanResponseBody {
+        endpoint_auth_bundles: Vec::new(),
         committed_events: rows.iter().cloned().map(CommittedEventView::Full).collect(),
         readable_floor: Some(arkret_wire::ReadableFloor {
             oldest_position: 0,
@@ -92,7 +84,7 @@ pub(super) fn setup(
     pair: &[CommittedEventFullView; 2],
 ) -> Vec<Value> {
     vec![
-        json!(f.current_principal(principal_request(f).request_id)),
+        json!(f.current_principal()),
         json!(CommittedEventView::Full(pair[0].clone())),
         scan(pair, pair),
         json!(f.document),
@@ -180,10 +172,7 @@ async fn control_history_joins_the_registered_pair_to_an_exact_successor_on_the_
     bodies.push(json!({"__signer_key":key,"__expected_native_target":cut}));
     let (source, server, _) =
         observed_client_for_account(bodies, f.account.clone(), Arc::new(AtomicBool::new(true)));
-    let current = source
-        .current_principal(&principal_request(&f))
-        .await
-        .unwrap();
+    let current = source.current_principal(&f.account).await.unwrap();
     let pcr = read_own_station_human_pcr_genesis(&source, current)
         .await
         .unwrap();
@@ -287,10 +276,7 @@ async fn registered_human_pcr_history_verifies_originals_without_old_private_sta
         let active = Arc::new(AtomicBool::new(true));
         let (source, server, requests) =
             observed_client_for_account(bodies, f.account.clone(), active.clone());
-        let current = source
-            .current_principal(&principal_request(&f))
-            .await
-            .unwrap();
+        let current = source.current_principal(&f.account).await.unwrap();
         let pcr = read_own_station_human_pcr_genesis(&source, current)
             .await
             .unwrap();
@@ -348,8 +334,7 @@ async fn pcr_history_context_requires_its_real_registration_and_current_account(
             }
             "truncated_log" => bodies[4]["entries"] = json!([]),
             "current_account" => {
-                bodies[0]["account_id"]["station_id"] =
-                    json!("ak:did_core:web:other-station.example");
+                bodies[0]["resolution_projection"]["did"] = json!("did:web:other.example");
                 bodies.truncate(1);
             }
             "founding_floor" => {
@@ -361,7 +346,7 @@ async fn pcr_history_context_requires_its_real_registration_and_current_account(
         let count = bodies.len();
         let (source, server, requests) =
             observed_client_for_account(bodies, f.account.clone(), Arc::new(AtomicBool::new(true)));
-        let result = source.current_principal(&principal_request(&f)).await;
+        let result = source.current_principal(&f.account).await;
         if refusal == "current_account" {
             assert!(result.is_err());
         } else {

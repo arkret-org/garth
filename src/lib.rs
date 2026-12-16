@@ -17,6 +17,7 @@ pub mod call_invitation;
 pub mod current_ingest;
 pub mod direct_conversation;
 pub mod direct_structure;
+pub mod endpoint_auth;
 pub mod event_authoring;
 pub mod exact_snapshot;
 pub mod executor;
@@ -117,7 +118,7 @@ pub use projection::{
     AccountUpdateContext, ClientEvent, ClientProjector, CommittedDelta, DecodedInbound,
     DecodedMessage, InboundDecoder, RealmProjectionFrame, RealmProjectionState,
     SidecarAudienceBasis, SidecarAudienceWindow, account_batch_to_client_events,
-    account_frame_to_client_events, reconcile_realm_projection,
+    account_frame_to_client_events, reconcile_realm_projection, validate_account_data_updates,
 };
 pub use replica::{RealmReplica, StreamReplica, VerifiedFloorSnapshot, VerifiedScanPage};
 pub use run::{
@@ -126,10 +127,10 @@ pub use run::{
 };
 pub use runtime_journey::{ParticipationAction, ParticipationAdmissionFacts};
 pub use security_transaction::{
-    ClientStepAttestation, DurableCompletedRecoveryReceipt, DurableSecurityTransaction,
-    MemorySecurityTransactionStore, PendingSecurityTransactionContinue, RecoveryReceipt,
-    RecoveryTransactionCompletion, RecoveryTransactionCreateRequestBody, RecoveryUnit,
-    SecurityRotationTransaction, SecurityTransaction, SecurityTransactionContinueRequestBody,
+    DurableCompletedRecoveryReceipt, DurableSecurityTransaction, MemorySecurityTransactionStore,
+    PendingSecurityTransactionContinue, RecoveryReceipt, RecoveryTransactionCompletion,
+    RecoveryTransactionCreateRequestBody, RecoveryUnit, SecurityRotationTransaction,
+    SecurityTransaction, SecurityTransactionContinueRequestBody,
     SecurityTransactionCreateRequestBody, SecurityTransactionEngine, SecurityTransactionStore,
     SecurityTransactionTerminalOutcome, SecurityTransactionTransport,
     validate_recovery_commit_boundary,

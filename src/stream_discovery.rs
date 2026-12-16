@@ -17,14 +17,11 @@ struct Enumeration {
 
 impl Enumeration {
     fn append(&mut self, realm: &RealmId, page: RealmStreamPage) -> Result<Option<String>> {
-        page.validate()?;
-        if &page.realm_id != realm {
-            return Err(Error::Protocol("stream discovery crosses Realm".to_owned()));
-        }
+        page.validate(realm)?;
         // Validate the entire page before installing any of its rows.
         let mut previous = self.previous_key.clone();
         for row in &page.streams {
-            let key = arkret_canonical::canonical_json_bytes(&row.stream_ref)?;
+            let key = arkret_canonical::canonical_json_bytes(&row.stream_ref(realm))?;
             if previous.as_ref().is_some_and(|old| old >= &key) {
                 return Err(Error::Protocol(
                     "stream discovery repeats or reorders a stream".to_owned(),
@@ -67,7 +64,7 @@ pub async fn discover_realm_streams(
 
 #[cfg(test)]
 mod tests {
-    use arkret_wire::{ReadableFloor, ReadableFloorReason, StreamRef};
+    use arkret_wire::{ReadableFloor, ReadableFloorReason, RealmStreamKind};
 
     use super::*;
 
@@ -79,40 +76,28 @@ mod tests {
             "ak:stream_commit:ARNRmzDi2r78zveOLmoHOb6AephFMwVuGE1fwXmCoeo4"
                 .parse()
                 .unwrap();
-        let mut rows = [
-            StreamRef::Realm {
-                realm_id: realm.clone(),
-            },
-            StreamRef::RealmControl {
-                realm_id: realm.clone(),
-            },
-        ]
-        .into_iter()
-        .take(count)
-        .map(|stream_ref| RealmStreamView {
-            stream_ref,
-            head_commit_ref: head.clone(),
-            next_position: 3,
-            readable_floor: Some(ReadableFloor {
-                oldest_position: 0,
-                floor_commit_id: head.clone(),
-                floor_reason: ReadableFloorReason::StreamStart,
-            }),
-        })
-        .collect::<Vec<_>>();
+        let mut rows = [RealmStreamKind::Realm, RealmStreamKind::RealmControl]
+            .into_iter()
+            .take(count)
+            .map(|stream_kind| RealmStreamView {
+                stream_kind,
+                head_commit_ref: head.clone(),
+                next_position: 3,
+                readable_floor: Some(ReadableFloor {
+                    oldest_position: 0,
+                    floor_commit_id: head.clone(),
+                    floor_reason: ReadableFloorReason::StreamStart,
+                }),
+            })
+            .collect::<Vec<_>>();
         rows.sort_by_cached_key(|row| {
-            arkret_canonical::canonical_json_bytes(&row.stream_ref).unwrap()
+            arkret_canonical::canonical_json_bytes(&row.stream_ref(&realm)).unwrap()
         });
         (realm, rows)
     }
 
-    fn page(
-        realm: &RealmId,
-        streams: Vec<RealmStreamView>,
-        cursor: Option<&str>,
-    ) -> RealmStreamPage {
+    fn page(streams: Vec<RealmStreamView>, cursor: Option<&str>) -> RealmStreamPage {
         RealmStreamPage {
-            realm_id: realm.clone(),
             streams,
             next_cursor: cursor.map(str::to_owned),
             has_more: cursor.is_some(),
@@ -130,7 +115,7 @@ mod tests {
             };
             assert_eq!(
                 enumeration
-                    .append(&realm, page(&realm, chunk.to_vec(), cursor))
+                    .append(&realm, page(chunk.to_vec(), cursor))
                     .unwrap()
                     .as_deref(),
                 cursor
@@ -145,21 +130,21 @@ mod tests {
         let token = Some("ak:cursor:AAAAAAAAAAAAAAAAAAAAAA");
         let mut enumeration = Enumeration::default();
         enumeration
-            .append(&realm, page(&realm, rows[..1].to_vec(), token))
+            .append(&realm, page(rows[..1].to_vec(), token))
             .unwrap();
         assert!(
             enumeration
-                .append(&realm, page(&realm, rows[1..].to_vec(), token))
+                .append(&realm, page(rows[1..].to_vec(), token))
                 .is_err()
         );
         assert_eq!(enumeration.rows.len(), 1);
         assert!(
             enumeration
-                .append(&realm, page(&realm, rows[..1].to_vec(), None))
+                .append(&realm, page(rows[..1].to_vec(), None))
                 .is_err()
         );
         assert_eq!(enumeration.rows.len(), 1);
-        let mut wrong = page(&realm, rows[1..].to_vec(), None);
+        let mut wrong = page(rows[1..].to_vec(), None);
         wrong.streams[0].next_position = 0;
         assert!(enumeration.append(&realm, wrong).is_err());
         assert_eq!(enumeration.rows.len(), 1);
@@ -176,7 +161,7 @@ mod tests {
                     0 => Some("ak:cursor:AAAAAAAAAAAAAAAAAAAAAA"),
                     _ => None,
                 };
-                serde_json::to_value(page(&realm, chunk.to_vec(), cursor)).unwrap()
+                serde_json::to_value(page(chunk.to_vec(), cursor)).unwrap()
             })
             .collect();
         let (client, server, observed) = crate::own_station_results::tests::observed_client(bodies);

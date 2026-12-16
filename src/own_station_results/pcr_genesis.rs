@@ -3,8 +3,8 @@
 
 use arkret_http_client::own_station_results::{BoundOwnStationResponse, OwnStationStateClient};
 use arkret_models_identity::{
-    CurrentPrincipalRequestBody, CurrentPrincipalResponseBody, PrincipalRegistrationAnchor,
-    ResolutionCommitment, ResolutionMethodHistoryEvidence,
+    CurrentPrincipalResponseBody, PrincipalRegistrationAnchor, ResolutionCommitment,
+    ResolutionMethodHistoryEvidence,
 };
 use arkret_wire::{
     AccountId, CommittedEventFullView, CommittedEventRef, CommittedEventView, EventId,
@@ -25,7 +25,7 @@ pub use root_download::PcrHistoryBackupReader;
 #[cfg(test)]
 mod tests;
 
-type Principal = BoundOwnStationResponse<CurrentPrincipalRequestBody, CurrentPrincipalResponseBody>;
+type Principal = BoundOwnStationResponse<AccountId, CurrentPrincipalResponseBody>;
 type Original = BoundOwnStationResponse<EventId, CommittedEventView>;
 type Scan = BoundOwnStationResponse<StreamScanRequestBody, StreamScanResponseBody>;
 
@@ -89,7 +89,8 @@ impl OwnStationHumanPcrGenesis {
 
     pub fn account(&self) -> Result<&AccountId> {
         self.check()?;
-        Ok(&self.principal.value()?.account_id)
+        self.principal.value()?;
+        Ok(self.principal.request())
     }
 
     pub fn realm(&self) -> Result<&RealmId> {
@@ -207,17 +208,18 @@ impl OwnStationHumanPcrGenesis {
 /// can manufacture the returned local original-read context.
 pub async fn read_own_station_human_pcr_genesis(
     source: &OwnStationStateClient,
-    principal: BoundOwnStationResponse<CurrentPrincipalRequestBody, CurrentPrincipalResponseBody>,
+    principal: BoundOwnStationResponse<AccountId, CurrentPrincipalResponseBody>,
 ) -> Result<OwnStationHumanPcrGenesis> {
     if principal.session() != source.session()?
-        || &principal.request().account_id != source.session()?.account_id()
+        || principal.request() != source.session()?.account_id()
     {
         return Err(protocol(
             "PCR lookup belongs to another accepted Station or Account session",
         ));
     }
     let current = principal.value()?;
-    let account = &current.account_id;
+    let account = principal.request();
+    current.validate_for_request(account)?;
     let realm = &current.principal_control_realm_id;
     let event_id = EventId::from_digest(
         realm.digest_suite_code().digest_suite(),

@@ -79,7 +79,7 @@ pub trait AuthorityTransport: MaybeSendSync {
         options: &'a ClientRequestOptions,
     ) -> impl Future<Output = Result<RealmAuthorityHandoff>> + MaybeSend + 'a;
 
-    /// `ak.self.realm_state_snapshot.read.by_ref.v1`. Registered refusals
+    /// `ak.self.realm_state_snapshot.resource.get.v1`. Registered refusals
     /// stay [`Error::Api`] here; [`AuthorityClient::exact_snapshot`]
     /// classifies them.
     fn exact_snapshot<'a>(
@@ -914,11 +914,7 @@ mod acceptance_proof_tests {
             genesis_commit: genesis_commit.clone(),
             producer_signer_fact: None,
             authority_transitions: vec![],
-            current_generation: 0,
-            current_service_id: station,
             current_route_record: serde_json::to_value(&route.resolution).unwrap(),
-            realm_stream_head: head,
-            bundle_issued_at: now,
             current_assertion: assertion,
         };
 
@@ -932,6 +928,7 @@ mod acceptance_proof_tests {
             limit: 1,
         };
         let mut locator_page = StreamScanResponseBody {
+            endpoint_auth_bundles: Vec::new(),
             committed_events: vec![arkret_wire::CommittedEventView::Full(item.clone())],
             readable_floor: None,
             truncated: true,
@@ -941,7 +938,7 @@ mod acceptance_proof_tests {
                 &authority_locator_did(&locator_request, &locator_page).unwrap()
             )
             .unwrap(),
-            bundle.current_service_id,
+            bundle.current_assertion.current_service_id,
         );
         let mut unanchored_floor = locator_page.clone();
         unanchored_floor.truncated = false;

@@ -1042,6 +1042,10 @@ enum OriginalSource {
 trait HistoricalSignerReadSource: crate::MaybeSendSync {
     fn recipient_actor(&self) -> Result<arkret_wire::ActorId>;
     fn check_read_source(&self) -> Result<()>;
+    fn retained_pins(
+        &self,
+        owner: &arkret_wire::AccountId,
+    ) -> Result<arkret_wire::EndpointAuthPins>;
     fn read_historical_signers<'a>(
         &'a self,
         request: &'a SignerKeysQueryRequestBody,
@@ -1056,6 +1060,12 @@ impl HistoricalSignerReadSource for OwnStationStateClient {
         Ok(arkret_wire::ActorId::account(
             self.session()?.account_id().clone(),
         ))
+    }
+    fn retained_pins(
+        &self,
+        owner: &arkret_wire::AccountId,
+    ) -> Result<arkret_wire::EndpointAuthPins> {
+        Ok(self.endpoint_auth_pins(owner)?)
     }
     fn check_read_source(&self) -> Result<()> {
         self.check_session().map_err(Into::into)
@@ -1073,6 +1083,12 @@ impl HistoricalSignerReadSource
 {
     fn recipient_actor(&self) -> Result<arkret_wire::ActorId> {
         Ok(self.context()?.actor_id().clone())
+    }
+    fn retained_pins(
+        &self,
+        owner: &arkret_wire::AccountId,
+    ) -> Result<arkret_wire::EndpointAuthPins> {
+        Ok(self.endpoint_auth_pins(owner)?)
     }
     fn check_read_source(&self) -> Result<()> {
         self.check_context().map_err(Into::into)
@@ -1248,6 +1264,7 @@ fn verify_original_signer(
         let (fact, basis, encoded) = match (resolution, &original.selector) {
             (
                 SignerKeyResolution::CompensationDeviceResolved {
+                    endpoint_auth_bundle_id,
                     key,
                     accepted_at,
                     compensation_basis_digest,
@@ -1264,6 +1281,7 @@ fn verify_original_signer(
                 },
             ) => (
                 CompensationExecutorSignerFact::AccountDevice(AccountDeviceHistoricalSignerFact {
+                    endpoint_auth_bundle_id: endpoint_auth_bundle_id.clone(),
                     event_id: event.event_id.clone(),
                     actor: actor.clone(),
                     device_id: device_id.clone(),
@@ -1368,7 +1386,10 @@ fn verify_original_signer(
             }
             SignerKeyQuerySelector::HistoricalEvent { .. } => {
                 let SignerKeyResolution::HistoricalResolved {
-                    key, accepted_at, ..
+                    endpoint_auth_bundle_id,
+                    key,
+                    accepted_at,
+                    ..
                 } = resolution
                 else {
                     return Err(protocol(
@@ -1401,6 +1422,7 @@ fn verify_original_signer(
                     )
                 }) {
                     let fact = AccountDeviceHistoricalSignerFact {
+                        endpoint_auth_bundle_id: endpoint_auth_bundle_id.clone(),
                         event_id: event.event_id.clone(),
                         actor: event.actual_signer().clone(),
                         device_id: human.device_id.clone(),
@@ -1466,6 +1488,7 @@ fn historical_signer_request(
 ) -> Result<SignerKeysQueryRequestBody> {
     let recipient = client.recipient_actor()?;
     Ok(SignerKeysQueryRequestBody {
+        known_endpoint_bundle_ids: Vec::new(),
         request_id: request_id()?,
         stream_ref,
         recipient_account_id: recipient.as_account_id().cloned(),
@@ -1474,9 +1497,25 @@ fn historical_signer_request(
     })
 }
 
+fn historical_pins(
+    client: &impl HistoricalSignerReadSource,
+    resolution: &SignerKeyResolution,
+    entries: &[arkret_wire::EndpointAuthBundleEntry],
+) -> Result<arkret_wire::EndpointAuthPins> {
+    let Some(id) = resolution.endpoint_auth_bundle_id() else {
+        return Ok(arkret_wire::EndpointAuthPins::default());
+    };
+    let entry = entries
+        .iter()
+        .find(|entry| &entry.endpoint_auth_bundle_id == id)
+        .ok_or_else(|| protocol("historical endpoint authorization is missing"))?;
+    client.retained_pins(&entry.bundle.account_id)
+}
+
 /// Verify only an own-account accepted pairing original during login. A GET
 /// cannot itself establish the coordinate for a historical signer query.
 pub async fn verify_pairing_original(
+    store: &dyn crate::SecureKeyStore,
     client: &arkret_http_client::Client,
     account: &arkret_wire::AccountId,
     pcr: &RealmId,
@@ -1520,6 +1559,7 @@ pub async fn verify_pairing_original(
         return Err(protocol("pairing GET differs from accepted PCR original"));
     }
     let request = SignerKeysQueryRequestBody {
+        known_endpoint_bundle_ids: Vec::new(),
         request_id: request_id()?,
         stream_ref: stream,
         recipient_account_id: Some(account.clone()),
@@ -1533,6 +1573,12 @@ pub async fn verify_pairing_original(
     let [resolution] = outcome.resolutions.as_slice() else {
         return Err(protocol("pairing producer resolution must be unique"));
     };
+    crate::endpoint_auth::historical_signer(
+        resolution,
+        &outcome.endpoint_auth_bundles,
+        original.full.commit.committed_at,
+        &crate::endpoint_auth::retained_pins(store, account)?,
+    )?;
     verify_original_signer(&original, resolution)?;
     Ok(())
 }
@@ -1568,6 +1614,12 @@ async fn verify_row_from_source(
         .resolutions
         .first()
         .ok_or_else(|| protocol("historical signer result is missing"))?;
+    crate::endpoint_auth::historical_signer(
+        resolution,
+        &outcome.endpoint_auth_bundles,
+        original.full.commit.committed_at,
+        &historical_pins(client, resolution, &outcome.endpoint_auth_bundles)?,
+    )?;
     let (material, _) = verify_original_signer(&original, resolution)?;
     client.check_read_source()?;
     Ok(Some(material))
@@ -1633,6 +1685,12 @@ async fn verify_prepared_originals(
                 .iter()
                 .find(|resolution| resolution.selector() == &original.selector)
                 .ok_or_else(|| protocol("exact historical signer result is missing"))?;
+            crate::endpoint_auth::historical_signer(
+                resolution,
+                &outcome.endpoint_auth_bundles,
+                original.full.commit.committed_at,
+                &historical_pins(client, resolution, &outcome.endpoint_auth_bundles)?,
+            )?;
             let (material, fact) = verify_original_signer(original, resolution)?;
             let event = &original.full.event;
             if matches!(event.scope_ref, arkret_wire::ScopeRef::Realm { .. })
@@ -2644,10 +2702,30 @@ pub(crate) mod tests {
             let original = prepare_original(&row, OriginalSource::Ordinary)
                 .unwrap()
                 .unwrap();
-            let response = &results[sender];
-            let resolution = serde_json::from_value(response.clone()).unwrap();
+            use arkret_models_identity::signer_key_operations::SignerKeyResolutionWire;
+            // The fixture pairs a frozen request selector with one transport row.
+            let pair = &results[sender];
+            assert_eq!(pair["request"]["queries"].as_array().unwrap().len(), 1);
+            assert_eq!(pair["response"]["resolutions"].as_array().unwrap().len(), 1);
+            assert_eq!(
+                pair["request"]["request_id"],
+                pair["response"]["request_id"]
+            );
+            assert_eq!(
+                pair["request"]["stream_ref"],
+                pair["response"]["stream_ref"]
+            );
+            let selector: arkret_models_identity::signer_key_operations::SignerKeyQuerySelector =
+                serde_json::from_value(pair["request"]["queries"][0].clone()).unwrap();
+            let response = pair["response"]["resolutions"][0].clone();
+            let wire: SignerKeyResolutionWire = serde_json::from_value(response.clone()).unwrap();
+            let resolution = wire.bind(selector.clone()).unwrap();
             verify_original_signer(&original, &resolution).unwrap();
-            assert_eq!(serde_json::to_value(&resolution).unwrap(), *response);
+            assert_eq!(
+                serde_json::to_value(SignerKeyResolutionWire::try_from(&resolution).unwrap())
+                    .unwrap(),
+                response
+            );
             for (field, replacement) in [
                 ("accepted_at", serde_json::json!("2020-01-01T00:00:00.000Z")),
                 (
@@ -2657,7 +2735,10 @@ pub(crate) mod tests {
             ] {
                 let mut changed = response.clone();
                 changed[field] = replacement;
-                let resolution = serde_json::from_value(changed).unwrap();
+                let resolution = serde_json::from_value::<SignerKeyResolutionWire>(changed)
+                    .unwrap()
+                    .bind(selector.clone())
+                    .unwrap();
                 assert!(
                     verify_original_signer(&original, &resolution).is_err(),
                     "{sender} {field}"
@@ -2723,7 +2804,7 @@ pub(crate) mod tests {
         observed_client_for_account(
             bodies,
             arkret_wire::AccountId::new(
-                arkret_wire::DidCoreId::new("ak:did_core:web:alice.example").unwrap(),
+                crate::test_fixtures::anchor().account.principal_id.clone(),
                 arkret_wire::DidCoreId::new("ak:did_core:web:station.example").unwrap(),
             ),
             Arc::new(std::sync::atomic::AtomicBool::new(true)),
@@ -2846,7 +2927,7 @@ pub(crate) mod tests {
                             .lines()
                             .next()
                             .unwrap()
-                            .ends_with("/unlock-challenge http/1.1")
+                            .ends_with("/unlock-challenges http/1.1")
                     );
                     let request: arkret_models_crypto::KeysBackupsIssueUnlockChallengeRequestBody =
                         serde_json::from_slice(&request_bytes[header_end..header_end + body_len])
@@ -2926,6 +3007,8 @@ pub(crate) mod tests {
                     if body["__wrong_target"] == true {
                         committed_event_ref.stream_position += 1;
                     }
+                    let rejected_selector =
+                        (selector != request.queries[0]).then(|| serde_json::json!(selector));
                     let result = if body["__unavailable"] == true {
                         SignerKeyResolution::Unavailable { selector }
                     } else {
@@ -2939,14 +3022,22 @@ pub(crate) mod tests {
                             },
                         }
                     };
-                    serde_json::to_value(arkret_models_identity::SignerKeyQueryResponseBody {
-                        request_id: request.request_id,
-                        stream_ref: request.stream_ref,
-                        recipient_account_id: request.recipient_account_id,
-                        recipient_actor_id: request.recipient_actor_id,
-                        resolutions: vec![result],
-                    })
-                    .unwrap()
+
+                    let mut response =
+                        serde_json::to_value(arkret_models_identity::SignerKeyQueryResponseBody {
+                            endpoint_auth_bundles: vec![],
+                            request_id: request.request_id,
+                            stream_ref: request.stream_ref,
+                            recipient_account_id: request.recipient_account_id,
+                            recipient_actor_id: request.recipient_actor_id,
+                            resolutions: vec![result],
+                        })
+                        .unwrap();
+                    // A peer may not replace the selector bound by query index.
+                    if let Some(replacement) = rejected_selector {
+                        response["resolutions"][0]["selector"] = replacement;
+                    }
+                    response
                 } else if let Some(key) = body.get("__service_key") {
                     let request: SignerKeysQueryRequestBody =
                         serde_json::from_slice(&request_bytes[header_end..header_end + body_len])
@@ -2972,6 +3063,7 @@ pub(crate) mod tests {
                         }
                     };
                     serde_json::to_value(arkret_models_identity::SignerKeyQueryResponseBody {
+                        endpoint_auth_bundles: vec![],
                         request_id: request.request_id,
                         stream_ref: request.stream_ref,
                         recipient_account_id: request.recipient_account_id,
@@ -2994,6 +3086,9 @@ pub(crate) mod tests {
                         "a withheld row must not disclose a signer selector"
                     );
                     serde_json::to_value(arkret_models_identity::SignerKeyQueryResponseBody {
+                        endpoint_auth_bundles: vec![
+                            crate::test_fixtures::anchor().endpoint_auth_bundle.clone(),
+                        ],
                         request_id: request.request_id,
                         stream_ref: request.stream_ref,
                         recipient_account_id: request.recipient_account_id,
@@ -3020,7 +3115,8 @@ pub(crate) mod tests {
                         else {
                             panic!("native self source must never use current selector")
                         };
-                        assert_eq!(actor.as_account_id(), request.recipient_account_id.as_ref());
+                        assert!(actor.as_account_id().is_some());
+                        assert!(request.recipient_account_id.is_none());
                         assert_eq!(
                             serde_json::to_value(
                                 committed_event_ref.with_stream(request.stream_ref.clone())
@@ -3063,8 +3159,26 @@ pub(crate) mod tests {
                         )
                         .unwrap();
                     }
-                    serde_json::to_value(
+                    let rejected_selector =
+                        (selector != request.queries[0]).then(|| serde_json::json!(selector));
+                    let bundle = body
+                        .get("__bundle")
+                        .map(|v| {
+                            serde_json::from_value::<arkret_wire::EndpointAuthBundleEntry>(
+                                v.clone(),
+                            )
+                            .unwrap()
+                        })
+                        .unwrap_or_else(|| {
+                            crate::test_fixtures::anchor().endpoint_auth_bundle.clone()
+                        });
+                    let mut response = serde_json::to_value(
                         arkret_models_identity::signer_key_operations::SignerKeyQueryResponseBody {
+                            endpoint_auth_bundles: if body["__unavailable"] == true {
+                                vec![]
+                            } else {
+                                vec![bundle.clone()]
+                            },
                             request_id: request.request_id,
                             stream_ref: request.stream_ref,
                             recipient_account_id: request.recipient_account_id,
@@ -3077,6 +3191,7 @@ pub(crate) mod tests {
                                 SignerKeyResolution::Unavailable { selector }
                             } else {
                                 SignerKeyResolution::HistoricalResolved {
+                                    endpoint_auth_bundle_id: bundle.endpoint_auth_bundle_id.clone(),
                                     selector,
                                     key,
                                     accepted_at: if body
@@ -3092,7 +3207,12 @@ pub(crate) mod tests {
                             }],
                         },
                     )
-                    .unwrap()
+                    .unwrap();
+                    // A peer may not replace the selector bound by query index.
+                    if let Some(replacement) = rejected_selector {
+                        response["resolutions"][0]["selector"] = replacement;
+                    }
+                    response
                 } else if let Some(expected) = body.get("__expected_submission") {
                     let received: serde_json::Value =
                         serde_json::from_slice(&request_bytes[header_end..header_end + body_len])
@@ -3167,7 +3287,7 @@ pub(crate) mod tests {
             authentication_metadata: arkret_models_discovery::AuthenticationMetadata::minimal(),
         };
         let account = arkret_wire::AccountId::new(
-            arkret_wire::DidCoreId::new("ak:did_core:web:alice.example").unwrap(),
+            crate::test_fixtures::anchor().account.principal_id.clone(),
             station.clone(),
         );
         assert!(
@@ -3219,10 +3339,9 @@ pub(crate) mod tests {
     async fn own_station_full_producer_actual_signature_and_exact_historical_query() {
         use arkret_signatures::{Ed25519DetachedJwsSigner, SignEventOptions, sign_event};
         let signing_key = ed25519_dalek::SigningKey::from_bytes(&[41; 32]);
-        let method = format!(
-            "did:web:alice.example#{}",
-            crate::test_fixtures::device_id().as_str()
-        );
+        let method = crate::test_fixtures::anchor()
+            .device_verification_method
+            .to_string();
         let mut event = crate::test_fixtures::event(
             4,
             arkret_wire::EventKind::MessageCreate,
@@ -3233,7 +3352,7 @@ pub(crate) mod tests {
             }),
         );
         event.actor_id = arkret_wire::ActorId::account(arkret_wire::AccountId::new(
-            arkret_wire::DidCoreId::new("ak:did_core:web:alice.example").unwrap(),
+            crate::test_fixtures::anchor().account.principal_id.clone(),
             arkret_wire::DidCoreId::new("ak:did_core:web:station.example").unwrap(),
         ));
         event.producer_proof = None;
@@ -3301,6 +3420,10 @@ pub(crate) mod tests {
         };
         let original_fact =
             arkret_models_collaboration::authority_commit::AccountDeviceHistoricalSignerFact {
+                endpoint_auth_bundle_id: crate::test_fixtures::anchor()
+                    .endpoint_auth_bundle
+                    .endpoint_auth_bundle_id
+                    .clone(),
                 event_id: event.event_id.clone(),
                 actor: event.actual_signer().clone(),
                 device_id: crate::test_fixtures::device_id(),
@@ -3423,7 +3546,7 @@ pub(crate) mod tests {
         };
         let (source, server) = client(vec![
             serde_json::json!({"commit":legacy,"event":event}),
-            serde_json::json!({"committed_events":[{"commit":legacy,"event":event}],"readable_floor":{"oldest_position":7,"floor_commit_id":legacy.commit_id,"floor_reason":"membership_join"},"truncated":false}),
+            serde_json::json!({"committed_events":[{"commit":legacy,"event":event}],"readable_floor":{"oldest_position":7,"floor_commit_id":legacy.commit_id,"floor_reason_code":"membership_join"},"truncated":false}),
         ]);
         let mut legacy_replica = OwnStationReplica::new(event.realm_id().unwrap());
         let original = source.committed_event_get(&event.event_id).await.unwrap();
@@ -3569,7 +3692,9 @@ pub(crate) mod tests {
             arkret_canonical::DigestSuite::Sha256,
         )
         .unwrap();
-        let method = format!("did:web:alice.example#{device}");
+        let method = crate::test_fixtures::anchor()
+            .device_verification_method
+            .to_string();
         sign_event(
             &mut authored,
             &Ed25519DetachedJwsSigner::new(
@@ -3589,6 +3714,10 @@ pub(crate) mod tests {
             0,
         );
         let fact = AccountDeviceHistoricalSignerFact {
+            endpoint_auth_bundle_id: crate::test_fixtures::anchor()
+                .endpoint_auth_bundle
+                .endpoint_auth_bundle_id
+                .clone(),
             event_id: event.event_id.clone(),
             actor: event.actor_id.clone(),
             device_id: device,
@@ -3617,7 +3746,7 @@ pub(crate) mod tests {
             let paths = requests.lock().unwrap();
             assert_eq!(paths.len(), 2);
             assert!(paths[0].starts_with("get /_arkret/self/committed-events/"));
-            assert!(paths[1].contains("/signer-keys/query"));
+            assert!(paths[1].contains("/signer-keys/resolve"));
         }
         key.public_key_base64url =
             arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(
@@ -3686,6 +3815,10 @@ pub(crate) mod tests {
         let resolution =
             |event: &arkret_wire::Event, commit: &arkret_wire::StreamCommit, accepted_at| {
                 SignerKeyResolution::HistoricalResolved {
+                    endpoint_auth_bundle_id: crate::test_fixtures::anchor()
+                        .endpoint_auth_bundle
+                        .endpoint_auth_bundle_id
+                        .clone(),
                     selector: SignerKeyQuerySelector::HistoricalEvent {
                         sender: HistoricalSignerKeyQuerySender::AccountDevice {
                             actor: event.actor_id.clone(),
@@ -3704,6 +3837,7 @@ pub(crate) mod tests {
             };
         for wrong_fact in [false, true] {
             let answers = [
+                resolution(event, first, first_fact.accepted_at),
                 resolution(
                     &last_event,
                     &last,
@@ -3713,7 +3847,6 @@ pub(crate) mod tests {
                         last_fact.accepted_at
                     },
                 ),
-                resolution(event, first, first_fact.accepted_at),
             ];
             let (client, server) = client(vec![
                 serde_json::json!({"committed_events":[{"event":event,"commit":first},withheld(middle.clone()),{"event":last_event,"commit":last}],"truncated":false}),
@@ -3893,7 +4026,7 @@ pub(crate) mod tests {
             }
             if matches!(failure, "none" | "native" | "wrong_tail" | "wrong_floor") {
                 bodies.push(serde_json::json!({"committed_events":[withheld(tail.clone())],"readable_floor":{
-                        "oldest_position":floor_position,"floor_commit_id":arkret_wire::StreamCommitId::from_digest([7;32]),"floor_reason":"membership_join"},"truncated":false}));
+                        "oldest_position":floor_position,"floor_commit_id":arkret_wire::StreamCommitId::from_digest([7;32]),"floor_reason_code":"membership_join"},"truncated":false}));
             }
             let (source, server, observed) = observed_client_for_account(
                 bodies,
@@ -3956,11 +4089,15 @@ pub(crate) mod tests {
         use arkret_models_collaboration::events_payloads::realm::{RealmGenesis, RealmPurpose};
         use arkret_signatures::{Ed25519DetachedJwsSigner, SignEventOptions, sign_event};
         let station = arkret_wire::DidCoreId::new("ak:did_core:web:station.example").unwrap();
-        let controller = arkret_wire::AccountId::new(
-            arkret_wire::DidCoreId::new(format!("ak:did_core:web:{controller_name}.example"))
-                .unwrap(),
-            station.clone(),
-        );
+        let controller = if controller_name == "alice" {
+            crate::test_fixtures::anchor().account.clone()
+        } else {
+            arkret_wire::AccountId::new(
+                arkret_wire::DidCoreId::new(format!("ak:did_core:web:{controller_name}.example"))
+                    .unwrap(),
+                station.clone(),
+            )
+        };
         let birth = ed25519_dalek::SigningKey::from_bytes(&[44; 32]);
         let public =
             arkret_canonical::ed25519_pubkey_to_did_key_multibase(birth.verifying_key().as_bytes());
@@ -4018,10 +4155,16 @@ pub(crate) mod tests {
             &mut authored,
             &Ed25519DetachedJwsSigner::new(
                 key.clone(),
-                format!(
-                    "did:web:{controller_name}.example#{}",
-                    crate::test_fixtures::device_id().as_str()
-                ),
+                if controller_name == "alice" {
+                    crate::test_fixtures::anchor()
+                        .device_verification_method
+                        .to_string()
+                } else {
+                    format!(
+                        "did:web:{controller_name}.example#{}",
+                        crate::test_fixtures::device_id().as_str()
+                    )
+                },
             ),
             SignEventOptions::new().with_created_at(crate::test_fixtures::at(2)),
         )
@@ -4124,11 +4267,17 @@ pub(crate) mod tests {
         historical.authorization_ref.stream_position = 1;
         historical.revision.stream_position = 2;
         let signing_key = ed25519_dalek::SigningKey::from_bytes(&[41; 32]);
-        let method = arkret_wire::DidUrl::new(format!(
-            "did:web:{account_name}.example#{}",
-            crate::test_fixtures::device_id().as_str(),
-        ))
-        .unwrap();
+        let method = if account_name == "alice" {
+            crate::test_fixtures::anchor()
+                .device_verification_method
+                .clone()
+        } else {
+            arkret_wire::DidUrl::new(format!(
+                "did:web:{account_name}.example#{}",
+                crate::test_fixtures::device_id().as_str()
+            ))
+            .unwrap()
+        };
         let payload = match kind {
             arkret_wire::EventKind::KeyBackupActiveSeries => {
                 let unsigned = UnsignedKeyBackupActiveSeries::new(
@@ -4525,7 +4674,7 @@ pub(crate) mod tests {
                     observed
                         .iter()
                         .all(|line| line.starts_with("post /_arkret/self/events ")
-                            || line.starts_with("post /_arkret/self/signer-keys/query ")),
+                            || line.starts_with("post /_arkret/self/signer-keys/resolve ")),
                     "self acceptance must not open current or PCR scan operations"
                 );
             }
@@ -4635,7 +4784,7 @@ pub(crate) mod tests {
             assert_eq!(observed.len(), if needs_query { 2 } else { 1 });
             assert!(observed[0].starts_with("post /_arkret/self/events "));
             if needs_query {
-                assert!(observed[1].starts_with("post /_arkret/self/signer-keys/query "));
+                assert!(observed[1].starts_with("post /_arkret/self/signer-keys/resolve "));
             }
             assert!(
                 !observed
@@ -4717,10 +4866,16 @@ pub(crate) mod tests {
             &mut authored,
             &Ed25519DetachedJwsSigner::new(
                 ed25519_dalek::SigningKey::from_bytes(&[41; 32]),
-                format!(
-                    "did:web:{controller}.example#{}",
-                    crate::test_fixtures::device_id().as_str()
-                ),
+                if controller == "alice" {
+                    crate::test_fixtures::anchor()
+                        .device_verification_method
+                        .to_string()
+                } else {
+                    format!(
+                        "did:web:{controller}.example#{}",
+                        crate::test_fixtures::device_id().as_str()
+                    )
+                },
             ),
             SignEventOptions::new().with_created_at(crate::test_fixtures::at(2)),
         )
@@ -4836,7 +4991,7 @@ pub(crate) mod tests {
                     paths
                         .iter()
                         .all(|path| path.starts_with("post /_arkret/self/events ")
-                            || path.starts_with("post /_arkret/self/signer-keys/query "))
+                            || path.starts_with("post /_arkret/self/signer-keys/resolve "))
                 );
             }
         }
@@ -4912,7 +5067,7 @@ pub(crate) mod tests {
         let second = commit(1, Some(first.commit_id.clone()));
         let wrong = commit(2, Some(first.commit_id.clone()));
         let bodies = vec![
-            serde_json::json!({"committed_events":[withheld(first.clone()),withheld(second.clone())],"readable_floor":{"oldest_position":0,"floor_commit_id":first.commit_id,"floor_reason":"stream_start"},"truncated":false}),
+            serde_json::json!({"committed_events":[withheld(first.clone()),withheld(second.clone())],"readable_floor":{"oldest_position":0,"floor_commit_id":first.commit_id,"floor_reason_code":"stream_start"},"truncated":false}),
             serde_json::json!({"committed_events":[withheld(wrong)],"truncated":false}),
             withheld(second.clone()),
         ];
@@ -4970,19 +5125,19 @@ pub(crate) mod tests {
         let current = snapshot(vec![head(&second)]);
         let outcome = serde_json::json!({
             "committed_events": [withheld(first.clone()), withheld(second.clone())],
-            "readable_floor": {"oldest_position":0,"floor_commit_id":first.commit_id,"floor_reason":"stream_start"},
+            "readable_floor": {"oldest_position":0,"floor_commit_id":first.commit_id,"floor_reason_code":"stream_start"},
             "truncated":false
         });
         let mut corrupted = second.clone();
         corrupted.committed_at += chrono::Duration::seconds(1);
         let bad = serde_json::json!({
             "committed_events": [withheld(first.clone()), withheld(corrupted)],
-            "readable_floor": {"oldest_position":0,"floor_commit_id":first.commit_id,"floor_reason":"stream_start"},
+            "readable_floor": {"oldest_position":0,"floor_commit_id":first.commit_id,"floor_reason_code":"stream_start"},
             "truncated":false
         });
         let empty = serde_json::json!({
             "committed_events":[],
-            "readable_floor":{"oldest_position":0,"floor_commit_id":first.commit_id,"floor_reason":"stream_start"},
+            "readable_floor":{"oldest_position":0,"floor_commit_id":first.commit_id,"floor_reason_code":"stream_start"},
             "truncated":false
         });
         let substituted = snapshot(vec![CommitStreamHead {
@@ -5182,7 +5337,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn own_station_empty_limited_scan_cannot_invent_floor_anchor() {
         let (client, server) = client(vec![
-            serde_json::json!({"committed_events":[],"readable_floor":{"oldest_position":7,"floor_commit_id":arkret_wire::StreamCommitId::from_digest([7;32]),"floor_reason":"membership_join"},"truncated":false}),
+            serde_json::json!({"committed_events":[],"readable_floor":{"oldest_position":7,"floor_commit_id":arkret_wire::StreamCommitId::from_digest([7;32]),"floor_reason_code":"membership_join"},"truncated":false}),
         ]);
         let request = StreamScanRequestBody {
             stream_ref: crate::test_fixtures::realm_stream(),
@@ -5212,7 +5367,7 @@ pub(crate) mod tests {
         let current = snapshot(vec![head(&second)]);
         let page = serde_json::json!({
             "committed_events": [withheld(first.clone()), withheld(second.clone())],
-            "readable_floor": {"oldest_position":0,"floor_commit_id":first.commit_id,"floor_reason":"stream_start"},
+            "readable_floor": {"oldest_position":0,"floor_commit_id":first.commit_id,"floor_reason_code":"stream_start"},
             "truncated":false
         });
         let (client, server) = client(vec![
@@ -5262,7 +5417,7 @@ pub(crate) mod tests {
         dependencies: Vec<CommittedEventRef>,
     ) -> RealmStateSnapshot {
         let account = arkret_wire::AccountId::new(
-            arkret_wire::DidCoreId::new("ak:did_core:web:alice.example").unwrap(),
+            crate::test_fixtures::anchor().account.principal_id.clone(),
             arkret_wire::DidCoreId::new("ak:did_core:web:station.example").unwrap(),
         );
         let head = snapshot

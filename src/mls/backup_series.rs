@@ -153,7 +153,7 @@ mod tests {
                 extra: Default::default(),
             },
             domain_separation: KeyBackupDomainSeparation {
-                subdomain: "mls_account_secret".to_owned(),
+                subdomain: "key_backup".to_owned(),
                 aead_aad_extensions: Default::default(),
             },
             contents: vec![SecretStorageContentIndex {
@@ -164,7 +164,7 @@ mod tests {
                 root_context: None,
             }],
             ciphertext: Base64UrlString::new("AQID").unwrap(),
-            ciphertext_digest: Hash::new(format!("sha256:{}", "b".repeat(64))).unwrap(),
+            ciphertext_digest: Hash::new(arkret_canonical::sha256_digest([1, 2, 3])).unwrap(),
             plaintext_commitment: None,
             signature_proof: KeyBackupSignatureProof {
                 device_id: Some(device_id()),

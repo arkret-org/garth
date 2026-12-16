@@ -14,6 +14,7 @@ use serde_json::Value;
 
 pub trait HistoricalAgentKeyPort: crate::MaybeSendSync {
     fn recipient(&self) -> Option<AccountId>;
+    fn owner_pins(&self, owner: &AccountId) -> Option<arkret_wire::EndpointAuthPins>;
     fn generation(&self) -> u64;
     fn candidates(&self) -> Vec<HistoricalAgentEventCandidate>;
     fn cached_keys(&self, actor: &ActorId, method: &DidUrl) -> Vec<CachedHistoricalAgentSignerKey>;
@@ -65,7 +66,10 @@ pub async fn resolve_historical_agent_keys(
         let resolved = port
             .cached_keys(&selector.agent_actor_id, &selector.verification_method)
             .iter()
-            .any(|entry| historical_key(entry, &selector, &recipient).is_some());
+            .any(|entry| {
+                historical_key(entry, &selector, &recipient, |owner| port.owner_pins(owner))
+                    .is_some()
+            });
         if !resolved {
             pending_by_stream
                 .entry(selector.stream_ref.clone())
@@ -75,6 +79,7 @@ pub async fn resolve_historical_agent_keys(
     }
     for (stream_ref, pending) in pending_by_stream {
         let request = SignerKeysQueryRequestBody {
+            known_endpoint_bundle_ids: Vec::new(),
             request_id: arkret_wire::RequestId::new_v7_at(
                 clock.now().timestamp_millis().max(0) as u64
             ),
@@ -95,6 +100,7 @@ pub async fn resolve_historical_agent_keys(
                 selector,
                 key,
                 accepted_at,
+                endpoint_auth_bundle_id,
             } = result
             else {
                 continue;
@@ -105,7 +111,18 @@ pub async fn resolve_historical_agent_keys(
             else {
                 continue;
             };
+            let Some(bundle) = outcome
+                .endpoint_auth_bundles
+                .iter()
+                .find(|e| e.endpoint_auth_bundle_id == endpoint_auth_bundle_id)
+            else {
+                report
+                    .errors
+                    .push("historical endpoint authorization missing".into());
+                continue;
+            };
             let entry = CachedHistoricalAgentSignerKey {
+                endpoint_auth_bundle: Some(bundle.clone()),
                 recipient_account_id: recipient.clone(),
                 stream_ref: selected.stream_ref.clone(),
                 target_ref: selected.target_ref.clone(),
@@ -119,7 +136,9 @@ pub async fn resolve_historical_agent_keys(
                 governance_generation: key.governance_generation,
                 cached_at_unix_ms: clock.now().timestamp_millis().max(0) as u64,
             };
-            let Some(public_key) = historical_key(&entry, selected, &recipient) else {
+            let Some(public_key) =
+                historical_key(&entry, selected, &recipient, |owner| port.owner_pins(owner))
+            else {
                 continue;
             };
             if !verify_event_producer(selected, &public_key) {
@@ -141,6 +160,9 @@ pub struct HistoricalAgentEventCandidate {
     /// untrusted and is never used as a signer-key query target.
     #[serde(default)]
     pub authority_chain_verified: bool,
+    /// Re-index older rows from their authenticated Commit before using them.
+    #[serde(default)]
+    pub committed_at: Option<chrono::DateTime<chrono::Utc>>,
     pub recipient_account_id: arkret_wire::AccountId,
     pub stream_ref: arkret_wire::StreamRef,
     pub target_ref: arkret_wire::CommittedEventRef,
@@ -155,6 +177,9 @@ pub struct HistoricalAgentEventCandidate {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CachedHistoricalAgentSignerKey {
+    /// Legacy cache records must be re-resolved before use.
+    #[serde(default)]
+    pub endpoint_auth_bundle: Option<arkret_wire::EndpointAuthBundleEntry>,
     pub recipient_account_id: arkret_wire::AccountId,
     pub stream_ref: arkret_wire::StreamRef,
     pub target_ref: arkret_wire::CommittedEventRef,
@@ -171,6 +196,7 @@ pub struct CachedHistoricalAgentSignerKey {
 
 #[derive(Clone)]
 pub struct EventAgentSelector {
+    pub committed_at: chrono::DateTime<chrono::Utc>,
     pub accepted_event: arkret_wire::Event,
     pub stream_ref: StreamRef,
     pub agent_actor_id: arkret_wire::ActorId,
@@ -196,6 +222,7 @@ pub fn historical_key(
     entry: &CachedHistoricalAgentSignerKey,
     selector: &EventAgentSelector,
     recipient: &arkret_wire::AccountId,
+    owner_pins: impl FnOnce(&AccountId) -> Option<arkret_wire::EndpointAuthPins>,
 ) -> Option<[u8; 32]> {
     if selector.target_ref.stream_ref != selector.stream_ref
         || entry.recipient_account_id != *recipient
@@ -208,6 +235,26 @@ pub fn historical_key(
     {
         return None;
     }
+    let bundle = entry.endpoint_auth_bundle.as_ref()?;
+    let row = SignerKeyResolution::HistoricalResolved {
+        selector: query_selector(selector),
+        accepted_at: entry.accepted_at,
+        endpoint_auth_bundle_id: bundle.endpoint_auth_bundle_id.clone(),
+        key: arkret_models_identity::signer_key_operations::ResolvedSignerKey {
+            public_key_base64url: entry.public_key_base64url.clone(),
+            authorization_ref: entry.authorization_ref.clone(),
+            revision: entry.revision.clone(),
+            governance_generation: entry.governance_generation,
+        },
+    };
+    row.validate_for_stream(&entry.stream_ref).ok()?;
+    crate::endpoint_auth::historical_signer(
+        &row,
+        std::slice::from_ref(bundle),
+        selector.committed_at,
+        &owner_pins(&bundle.bundle.account_id)?,
+    )
+    .ok()?;
     arkret_canonical::base64url_decode(entry.public_key_base64url.as_str().as_bytes())
         .ok()?
         .try_into()
@@ -288,6 +335,7 @@ pub fn did_from_method_for_actor(method: &DidUrl, actor_id: &DidCoreId) -> Optio
 }
 
 pub fn selector_from_committed_event(
+    committed_at: chrono::DateTime<chrono::Utc>,
     event: arkret_wire::Event,
     target_ref: arkret_wire::CommittedEventRef,
     receiver_id: &DidCoreId,
@@ -303,6 +351,7 @@ pub fn selector_from_committed_event(
         .validate_proof_bindings_with_digest_suite(suite)
         .ok()?;
     Some(EventAgentSelector {
+        committed_at,
         accepted_event: event.clone(),
         stream_ref,
         agent_actor_id: event
@@ -325,8 +374,12 @@ pub fn selector_from_candidate(
     if &candidate.accepted_event != event || &candidate.receiver_id != receiver_id {
         return None;
     }
-    let selector =
-        selector_from_committed_event(event.clone(), candidate.target_ref.clone(), receiver_id)?;
+    let selector = selector_from_committed_event(
+        candidate.committed_at?,
+        event.clone(),
+        candidate.target_ref.clone(),
+        receiver_id,
+    )?;
     (selector.stream_ref == candidate.stream_ref
         && selector.agent_actor_id == candidate.agent_actor_id
         && selector.agent_id == candidate.agent_id

@@ -214,7 +214,9 @@ fn head_with_original(
     prepared: &arkret_models_crypto::ContentBackupNextPrepareInput,
 ) -> serde_json::Value {
     let mut head = empty_head(fixture, prepared);
-    let packet = serde_json::to_value(&fixture.packet).unwrap();
+    let mut packet = serde_json::to_value(&fixture.packet).unwrap();
+    packet["ciphertext_digest"] = serde_json::json!(fixture.packet.ciphertext_digest);
+    packet["backup_kind"] = serde_json::json!(fixture.packet.backup_kind);
     let mut metadata = serde_json::Map::new();
     for field in [
         "backup_id",
@@ -238,7 +240,7 @@ fn head_with_original(
     metadata.insert(
         "encryption".into(),
         serde_json::json!({
-            "recipient_method":packet["encryption"]["recipient_method"],
+            "recipient_kind":packet["encryption"]["recipient_kind"],
             "recipient_key_ref":packet["encryption"]["recipient_key_ref"],
             "hpke_suite":packet["encryption"]["hpke_suite"],
         }),
@@ -394,7 +396,7 @@ fn serve_flow_at_cut(
             captured.lock().unwrap().push((line.clone(), body.to_vec()));
             let response = match step {
                 0 => {
-                    assert!(line.starts_with("POST /_arkret/self/realm-actors/material "));
+                    assert!(line.starts_with("POST /_arkret/self/realm-actors/material/resolve "));
                     signed_material(
                         serde_json::from_slice(body).unwrap(),
                         &fixture,
@@ -421,7 +423,7 @@ fn serve_flow_at_cut(
                     }
                 }
                 2 if original_head => {
-                    assert!(line.contains("/unlock-challenge "));
+                    assert!(line.contains("/unlock-challenges "));
                     challenge_reply(&fixture, &prepared, body)
                 }
                 3 if original_head => {
@@ -678,9 +680,9 @@ async fn historical_ack_requires_current_cut(change: &str) {
             assert!(
                 requests[0]
                     .0
-                    .starts_with("POST /_arkret/self/realm-actors/material ")
+                    .starts_with("POST /_arkret/self/realm-actors/material/resolve ")
             );
-            assert!(requests[2].0.contains("/unlock-challenge "));
+            assert!(requests[2].0.contains("/unlock-challenges "));
             assert!(requests[3].0.contains("/unlock "));
             assert!(!requests.iter().any(|request| request.0.starts_with("PUT ")));
         }
@@ -705,7 +707,7 @@ async fn historical_ack_requires_current_cut(change: &str) {
         assert!(
             requests[0]
                 .0
-                .starts_with("POST /_arkret/self/realm-actors/material ")
+                .starts_with("POST /_arkret/self/realm-actors/material/resolve ")
         );
         serde_json::from_slice(&requests.last().unwrap().1).unwrap()
     };

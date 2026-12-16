@@ -242,7 +242,7 @@ impl RetainedHistoryContentKey {
                     ));
                 }
                 arkret_crypto::key_commitment::content_key_commitment_sha256(
-                    &material.content_context,
+                    &material.content_context.kdf_context(),
                     &key,
                 )
                 .map_err(rejected)?

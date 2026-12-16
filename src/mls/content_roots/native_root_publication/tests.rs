@@ -24,7 +24,7 @@ fn fixture() -> (
     )
     .unwrap();
     (
-        serde_json::from_value(data["plaintext"]["items"][0].clone()).unwrap(),
+        serde_json::from_value(data["plaintext"]["secret_entries"][0].clone()).unwrap(),
         serde_json::from_value(data["native_packet"].clone()).unwrap(),
         serde_json::from_value(data["native_put_response"].clone()).unwrap(),
     )
@@ -378,7 +378,7 @@ fn native_http_fixture(base: &str) -> NativeHttpFixture {
     )
     .unwrap();
     let mut root: ContentRootBackupEntry =
-        serde_json::from_value(data["plaintext"]["items"][0].clone()).unwrap();
+        serde_json::from_value(data["plaintext"]["secret_entries"][0].clone()).unwrap();
     root.root_context.effective_scope = context.effective_scope().clone();
     root.root_context.genesis_event_ref = genesis.event.event_id.clone();
     root.root_context.group_state_ref = genesis.event.event_id.clone();
@@ -420,10 +420,10 @@ fn native_http_fixture(base: &str) -> NativeHttpFixture {
             signature_algorithm: arkret_models_crypto::KeyBackupSignatureAlgorithm::Ed25519,
         },
         prepare_input: input,
-        domain_separation: serde_json::from_value(
-            data["native_packet"]["domain_separation"].clone(),
-        )
-        .unwrap(),
+        domain_separation: arkret_models_crypto::KeyBackupDomainSeparation {
+            subdomain: "key_backup".into(),
+            aead_aad_extensions: Default::default(),
+        },
         series_sequence: 0,
         supersedes: None,
     }

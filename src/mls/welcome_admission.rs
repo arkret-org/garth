@@ -129,7 +129,7 @@ impl<'a> From<&'a DidCoreId> for WelcomeClaimAuthority<'a> {
 ///
 /// `outcome` is the exact claim outcome this endpoint read from its own
 /// Account Station or verified current Realm governor through
-/// `ak.self.keys.keypackages.read.claim.v1`. The caller has verified the
+/// `ak.self.keys.keypackage_claim.read.resolve.v1`. The caller has verified the
 /// original receipt signature with its issuer's authenticated historical key. `accepted_commit` is
 /// the accepted `ak.mls.commit` the Welcome names and `endpoint_authorization` the endpoint's
 /// current `ak.device.authorize` (or `ak.agent.key.authorize`) Event. The recomputed
@@ -219,30 +219,16 @@ pub fn verify_welcome_claim<'a>(
     if arkret_canonical::sha256_digest(&keypackage) != record.keypackage_ref {
         return Err(refused("the claimed KeyPackage does not match its digest"));
     }
-    let request = &receipt.request;
-    let target_matches = match (
-        &request.target_account_id,
-        &request.target_actor_id,
-        &request.target_agent_id,
-        &welcome.recipient_actor_id,
-    ) {
-        (Some(account), None, None, ActorId::Account { account_id }) => account == account_id,
-        (None, Some(actor), None, ActorId::Realm { .. }) => actor == &welcome.recipient_actor_id,
-        (None, None, Some(agent), ActorId::Account { account_id }) => {
-            agent == &account_id.principal_id
-        }
-        _ => false,
-    };
-    let requester_matches = record.claim_attestation.requester_actor_id == accepted_commit.actor_id;
+    let proof = &record.claim_attestation;
     if accepted_commit.kind != EventKind::MlsCommit
-        || request.intended_scope != welcome.effective_scope
-        || record.claim_attestation.intended_scope != request.intended_scope
-        || request.mls_group_id != mls_group_id_for_scope(&welcome.effective_scope)?
-        || !requester_matches
-        || !target_matches
+        || proof.intended_scope != welcome.effective_scope
+        || proof.mls_group_id != mls_group_id_for_scope(&welcome.effective_scope)?
+        || proof.requester_actor_id != accepted_commit.actor_id
+        || proof.actor_id != welcome.recipient_actor_id
+        || proof.endpoint != welcome.recipient_endpoint
     {
         return Err(refused(
-            "the claim receipt does not bind the Commit's committer, this recipient, scope and group",
+            "the claim attestation does not bind the Commit's committer, this recipient, scope and group",
         ));
     }
     let payload: MlsCommitPayload = serde_json::from_value(serde_json::Value::Object(
@@ -380,7 +366,6 @@ pub fn signed_welcome_consume(
         recipient,
         recipient_id: local_station.clone(),
         effective_scope: welcome.effective_scope.clone(),
-        mls_group_id: mls_group_id_for_scope(&welcome.effective_scope)?,
         mls_epoch: joined_epoch,
         welcome_ref: welcome.welcome_id.clone(),
         welcome_digest: welcome.durable_receipt_digest()?,
@@ -568,6 +553,12 @@ mod tests {
     fn claim_record() -> KeyPackageClaimRecord {
         KeyPackageClaimRecord {
             claim_attestation: arkret_wire::KeyPackageClaimAttestation {
+                endpoint_auth_bundle_id: Some(
+                    crate::test_fixtures::anchor()
+                        .endpoint_auth_bundle
+                        .endpoint_auth_bundle_id
+                        .clone(),
+                ),
                 leaf_allocation_digest: None,
                 issuer_station_id: station(),
                 source_station_id: committer().station_id,
@@ -623,34 +614,8 @@ mod tests {
     /// with the receipt's `claims_digest` over `claims`.
     fn outcome(claims: Vec<KeyPackageClaimRecord>) -> KeyPackagesClaimResponseBody {
         let claim_request_id = Base64UrlString::new("Y2xhaW0tcmVxdWVzdC1pZC0x").unwrap();
-        let request = arkret_models_crypto::PeerKeyPackagesClaimFields {
-            leaf_allocation_digest: None,
-            join_admission_receipt_digest: None,
-            target_membership_commit_id: None,
-            claim_request_id: claim_request_id.clone(),
-            target_account_id: recipient().as_account_id().cloned(),
-            target_actor_id: None,
-            requester_account_id: Some(committer()),
-            requester_actor_id: None,
-
-            intended_scope: arkret_wire::ScopeRef::Realm {
-                realm_id: realm_id(),
-            },
-            mls_group_id: mls_group_id_for_realm(&realm_id()).unwrap(),
-            claim_purpose: arkret_models_crypto::PeerKeyPackageClaimPurpose::RealmMembership,
-            required_capabilities: vec![arkret_wire::NonEmptyString::new("ak.content.v1").unwrap()],
-            expires_at: at(30),
-            target_device_ids: vec![device_id()],
-            target_keypackage_ref: None,
-            target_agent_id: None,
-            target_agent_verification_method: None,
-            target_agent_key_authorize_event_id: None,
-            timeout_ms: None,
-            strand_id: None,
-            pair_key: None,
-            last_resort_allowed: None,
-        };
         KeyPackagesClaimResponseBody {
+            endpoint_auth_bundles: Vec::new(),
             claim_request_id: claim_request_id.clone(),
             claim_receipt: arkret_models_crypto::PeerKeyPackageClaimReceipt {
                 claim_request_id,
@@ -663,7 +628,6 @@ mod tests {
                 source_id: DidCoreId::new("ak:did_core:web:governance.example").unwrap(),
                 destination_id: station(),
                 claim_authority_ref: None,
-                request,
                 claimed_at: at(10),
                 expires_at: at(30),
                 signature: arkret_models_crypto::KeyOperationSignature {
@@ -681,17 +645,13 @@ mod tests {
 
     fn bind_test_attestation(outcome: &mut KeyPackagesClaimResponseBody) {
         let receipt = &mut outcome.claim_receipt;
-        let request = &receipt.request;
         for record in &mut outcome.claims {
             let attestation = &mut record.claim_attestation;
             attestation.actor_id = record.actor_id.clone();
-            attestation.requester_actor_id = request
-                .requester_actor_id
-                .clone()
-                .unwrap_or_else(|| ActorId::account(request.requester_account_id.clone().unwrap()));
             attestation.claim_authority_ref = receipt.claim_authority_ref.clone();
-            attestation.intended_scope = request.intended_scope.clone();
-            attestation.mls_group_id = request.mls_group_id.clone();
+            if matches!(attestation.actor_id, ActorId::Realm { .. }) {
+                attestation.endpoint_auth_bundle_id = None;
+            }
         }
         receipt.claims_digest =
             arkret_wire::Hash::new(arkret_canonical::canonical_sha256(&outcome.claims).unwrap())
@@ -760,10 +720,12 @@ mod tests {
             DidCoreId::new("ak:did_core:web:other-station.example").unwrap();
         assert!(verify(&elsewhere).is_err());
         let mut requester = outcome(vec![claim_record()]);
-        requester.claim_receipt.request.requester_account_id = Some(arkret_wire::AccountId::new(
-            DidCoreId::new("ak:did_core:web:mallory.example").unwrap(),
-            DidCoreId::new("ak:did_core:web:governance.example").unwrap(),
-        ));
+        requester.claims[0].claim_attestation.requester_actor_id =
+            ActorId::account(arkret_wire::AccountId::new(
+                DidCoreId::new("ak:did_core:web:mallory.example").unwrap(),
+                DidCoreId::new("ak:did_core:web:governance.example").unwrap(),
+            ));
+        bind_test_attestation(&mut requester);
         assert!(verify(&requester).is_err());
         assert!(
             verify_welcome_claim(
@@ -810,8 +772,7 @@ mod tests {
         commit.actor_id = realm_actor("Committer");
         let welcome = recipient_welcome(&commit);
         let mut claims = outcome(vec![claim_record()]);
-        claims.claim_receipt.request.requester_account_id = None;
-        claims.claim_receipt.request.requester_actor_id = Some(commit.actor_id.clone());
+        claims.claims[0].claim_attestation.requester_actor_id = commit.actor_id.clone();
         bind_test_attestation(&mut claims);
         verify_welcome_claim(
             &welcome,
@@ -823,7 +784,8 @@ mod tests {
         )
         .unwrap();
         let mut wrong = claims.clone();
-        wrong.claim_receipt.request.requester_actor_id = Some(realm_actor("Other"));
+        wrong.claims[0].claim_attestation.requester_actor_id = realm_actor("Other");
+        bind_test_attestation(&mut wrong);
         assert!(
             verify_welcome_claim(
                 &welcome,
@@ -836,7 +798,8 @@ mod tests {
             .is_err()
         );
         let mut mixed = claims.clone();
-        mixed.claim_receipt.request.requester_account_id = Some(committer());
+        mixed.claims[0].claim_attestation.requester_actor_id = ActorId::account(committer());
+        bind_test_attestation(&mut mixed);
         assert!(
             verify_welcome_claim(
                 &welcome,
@@ -849,14 +812,15 @@ mod tests {
             .is_err()
         );
         let mut wrong_realm = claims;
-        wrong_realm.claim_receipt.request.requester_actor_id =
-            Some(ActorId::realm(arkret_wire::RealmActorId {
+        wrong_realm.claims[0].claim_attestation.requester_actor_id =
+            ActorId::realm(arkret_wire::RealmActorId {
                 realm_id: RealmId::from_event_id(&EventId::from_digest(
                     DigestSuite::Sha256,
                     [44; 32],
                 )),
                 principal_id: commit.actor_id.signing_principal_id().clone(),
-            }));
+            });
+        bind_test_attestation(&mut wrong_realm);
         assert!(
             verify_welcome_claim(
                 &welcome,
@@ -880,8 +844,6 @@ mod tests {
         record.actor_id = actor.clone();
         record.principal_id = actor.signing_principal_id().clone();
         let mut claims = outcome(vec![record]);
-        claims.claim_receipt.request.target_account_id = None;
-        claims.claim_receipt.request.target_actor_id = Some(actor.clone());
         claims.claim_receipt.claim_authority_ref = Some(
             arkret_wire::StreamCommitAuthorityRef::GenesisOrChangeEvent(authorization()),
         );
@@ -1031,11 +993,7 @@ mod tests {
             genesis_commit: commit,
             producer_signer_fact: None,
             authority_transitions: vec![],
-            current_generation: 0,
-            current_service_id: station(),
             current_route_record: serde_json::to_value(route.resolution).unwrap(),
-            realm_stream_head: head,
-            bundle_issued_at: now,
             current_assertion: assertion,
         };
         let keys = arkret_identity::RealmAuthorityKeyMap::new().with_key(
@@ -1073,13 +1031,11 @@ mod tests {
         record.actor_id = actor.clone();
         record.principal_id = actor.signing_principal_id().clone();
         let mut claims = outcome(vec![record]);
-        claims.claim_receipt.request.target_account_id = None;
-        claims.claim_receipt.request.target_actor_id = Some(actor.clone());
-        claims.claim_receipt.request.mls_group_id = mls_group_id_for_realm(&realm).unwrap();
+        claims.claims[0].claim_attestation.mls_group_id = mls_group_id_for_realm(&realm).unwrap();
         claims.claim_receipt.claim_authority_ref = Some(
             arkret_wire::StreamCommitAuthorityRef::GenesisOrChangeEvent(genesis),
         );
-        claims.claim_receipt.request.intended_scope = commit.scope_ref.clone();
+        claims.claims[0].claim_attestation.intended_scope = commit.scope_ref.clone();
         bind_test_attestation(&mut claims);
         let endpoint = LocalMlsEndpoint::device(ScopeRef::realm(realm), actor, device_id());
         let current = station();
@@ -1172,7 +1128,7 @@ mod tests {
         assert_eq!(receipt.recipient_id, station());
         assert_eq!(receipt.effective_scope, ScopeRef::realm(realm_id()));
         assert_eq!(
-            receipt.mls_group_id,
+            receipt.effective_scope.canonical_mls_group_id().unwrap(),
             mls_group_id_for_scope(&welcome.effective_scope).unwrap()
         );
         assert_eq!(receipt.mls_epoch, 1);

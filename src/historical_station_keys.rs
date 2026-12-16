@@ -62,7 +62,7 @@ fn signed_methods(
     }
     methods.push(SignedStationMethod {
         signature: bundle.current_assertion.signature.clone(),
-        accepted_at: bundle.bundle_issued_at,
+        accepted_at: bundle.current_assertion.signature.created_at,
     });
     if let Some(scan) = scan {
         methods.extend(scan.committed_events.iter().map(|item| {
@@ -139,7 +139,7 @@ fn authenticated_station_assertion_key(
 }
 
 /// Check one live transition against the durable, authenticated watermark.
-/// This does not replace signature verification or the local authorization gate.
+/// This requires authenticated delivery and the local authorization gate.
 pub fn check_sidecar_audience_successor(
     previous: &SidecarAudienceState,
     next: &SidecarAudienceState,
@@ -156,7 +156,7 @@ pub fn check_sidecar_audience_refresh(
     next.validate_refresh_from(previous).map_err(protocol)
 }
 
-/// Authenticate the home Station at the actual signing coordinate. The home
+/// Bind an audience obtained through the authenticated home TLS/DPoP session. The home
 /// and stream come from the verified Sidecar authority, never from this state.
 /// Pass a previous cut for a live window; None is for initial/full verification.
 pub fn verify_sidecar_audience_state(
@@ -166,23 +166,12 @@ pub fn verify_sidecar_audience_state(
     resolution: &AuthenticatedServiceResolution,
     previous: Option<&SidecarAudienceState>,
 ) -> Result<()> {
-    state
-        .validate_binding(stream, expected_station)
-        .map_err(protocol)?;
-    if &resolution.service_id != expected_station {
+    state.validate_binding(stream).map_err(protocol)?;
+    if &resolution.service_id != expected_station || resolution.service_kind != "station" {
         return Err(protocol(
-            "Sidecar audience signer is not the verified home Station",
+            "Sidecar audience arrived from a different home Station",
         ));
     }
-    let method =
-        arkret_wire::DidUrl::new(state.signature.kid.as_str().to_owned()).map_err(protocol)?;
-    let key = authenticated_station_assertion_key(resolution, &method, state.issued_at)?;
-    arkret_signatures::proof::verify_ed25519_raw_transcript_signature(
-        &state.signing_bytes().map_err(protocol)?,
-        state.signature.signature.as_str(),
-        &key,
-    )
-    .map_err(protocol)?;
     if let Some(previous) = previous {
         check_sidecar_audience_successor(previous, state)?;
     }
@@ -312,7 +301,7 @@ where
                 "current authority route is not a typed service resolution: {error}"
             ))
         })?;
-    if current.service_id != bundle.current_service_id {
+    if current.service_id != bundle.current_assertion.current_service_id {
         return Err(Error::Protocol(
             "current authority route belongs to another Station".to_owned(),
         ));
@@ -473,25 +462,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn sidecar_audience_requires_historical_home_signature_and_continuous_cut() {
+    async fn sidecar_audience_requires_authenticated_home_and_continuous_cut() {
         use arkret_models_collaboration::sidecar::{
             SidecarAudienceUnsigned, SidecarEncryptionMode,
         };
-        use ed25519_dalek::Signer as _;
         let at = Utc.with_ymd_and_hms(2026, 5, 1, 0, 0, 0).unwrap();
         let home = webvh_station("owner.example", 61, at);
         let stream = crate::test_fixtures::realm_stream();
-        let sign = |unsigned: SidecarAudienceUnsigned| {
-            let bytes = ed25519_dalek::SigningKey::from_bytes(&[61; 32])
-                .sign(&unsigned.signing_bytes().unwrap());
-            unsigned.signed(arkret_wire::KeyOperationSignature {
-                kid: arkret_wire::NonEmptyString::new(home.method.as_str()).unwrap(),
-                signature_algorithm: Some(arkret_wire::NonEmptyString::new("Ed25519").unwrap()),
-                signature: Base64UrlString::new(arkret_canonical::base64url_encode(
-                    bytes.to_bytes(),
-                ))
-                .unwrap(),
-            })
+        let project = |unsigned: SidecarAudienceUnsigned| {
+            unsigned.into_authenticated_view(&home.service_id).unwrap()
         };
         let mut cut = SidecarAudienceUnsigned {
             realm_id: crate::test_fixtures::realm_id(),
@@ -508,7 +487,7 @@ mod tests {
         let verify = |state: &SidecarAudienceState, prev: Option<&SidecarAudienceState>| {
             verify_sidecar_audience_state(state, &stream, &home.service_id, &home.resolution, prev)
         };
-        let pending = sign(cut.clone());
+        let pending = project(cut.clone());
         verify(&pending, None).unwrap();
         struct PrivateHost<'a>(&'a PreparedStation, std::cell::Cell<usize>);
         impl crate::ClientProjector for PrivateHost<'_> {
@@ -539,7 +518,7 @@ mod tests {
         let frame = serde_json::from_value(serde_json::json!({
             "kind": "delta", "cursor": "ak:cursor:YQ", "sidecar_windows": [{
                 "audience_state": pending,
-                "window": {"stream_ref": stream, "head_commit_ref": head.commit_id, "next_position": 1,
+                "window": {"stream_ref": stream, "head_commit_id": head.commit_id, "next_position": 1,
                     "limited": false, "max_window_event_count": 100, "complete": true},
                 "committed_events": []
             }]
@@ -561,20 +540,20 @@ mod tests {
             context.sidecar_audiences[0].audience_state.as_ref(),
             Some(&pending)
         );
-        let signed_frame = batch.frames[0].clone();
+        let authenticated_frame = batch.frames[0].clone();
         batch.frames[0].sidecar_windows.as_mut().unwrap()[0].audience_state = None;
         crate::projection::verify_private_windows(&batch, &host)
             .await
             .unwrap();
         assert_eq!(host.1.get(), 1);
         let historical = batch.frames[0].clone();
-        let mut rollback = signed_frame.clone();
+        let mut rollback = authenticated_frame.clone();
         rollback.sidecar_windows.as_mut().unwrap()[0].audience_state =
-            Some(sign(SidecarAudienceUnsigned {
+            Some(project(SidecarAudienceUnsigned {
                 audience_revision: 3,
                 ..cut.clone()
             }));
-        batch.frames = vec![signed_frame, historical, rollback];
+        batch.frames = vec![authenticated_frame, historical, rollback];
         assert!(
             crate::projection::verify_private_windows(&batch, &host)
                 .await
@@ -583,7 +562,10 @@ mod tests {
         assert_eq!(host.1.get(), 2);
 
         let mut forged = pending.clone();
-        forged.confirmation_pending = false;
+        forged.realm_id = arkret_wire::RealmId::from_event_id(&arkret_wire::EventId::from_digest(
+            arkret_canonical::DigestSuite::Sha256,
+            [62; 32],
+        ));
         assert!(verify(&forged, None).is_err());
         let wrong_stream = arkret_wire::StreamRef::RealmControl {
             realm_id: cut.realm_id.clone(),
@@ -603,33 +585,24 @@ mod tests {
             verify_sidecar_audience_state(&pending, &stream, &foreign, &home.resolution, None)
                 .is_err()
         );
-        assert!(
-            verify(
-                &sign(SidecarAudienceUnsigned {
-                    issued_at: at - Duration::seconds(1),
-                    ..cut.clone()
-                }),
-                None
-            )
-            .is_err()
-        );
+        assert!(cut.clone().into_authenticated_view(&foreign).is_err());
         cut.confirmation_pending = false;
-        let confirmed = sign(cut.clone());
+        let confirmed = project(cut.clone());
         verify(&confirmed, Some(&pending)).unwrap();
         assert!(verify(&pending, Some(&confirmed)).is_err());
         cut.participant_authority_digest =
             Hash::new(arkret_canonical::sha256_digest(b"changed")).unwrap();
-        assert!(verify(&sign(cut.clone()), Some(&pending)).is_err());
+        assert!(verify(&project(cut.clone()), Some(&pending)).is_err());
         cut.audience_revision += 1;
-        let next = sign(cut.clone());
+        let next = project(cut.clone());
         verify(&next, Some(&confirmed)).unwrap();
         assert!(check_sidecar_audience_refresh(&next, &confirmed).is_err());
         cut.audience_revision += 1;
-        let gap = sign(cut.clone());
+        let gap = project(cut.clone());
         assert!(verify(&gap, Some(&confirmed)).is_err());
         check_sidecar_audience_refresh(&confirmed, &gap).unwrap();
         cut.encryption_mode = SidecarEncryptionMode::PlaintextAllowed;
-        assert!(verify(&sign(cut), Some(&next)).is_err());
+        assert!(verify(&project(cut), Some(&next)).is_err());
     }
 
     fn bundle_signed_by(station: &PreparedStation, at: DateTime<Utc>) -> RealmAuthorityBundle {
@@ -656,11 +629,7 @@ mod tests {
             genesis_commit,
             producer_signer_fact: None,
             authority_transitions: vec![],
-            current_generation: 0,
-            current_service_id: station.service_id.clone(),
             current_route_record: serde_json::to_value(&station.resolution).unwrap(),
-            realm_stream_head: head.clone(),
-            bundle_issued_at: at,
             current_assertion: arkret_wire::RealmAuthorityCurrentAssertion {
                 realm_id: crate::test_fixtures::realm_id(),
                 current_generation: 0,

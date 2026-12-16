@@ -1,6 +1,6 @@
 use arkret_auth::session_grant::agent_key_proof_session_grant_request;
 use arkret_models_collaboration::session_grants::{
-    RequestedAgentSessionGrantScope, SessionGrantDpopBindingProof, SessionGrantRequestBody,
+    AgentSessionGrantTarget, RequestedAgentSessionGrantScope, SessionGrantRequestBody,
 };
 use arkret_wire::{DidCoreId, DidUrl, EventId};
 use chrono::{DateTime, Utc};
@@ -13,7 +13,7 @@ pub struct AgentKeyProofLogin {
     pub requested_scope: Vec<String>,
     pub agent_key_authorization_ref: EventId,
     pub agent_scope_request: RequestedAgentSessionGrantScope,
-    pub dpop_binding_proof: SessionGrantDpopBindingProof,
+    pub target: AgentSessionGrantTarget,
     pub verification_method: DidUrl,
     pub challenge: String,
     pub audience_id: DidCoreId,
@@ -29,7 +29,7 @@ impl AgentKeyProofLogin {
             self.requested_scope,
             self.agent_key_authorization_ref,
             self.agent_scope_request,
-            self.dpop_binding_proof,
+            self.target,
             self.verification_method,
             self.challenge,
             self.audience_id,
@@ -84,8 +84,11 @@ mod tests {
                 strand_ids: Vec::new(),
                 track_names: Vec::new(),
             },
-            dpop_binding_proof: SessionGrantDpopBindingProof {
-                proof_jwt: "dpop-proof".to_owned(),
+            target: AgentSessionGrantTarget {
+                holder_jkt: "A".repeat(43),
+                issuer_id: DidCoreId::new("ak:did_core:webvh:z6mkfixture:service.example").unwrap(),
+                canonical_target_uri:
+                    "https://authority.example/_arkret/gate/account/session-grants".into(),
             },
             verification_method: DidUrl::new("did:webvh:z6mkfixture:agent.example#runtime-key-1")
                 .unwrap(),
@@ -105,7 +108,13 @@ mod tests {
             request.agent_key_authorization_ref,
             agent_key_authorization_ref()
         );
-        assert_eq!(request.dpop_binding_proof.proof_jwt, "dpop-proof");
+        assert_eq!(request.proof.holder_jkt, "A".repeat(43));
+        assert!(
+            serde_json::to_value(&request)
+                .unwrap()
+                .get("dpop_binding_proof")
+                .is_none()
+        );
         assert_eq!(request.proof.signature, "agent-signature");
         assert_eq!(
             request.proof.audience_id.as_str(),

@@ -879,7 +879,7 @@ mod tests {
         let current = CurrentState::Value {
             selector: selector.clone(),
             revision: current_revision.clone(),
-            value: json!({ "current_device_generation_ref": 2 }),
+            value: json!({ "current_device_generation": 2 }),
         };
         let stale =
             DomainRevisionContext::from_current(&selector, &stream, Some(expected), Some(&current))

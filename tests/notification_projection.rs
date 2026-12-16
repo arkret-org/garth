@@ -51,7 +51,7 @@ fn ordinary_row(
             "created_at": created_at
         })
     } else {
-        json!({"reason": "expired"})
+        json!({"reason_code": "expired"})
     };
     let row = json!({"id": id, "action": action, "data": data});
     (id, row)

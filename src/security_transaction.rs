@@ -11,10 +11,10 @@ use std::sync::{Arc, Mutex};
 
 use arkret_identity::VerifiedSubmission;
 pub use arkret_models_crypto::{
-    ClientStepAttestation, RecoveryReceipt, RecoveryTransactionCompletion,
-    RecoveryTransactionCreateRequestBody, RecoveryUnit, SecurityRotationTransaction,
-    SecurityTransaction, SecurityTransactionContinueRequestBody,
-    SecurityTransactionCreateRequestBody, SecurityTransactionTerminalOutcome,
+    RecoveryReceipt, RecoveryTransactionCompletion, RecoveryTransactionCreateRequestBody,
+    RecoveryUnit, SecurityRotationTransaction, SecurityTransaction,
+    SecurityTransactionContinueRequestBody, SecurityTransactionCreateRequestBody,
+    SecurityTransactionTerminalOutcome,
 };
 use arkret_wire::{CommittedEventRef, RealmId, StreamRef, TransactionId};
 use serde::{Deserialize, Serialize};
@@ -255,6 +255,22 @@ fn resource_is_terminal(resource: &SecurityTransaction) -> bool {
     }
 }
 
+fn rotation_completed(resource: &SecurityTransaction) -> bool {
+    matches!(resource, SecurityTransaction::SecurityRotation(rotation)
+        if matches!(rotation.terminal_outcome, Some(SecurityTransactionTerminalOutcome::Completed { .. })))
+}
+
+fn continuation_prefix(resource: &SecurityTransaction) -> Result<u64> {
+    let SecurityTransaction::SecurityRotation(rotation) = resource else {
+        return Err(Error::Protocol("Recovery has no continuation".into()));
+    };
+    rotation
+        .continuation_basis
+        .as_ref()
+        .map(|basis| u64::from(basis.accepted_step_count))
+        .ok_or_else(|| Error::Protocol("rotation has no paused irreversible prefix".into()))
+}
+
 fn validate_observed_resource(
     local: &DurableSecurityTransaction,
     resource: &SecurityTransaction,
@@ -370,18 +386,6 @@ async fn persist_observation<S: SecurityTransactionStore>(
             if current.staged_secret_ref.is_none() {
                 next.staged_secret_ref = None;
             }
-            if let Some(pending) = &current.pending_continue {
-                let accepted = match next.last_observed_resource.as_ref() {
-                    Some(SecurityTransaction::SecurityRotation(r)) => r.accepted_steps.len(),
-                    _ => 0,
-                };
-                if usize::try_from(pending.expected_accepted_step_count)
-                    .ok()
-                    .is_none_or(|count| count >= accepted)
-                {
-                    next.pending_continue = Some(pending.clone());
-                }
-            }
             if let Some(previous) = current.last_observed_resource.as_ref() {
                 if resource_is_terminal(previous)
                     && next.last_observed_resource.as_ref() != Some(previous)
@@ -398,6 +402,19 @@ async fn persist_observation<S: SecurityTransactionStore>(
                         Some(SecurityTransaction::SecurityRotation(previous.clone()));
                 }
             }
+            // A fresh execution window consumes an approval even when its
+            // first new effect is still pending. Compare the entire basis:
+            // a later pause can have exactly the same prefix length.
+            let same_pause = matches!(
+                (&current.last_observed_resource, &next.last_observed_resource),
+                (Some(SecurityTransaction::SecurityRotation(a)), Some(SecurityTransaction::SecurityRotation(b)))
+                    if a.continuation_basis.is_some() && a.continuation_basis == b.continuation_basis
+            );
+            next.pending_continue = if same_pause {
+                current.pending_continue.clone()
+            } else {
+                None
+            };
         }
         if store.compare_exchange(current.as_ref(), &next).await? {
             *local = next;
@@ -452,13 +469,33 @@ where
         resource: SecurityTransaction,
     ) -> Result<SecurityTransaction> {
         validate_observed_resource(local, &resource)?;
-        let terminal = resource_is_terminal(&resource);
+        let terminal = resource_is_terminal(&resource) && !rotation_completed(&resource);
         if let SecurityTransaction::Recovery(completed) = &resource {
             retain_completed_recovery_receipt(local, &completed.recovery_receipt)?;
         }
         local.last_observed_resource = Some(resource.clone());
         persist_observation(&self.store, local, terminal).await?;
-        Ok(resource)
+        local
+            .last_observed_resource
+            .clone()
+            .ok_or_else(|| Error::Protocol("lost transaction observation".into()))
+    }
+
+    /// The host must first durably activate the matching staged secret.
+    /// No server request or additional transaction step is involved.
+    pub async fn finish_local_rotation(&self, transaction_id: &TransactionId) -> Result<()> {
+        let mut local = self
+            .store
+            .load_committed(transaction_id)
+            .await?
+            .ok_or_else(|| Error::Protocol("missing rotation state".into()))?;
+        let resource = local
+            .last_observed_resource
+            .as_ref()
+            .filter(|r| rotation_completed(r))
+            .ok_or_else(|| Error::Protocol("rotation has not completed".into()))?;
+        validate_observed_resource(&local, resource)?;
+        persist_observation(&self.store, &mut local, true).await
     }
 
     pub async fn freeze_create(
@@ -670,7 +707,7 @@ where
         request.validate_for_transaction(observed)?;
         let canonical_request = arkret_canonical::canonical_json_bytes(request)?;
         let pending = PendingSecurityTransactionContinue {
-            expected_accepted_step_count: request.expected_accepted_step_count,
+            expected_accepted_step_count: continuation_prefix(observed)?,
             canonical_request,
         };
         loop {
@@ -724,7 +761,9 @@ where
             && local.pending_continue.is_none()
         {
             validate_observed_resource(&local, &resource)?;
-            persist_observation(&self.store, &mut local, true).await?;
+            if !rotation_completed(&resource) {
+                persist_observation(&self.store, &mut local, true).await?;
+            }
             return Ok(Some(resource));
         }
         let Some(pending) = local.pending_continue else {
@@ -732,7 +771,12 @@ where
         };
         let request: SecurityTransactionContinueRequestBody =
             serde_json::from_slice(&pending.canonical_request)?;
-        if request.expected_accepted_step_count != pending.expected_accepted_step_count
+        if continuation_prefix(
+            local
+                .last_observed_resource
+                .as_ref()
+                .ok_or_else(|| Error::Protocol("missing continuation basis".into()))?,
+        )? != pending.expected_accepted_step_count
             || arkret_canonical::canonical_json_bytes(&request)? != pending.canonical_request
         {
             return Err(Error::Protocol(

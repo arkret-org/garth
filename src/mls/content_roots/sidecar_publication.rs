@@ -42,7 +42,6 @@ pub fn seal_sidecar_root(
         producer,
         controller,
         at,
-        "content_epoch_root",
         prepared.series_id.clone(),
         prepared.series_sequence,
         prepared
@@ -79,7 +78,6 @@ pub fn seal_sidecar_capture_segment(
         producer,
         controller,
         at,
-        "call_capture_segment_key",
         prepared.series_id.clone(),
         prepared.series_sequence,
         prepared
@@ -99,7 +97,6 @@ fn deposit_draft(
     producer: &ContentEndpoint,
     controller: &AccountId,
     at: DateTime<Utc>,
-    subdomain: &str,
     series_id: arkret_wire::BackupSeriesId,
     series_sequence: u64,
     supersedes: Option<(arkret_wire::BackupId, arkret_wire::Hash)>,
@@ -138,7 +135,7 @@ fn deposit_draft(
         recipient_key_ref: recipient.key_agreement_ref.to_string(),
         recovery_policy_ref,
         domain_separation: KeyBackupDomainSeparation {
-            subdomain: subdomain.into(),
+            subdomain: "key_backup".into(),
             aead_aad_extensions: Default::default(),
         },
         series_id,

@@ -117,7 +117,7 @@ mod tests {
         let chat = StrandId::new(format!("ak:strand:{token}")).unwrap();
         let topic = SpaceId::new(format!("ak:space:{token}")).unwrap();
         let value = json!({"id":chat,"schema":"ak.schema.strand.v1","realm_id":realm,
-            "tracks":{"discussion":{"is_primary":true,"enabled":true}}, "state":"active",
+            "tracks":{"discussion":{"primary":true,"enabled":true}}, "state":"active",
             "created_by":{"kind":"account","account_id":{"principal_id":"ak:did_core:web:alice.example","station_id":"ak:did_core:web:station.example"}},
             "created_at":"2026-10-04T00:00:00.000Z", "topic":{"space_id":topic,"rank":"a0"}});
         let rows = vec![current(

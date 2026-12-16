@@ -88,7 +88,7 @@ pub fn personal_sidecar_create(
             "genesis_salt":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","trust_domain":"ak:trust_domain:station.example",
             "security_class":"standard","governance_station_id":controller.station_id,
             "initial_join_rule":"closed","initial_history_access":"since_join","initial_discoverability":"invite_only",
-            "initial_encryption_backup_strategy":"ak.encryption_backup.epoch_content_roots.v1","encryption_mode":"plaintext_allowed"}}),
+            "initial_encryption_backup_policy":"ak.encryption_backup.epoch_content_roots.v1","encryption_mode":"plaintext_allowed"}}),
     );
     create.scope_ref = ScopeRef::RealmGenesis;
     create.actor_id = ActorId::account(controller.clone());
@@ -106,6 +106,10 @@ pub fn personal_sidecar_create(
     .unwrap();
     let create = create.into_event();
     let fact = arkret_models_collaboration::authority_commit::AccountDeviceHistoricalSignerFact {
+        endpoint_auth_bundle_id: crate::test_fixtures::anchor()
+            .endpoint_auth_bundle
+            .endpoint_auth_bundle_id
+            .clone(),
         event_id: create.event_id.clone(),
         actor: create.actor_id.clone(),
         device_id: device_id(),
@@ -168,7 +172,6 @@ pub fn genesis_payload(seed: u8, realm: RealmId) -> Value {
             realm, None, 0, 0, 0,
         )
         .unwrap(),
-        created_at: at(0),
     };
     serde_json::to_value(payload).unwrap()
 }
@@ -199,4 +202,26 @@ pub fn detached_signature(_context: DetachedSignatureContext) -> DetachedObjectS
         created_at: at(1),
         signature: Base64UrlString::new("AA").unwrap(),
     }
+}
+
+pub fn anchor() -> &'static arkret_test_kit::pcr_genesis::HumanPcrOriginalsFixture {
+    use arkret_test_kit::pcr_genesis::{HumanPcrFixtureInput, HumanPcrOriginalsFixture};
+    static VALUE: std::sync::LazyLock<HumanPcrOriginalsFixture> = std::sync::LazyLock::new(|| {
+        HumanPcrOriginalsFixture::webvh(HumanPcrFixtureInput {
+            station_id: &"ak:did_core:web:station.example".parse().unwrap(),
+            endpoint: &url::Url::parse("https://principal.example/").unwrap(),
+            root_seed: [7; 32],
+            next_root_seed: [8; 32],
+            device_seed: [41; 32],
+            device_hpke_private_key: [51; 32],
+            device_id: crate::test_fixtures::device_id(),
+            genesis_salt: arkret_wire::GenesisSalt::new(arkret_canonical::base64url_encode(
+                [61; 32],
+            ))
+            .unwrap(),
+            created_at: crate::test_fixtures::at(0),
+        })
+        .unwrap()
+    });
+    &VALUE
 }

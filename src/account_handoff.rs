@@ -11,7 +11,6 @@ use arkret_models_collaboration::account_operations::{
 };
 use arkret_models_identity::{
     AccountHandoffBinding, AccountHandoffRequestBody, AccountHandoffResponseBody,
-    IdentityBindingChallengeRequestBody, IdentityBindingChallengeResponseBody,
     IdentityBindingPurpose, IdentityCreationCommandKind, IdentityCreationControlProofKind,
     IdentityCreationGoal, IdentityCreationLease, IdentityCreationLeaseState,
     IdentityCreationLocalArtifactKind, IdentityCreationRecoveryKeyState,
@@ -451,9 +450,7 @@ pub fn reconcile_identity_creation(
     let discard = stored.difference(&keep_set).copied().collect::<Vec<_>>();
     let missing = required.difference(&keep_set).copied().collect::<Vec<_>>();
 
-    use IdentityCreationCommandKind::{
-        ConfirmAbandonment, IssueIdentityBindingChallenge, SubmitRegistration,
-    };
+    use IdentityCreationCommandKind::{ConfirmAbandonment, SubmitRegistration};
     use IdentityCreationGoal::{AbandonProvisionalIdentity, CompleteIdentity};
     use IdentityCreationLeaseState::{
         AccountBound, Active, Completed, DidPublished, PcrAccepted, Reserved,
@@ -481,18 +478,12 @@ pub fn reconcile_identity_creation(
                 IdentityCreationNextStep::Collect(RegistrationCheckpoint)
             } else {
                 match lease.state {
-                    Reserved if keep_set.contains(&PreparedRegistrationRequest) => {
-                        IdentityCreationNextStep::Execute(SubmitRegistration)
-                    }
-                    Active | Reserved => {
-                        IdentityCreationNextStep::Execute(IssueIdentityBindingChallenge)
-                    }
                     DidPublished | PcrAccepted | AccountBound
                         if !keep_set.contains(&PreparedRegistrationRequest) =>
                     {
                         IdentityCreationNextStep::Collect(PreparedRegistrationRequest)
                     }
-                    DidPublished | PcrAccepted | AccountBound => {
+                    Active | Reserved | DidPublished | PcrAccepted | AccountBound => {
                         IdentityCreationNextStep::Execute(SubmitRegistration)
                     }
                     Completed => unreachable!("completed state was handled before artifacts"),
@@ -570,48 +561,10 @@ pub fn oidc_account_handoff_request(
     Ok(unsigned.attach_signature(signature)?)
 }
 
-pub fn identity_binding_challenge_request(
-    request_id: RequestId,
-    lease: &IdentityCreationLease,
-    principal_registration_anchor: PrincipalRegistrationAnchor,
-    creation_events: &PcrGenesisUnit,
-    initial_session: &InitialSessionGrantIntent,
-) -> Result<IdentityBindingChallengeRequestBody> {
-    let reserved = ReservedIdentityCreation::from_anchor(principal_registration_anchor.clone())?;
-    if let Some(existing) = lease.reserved_identity.as_ref()
-        && existing != &reserved
-    {
-        return Err(protocol(
-            "identity-creation lease is already reserved for a different registration anchor",
-        ));
-    }
-    creation_events.validate_ordered_envelopes()?;
-    initial_session.validate()?;
-    let create = creation_events.create();
-    let authorize = creation_events.founding_authorize();
-    let did = principal_registration_anchor.did().clone();
-    let request = IdentityBindingChallengeRequestBody {
-        request_id,
-        identity_creation_lease_id: lease.identity_creation_lease_id.clone(),
-        lease_fence: lease.fence,
-        did,
-        principal_registration_anchor,
-        pcr_realm_id: create.require_realm_id()?,
-        realm_create_payload_digest: Hash::new(arkret_canonical::canonical_sha256(
-            &create.payload,
-        )?)?,
-        founding_authorize_payload_digest: Hash::new(arkret_canonical::canonical_sha256(
-            &authorize.payload,
-        )?)?,
-        initial_session_request_digest: initial_session.canonical_request_digest()?,
-    };
-    request.canonical_request_digest()?;
-    Ok(request)
-}
-
-/// Authenticated host context frozen with the challenge request, never UI state.
+/// Authenticated host context frozen with the registration intent, never UI state.
 #[derive(Clone, Debug)]
 pub struct IdentityCreationBindingContext {
+    pub evidence_created_at: chrono::DateTime<chrono::Utc>,
     pub account_subject: Hash,
     pub dpop_jkt: String,
     pub audience_id: DidCoreId,
@@ -619,19 +572,29 @@ pub struct IdentityCreationBindingContext {
     pub trust_domain: arkret_wire::TrustDomainId,
 }
 
-/// Reconstruct the closed proof from the frozen request and authenticated context.
-/// The response contributes only fresh challenge material and its lifetime.
+/// Bind the authorized lease, genesis unit and initial session directly.
 pub fn identity_creation_register_request(
-    challenge: &IdentityBindingChallengeResponseBody,
-    frozen_request: &IdentityBindingChallengeRequestBody,
+    lease: &IdentityCreationLease,
+    principal_registration_anchor: &PrincipalRegistrationAnchor,
     context: &IdentityCreationBindingContext,
     creation_events: PcrGenesisUnit,
     initial_session: InitialSessionGrantIntent,
     root_seed: &[u8; 32],
     display_name: Option<String>,
 ) -> Result<AccountRegisterRequestBody> {
-    frozen_request.canonical_request_digest()?;
-    let principal_registration_anchor = &frozen_request.principal_registration_anchor;
+    let reserved = ReservedIdentityCreation::from_anchor(principal_registration_anchor.clone())?;
+    if lease
+        .reserved_identity
+        .as_ref()
+        .is_some_and(|existing| existing != &reserved)
+        || context.evidence_created_at >= lease.expires_at
+    {
+        return Err(protocol(
+            "registration lease expired or reserved for another anchor",
+        ));
+    }
+    creation_events.validate_ordered_envelopes()?;
+    initial_session.validate()?;
     let validated =
         arkret_identity::validate_principal_registration_anchor(principal_registration_anchor)
             .map_err(|error| protocol(error.to_string()))?;
@@ -641,64 +604,45 @@ pub fn identity_creation_register_request(
             ..
         } => registration_did_operation.as_ref(),
     };
-    if challenge.request_id != frozen_request.request_id
-        || challenge.purpose != IdentityBindingPurpose::AccountBindingAndPcrGenesis
-        || challenge.challenge_id.is_empty()
-        || challenge.challenge.len() < 22
-        || challenge.expires_at <= challenge.issued_at
-        || challenge.expires_at - challenge.issued_at > chrono::Duration::seconds(300)
-        || initial_session.audience_id != context.audience_id
+    if initial_session.audience_id != context.audience_id
         || initial_session.session_public_key.thumbprint_sha256()? != context.dpop_jkt
-        || frozen_request.initial_session_request_digest
-            != initial_session.canonical_request_digest()?
-        || frozen_request.pcr_realm_id != creation_events.create().require_realm_id()?
-        || frozen_request.realm_create_payload_digest
-            != Hash::new(arkret_canonical::canonical_sha256(
-                &creation_events.create().payload,
-            )?)?
-        || frozen_request.founding_authorize_payload_digest
-            != Hash::new(arkret_canonical::canonical_sha256(
-                &creation_events.founding_authorize().payload,
-            )?)?
     {
         return Err(protocol(
-            "identity-binding challenge or submission does not match its frozen context",
+            "initial session differs from the authenticated registration context",
         ));
     }
     let registration_did_evidence_draft =
         arkret_signatures::webvh::sign_registration_did_evidence_draft(
             did_operation,
-            challenge.issued_at,
+            context.evidence_created_at,
             root_seed,
         )
         .map_err(|error| protocol(error.to_string()))?;
     let unsigned_control_proof =
         UnsignedIdentityCreationControlProof::new(UnsignedIdentityCreationControlProofBody {
             proof_kind: IdentityCreationControlProofKind::DidWebvhInceptionUpdateKey,
-            challenge_id: challenge.challenge_id.clone(),
-            challenge: challenge.challenge.clone(),
-            purpose: challenge.purpose,
+            purpose: IdentityBindingPurpose::AccountBindingAndPcrGenesis,
             account_subject: context.account_subject.clone(),
             principal_id: validated.principal_id.clone(),
             did: validated.did.clone(),
             registration_anchor_digest: validated.registration_anchor_digest,
             did_version_id: validated.did_version_id,
             control_key_digest: validated.control_key_digest,
-            pcr_realm_id: frozen_request.pcr_realm_id.clone(),
-            realm_create_payload_digest: frozen_request.realm_create_payload_digest.clone(),
-            founding_authorize_payload_digest: frozen_request
-                .founding_authorize_payload_digest
-                .clone(),
-            initial_session_request_digest: frozen_request.initial_session_request_digest.clone(),
+            pcr_realm_id: creation_events.create().require_realm_id()?,
+            realm_create_payload_digest: Hash::new(arkret_canonical::canonical_sha256(
+                &creation_events.create().payload,
+            )?)?,
+            founding_authorize_payload_digest: Hash::new(arkret_canonical::canonical_sha256(
+                &creation_events.founding_authorize().payload,
+            )?)?,
+            initial_session_request_digest: initial_session.canonical_request_digest()?,
             genesis_unit_kinds: arkret_models_identity::PCR_GENESIS_UNIT_KINDS,
-            identity_creation_lease_id: frozen_request.identity_creation_lease_id.clone(),
-            lease_fence: frozen_request.lease_fence,
+            identity_creation_lease_id: lease.identity_creation_lease_id.clone(),
+            lease_fence: lease.fence,
             dpop_jkt: context.dpop_jkt.clone(),
             audience_id: context.audience_id.clone(),
             origin: context.origin.clone(),
             trust_domain: context.trust_domain.clone(),
-            issued_at: challenge.issued_at,
-            expires_at: challenge.expires_at,
             verification_key_multibase: validated.root_public_key_multibase,
             signature_algorithm: DetachedSignatureAlgorithm::Ed25519,
         })?;
@@ -714,8 +658,8 @@ pub fn identity_creation_register_request(
         display_name,
         proof: None,
         identity_creation: Some(IdentityCreationRegistration {
-            identity_creation_lease_id: frozen_request.identity_creation_lease_id.clone(),
-            lease_fence: frozen_request.lease_fence,
+            identity_creation_lease_id: lease.identity_creation_lease_id.clone(),
+            lease_fence: lease.fence,
             did: validated.did.clone(),
             principal_registration_anchor: principal_registration_anchor.clone(),
             registration_did_evidence_draft,
@@ -1290,9 +1234,7 @@ mod tests {
 
         assert_eq!(
             plan.next_step,
-            IdentityCreationNextStep::Execute(
-                IdentityCreationCommandKind::IssueIdentityBindingChallenge
-            )
+            IdentityCreationNextStep::Execute(IdentityCreationCommandKind::SubmitRegistration)
         );
         assert!(plan.missing_artifacts.is_empty());
     }
@@ -1318,11 +1260,7 @@ mod tests {
             .unwrap();
             assert_eq!(
                 plan.next_step,
-                IdentityCreationNextStep::Execute(if prepared_is_valid {
-                    IdentityCreationCommandKind::SubmitRegistration
-                } else {
-                    IdentityCreationCommandKind::IssueIdentityBindingChallenge
-                })
+                IdentityCreationNextStep::Execute(IdentityCreationCommandKind::SubmitRegistration)
             );
             assert_eq!(
                 plan.keep_artifacts.contains(&PreparedRegistrationRequest),

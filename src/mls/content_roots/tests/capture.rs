@@ -22,7 +22,7 @@ fn summary(backup: &KeyBackup) -> KeyBackupSummary {
         "backup_version":backup.backup_version,"series_id":backup.series_id,"series_sequence":backup.series_sequence,
         "created_at":arkret_canonical::format_timestamp_canonical(backup.created_at),
         "ciphertext_digest":backup.ciphertext_digest, "contents":backup.contents,
-        "encryption":{"recipient_method":backup.encryption.recipient_method,
+        "encryption":{"recipient_kind":backup.encryption.recipient_method,
                       "recipient_key_ref":backup.encryption.recipient_key_ref}
     })).unwrap()
 }
@@ -59,6 +59,12 @@ async fn owner_recovers_signed_recording_and_transcript_after_agent_and_owner_ro
     let entries = data["sidecar_capture_deposits"].as_array().unwrap();
     assert_eq!(entries.len(), 2);
     for (i, sample) in entries.iter().enumerate() {
+        let parsed: KeyBackup = serde_json::from_value(sample["response"]["backup"].clone())
+            .expect("parse original compact backup");
+        assert_eq!(
+            serde_json::to_value(parsed).unwrap(),
+            sample["response"]["backup"]
+        );
         let response: KeysBackupsUnlockResponseBody =
             serde_json::from_value(sample["response"].clone()).unwrap();
         let KeysBackupsUnlockResponseBody::Sidecar(receipt) = &response else {

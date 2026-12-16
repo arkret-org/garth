@@ -196,7 +196,7 @@ pub fn validate_floor_product_rows(
                                     "controller_actor_id": genesis_actor,
                                     "controller_epoch": 0,
                                     "authority_generation": "0",
-                        "authority_event_ref": realm_id.event_id(),
+                        "authority_event_id": realm_id.event_id(),
                                 })
                 {
                     return Err(protocol(
@@ -361,12 +361,17 @@ pub fn validate_floor_product_rows(
             CurrentSelector::Relation {
                 primary_conflict_domain,
             } => {
-                let relation: arkret_wire::relation::Relation =
-                    closed_current_value(value, "relation")?;
-                relation
-                    .validate_current_for_domain(realm_id, primary_conflict_domain)
-                    .map_err(protocol)?;
-                if relation.effective_scope.as_ref() != Some(&realm_stream.scope_ref()) {
+                let relation = arkret_wire::relation::Relation::from_current_value(
+                    value,
+                    realm_id,
+                    primary_conflict_domain,
+                )
+                .map_err(protocol)?;
+                if relation
+                    .effective_scope
+                    .as_ref()
+                    .is_some_and(|scope| scope != &realm_stream.scope_ref())
+                {
                     return Err(protocol(
                         "Relation projection differs from its signed Realm stream",
                     ));
@@ -615,9 +620,9 @@ pub fn validate_floor_product_rows(
                 let binding: arkret_models_collaboration::events_payloads::direct_conversation::DirectConversationBindingCurrentValue =
                     closed_current_value(value, "direct_conversation_binding")?;
                 binding.validate().map_err(protocol)?;
-                if &binding.binding.pair_key != pair_key || binding.binding.realm_id != *realm_id {
+                if &binding.binding.pair_key != pair_key {
                     return Err(protocol(
-                        "signed Direct Conversation binding names another pair or Realm",
+                        "signed Direct Conversation binding names another pair",
                     ));
                 }
                 bindings.push(pair_key.clone());
@@ -1145,7 +1150,7 @@ mod tests {
             CurrentState::Value {
                 selector: CurrentSelector::RealmAuthorityRoot,
                 revision: origin.clone(),
-                value: json!({"controller_actor_id":actor,"controller_epoch":0,"authority_generation":"0","authority_event_ref":realm.event_id()}),
+                value: json!({"controller_actor_id":actor,"controller_epoch":0,"authority_generation":"0","authority_event_id":realm.event_id()}),
             },
             CurrentState::Value {
                 selector: CurrentSelector::Policy {
@@ -1400,7 +1405,7 @@ mod tests {
         package.requested_scopes = vec!["ak.message.create".into()];
         package.endpoint_policy.endpoints.push(AppletEndpointEntry {
             method: AppletEndpointMethod::Post,
-            path: "/_arkret/edge/applet/transactions".into(),
+            path: "/_arkret/edge/applets/transactions".into(),
             authentication_kind: Some(AppletEndpointAuth::WebhookSignature),
             description: None,
             extra: Default::default(),
