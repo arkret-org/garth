@@ -562,6 +562,19 @@ impl QueuedSubmission {
 
     pub fn apply_self_outcome(&mut self, outcome: SelfAuthoritySubmitResponseBody) -> Result<()> {
         outcome.validate_for_request(&self.request)?;
+        if let SubmissionState::UnitCommitted { outcome: previous } = &self.state
+            && let (
+                SelfAuthoritySubmitResponseBody::DirectConversationFounding(first),
+                SelfAuthoritySubmitResponseBody::DirectConversationFounding(replay),
+            ) = (previous.as_ref(), &outcome)
+        {
+            if first.commits != replay.commits {
+                return Err(Error::Protocol(
+                    "Direct founding replay changed a frozen StreamCommit".into(),
+                ));
+            }
+            return Ok(());
+        }
         if let (
             SelfAuthoritySubmitRequestBody::OrdinaryRealmBootstrap(unit),
             SelfAuthoritySubmitResponseBody::OrdinaryRealmBootstrap(accepted),

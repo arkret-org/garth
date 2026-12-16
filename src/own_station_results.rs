@@ -2034,6 +2034,8 @@ fn agent_pcr_genesis_original(
             "bound Agent PCR genesis differs from its exact authenticated self source",
         ));
     }
+    arkret_signatures::agent::verify_agent_genesis_birth(event)
+        .map_err(|error| protocol(&format!("Agent genesis birth proof: {error}")))?;
     Ok(OriginalSource::BoundSelfAgentPcrGenesis)
 }
 
