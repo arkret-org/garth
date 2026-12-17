@@ -276,7 +276,6 @@ fn native_client_materials_for_station(
         effective_scope: ScopeRef::Realm {
             realm_id: original.event.realm_id().unwrap(),
         },
-        nonce: arkret_canonical::base64url_encode([125; 16]),
     };
     let snapshot = OwnStationDeviceSnapshot::new(
         binding,
