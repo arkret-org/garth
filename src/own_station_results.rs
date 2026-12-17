@@ -1396,6 +1396,24 @@ fn verify_original_signer(
                         "exact historical producer signing key is unavailable",
                     ));
                 };
+                if matches!(
+                    original.selector,
+                    SignerKeyQuerySelector::HistoricalEvent {
+                        sender: HistoricalSignerKeyQuerySender::Agent { .. }
+                    }
+                ) && let Some(digest) = &full.commit.producer_signer_fact_digest
+                    && crate::historical_agent_keys::agent_fact_digest(
+                        event,
+                        full.commit.committed_at,
+                        resolution,
+                    )
+                    .as_ref()
+                        != Some(digest)
+                {
+                    return Err(protocol(
+                        "Agent signer differs from original Commit fact digest",
+                    ));
+                }
                 // accepted_at belongs to authorization_ref, not the target Event's Commit.
                 if matches!(
                     original.source,
@@ -1522,6 +1540,14 @@ pub async fn verify_pairing_original(
     expected: &EventId,
     row: &CommittedEventView,
 ) -> Result<()> {
+    let client = client
+        .own_station_result_client()?
+        .ok_or_else(|| protocol("pairing requires an authenticated own Station session"))?;
+    if client.session()?.account_id() != account {
+        return Err(protocol(
+            "pairing account differs from the authenticated session",
+        ));
+    }
     let original = prepare_original(row, OriginalSource::HumanPcrHistory)?
         .ok_or_else(|| protocol("pairing requires a disclosed original"))?;
     let full = original.full;
@@ -1554,7 +1580,8 @@ pub async fn verify_pairing_original(
             direction: StreamScanDirection::Before(Some(before)),
             limit: 1,
         })
-        .await?;
+        .await?
+        .into_value()?;
     if page.committed_events.as_slice() != std::slice::from_ref(row) {
         return Err(protocol("pairing GET differs from accepted PCR original"));
     }
@@ -1566,7 +1593,7 @@ pub async fn verify_pairing_original(
         recipient_actor_id: None,
         queries: vec![original.selector.clone()],
     };
-    let outcome = client.signer_keys_query(&request).await?;
+    let outcome = client.signer_keys_query(&request).await?.into_value()?;
     outcome
         .validate_for_request(&request)
         .map_err(|e| protocol(&e.to_string()))?;
@@ -1580,6 +1607,7 @@ pub async fn verify_pairing_original(
         &crate::endpoint_auth::retained_pins(store, account)?,
     )?;
     verify_original_signer(&original, resolution)?;
+    client.check_session()?;
     Ok(())
 }
 
@@ -1679,12 +1707,10 @@ async fn verify_prepared_originals(
             .map_err(|error| protocol(&error.to_string()))?;
         client.check_read_source()?;
         let end = after + request.queries.len();
-        for original in &originals[after..end] {
-            let resolution = outcome
-                .resolutions
-                .iter()
-                .find(|resolution| resolution.selector() == &original.selector)
-                .ok_or_else(|| protocol("exact historical signer result is missing"))?;
+        for (original, resolution) in originals[after..end].iter().zip(&outcome.resolutions) {
+            if resolution.selector() != &original.selector {
+                return Err(protocol("historical signer response reordered"));
+            }
             crate::endpoint_auth::historical_signer(
                 resolution,
                 &outcome.endpoint_auth_bundles,

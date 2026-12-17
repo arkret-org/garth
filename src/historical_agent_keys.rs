@@ -1,11 +1,11 @@
 //! Exact historical Agent signer resolution over accepted host candidates.
 //! Current keys never substitute for a committed Event's historical method.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
 use arkret_models_identity::signer_key_operations::{
-    HistoricalSignerKeyQuerySender, SignerKeyQuerySelector, SignerKeyResolution,
-    SignerKeysQueryRequestBody,
+    HistoricalSignerKeyQuerySender, MAX_SIGNER_KEY_QUERIES, SignerKeyQuerySelector,
+    SignerKeyResolution, SignerKeysQueryRequestBody,
 };
 use arkret_signatures::PublicKeyMaterial;
 use arkret_wire::{AccountId, ActorId, Did, DidCoreId, DidUrl, StreamRef};
@@ -22,7 +22,7 @@ pub trait HistoricalAgentKeyPort: crate::MaybeSendSync {
         &self,
         recipient: &AccountId,
         generation: u64,
-        entry: CachedHistoricalAgentSignerKey,
+        entries: Vec<CachedHistoricalAgentSignerKey>,
     ) -> std::result::Result<bool, String>;
 }
 
@@ -44,7 +44,7 @@ pub async fn resolve_historical_agent_keys(
     let generation = port.generation();
     let mut pending_by_stream = BTreeMap::<StreamRef, Vec<EventAgentSelector>>::new();
     for candidate in port.candidates() {
-        if pending_by_stream.values().map(Vec::len).sum::<usize>() >= 64 {
+        if pending_by_stream.values().map(Vec::len).sum::<usize>() >= MAX_SIGNER_KEY_QUERIES {
             break;
         }
         if !candidate.authority_chain_verified || candidate.recipient_account_id != recipient {
@@ -77,8 +77,25 @@ pub async fn resolve_historical_agent_keys(
                 .push(selector);
         }
     }
-    for (stream_ref, pending) in pending_by_stream {
-        let request = SignerKeysQueryRequestBody {
+    if pending_by_stream.is_empty() {
+        return report;
+    }
+    let own = match http.own_station_result_client() {
+        Ok(Some(client)) => client,
+        Ok(None) => {
+            report
+                .errors
+                .push("historical signer query requires authenticated own-Station session".into());
+            return report;
+        }
+        Err(error) => {
+            report.errors.push(error.to_string());
+            return report;
+        }
+    };
+    let mut batches = pending_by_stream.into_iter().collect::<VecDeque<_>>();
+    'batches: while let Some((stream_ref, mut pending)) = batches.pop_front() {
+        let mut request = SignerKeysQueryRequestBody {
             known_endpoint_bundle_ids: Vec::new(),
             request_id: arkret_wire::RequestId::new_v7_at(
                 clock.now().timestamp_millis().max(0) as u64
@@ -88,28 +105,63 @@ pub async fn resolve_historical_agent_keys(
             recipient_actor_id: None,
             queries: pending.iter().map(query_selector).collect(),
         };
-        let outcome = match http.signer_keys_query(&request).await {
+        // A long historical selector may exceed the byte budget before the
+        // count bound. Split before freezing the request. Duplicates retain
+        // their own slots, and the suffix always gets a fresh request ID.
+        while pending.len() > 1 {
+            let size = match arkret_canonical::canonical_json_bytes(&request) {
+                Ok(bytes) => bytes.len(),
+                Err(error) => {
+                    report.errors.push(error.to_string());
+                    continue 'batches;
+                }
+            };
+            if size <= arkret_models_identity::agent_signer_state::SELF_SIGNER_REQUEST_MAX_BYTES {
+                break;
+            }
+            let suffix = pending.split_off(pending.len() / 2);
+            request.queries.truncate(pending.len());
+            batches.push_front((request.stream_ref.clone(), suffix));
+        }
+        let outcome = match own
+            .signer_keys_query(&request)
+            .await
+            .and_then(|bound| bound.into_value())
+        {
             Ok(outcome) => outcome,
             Err(error) => {
                 report.errors.push(error.to_string());
                 continue;
             }
         };
-        for result in outcome.resolutions {
+        if let Err(error) = outcome.validate_for_request(&request) {
+            report.errors.push(error.to_string());
+            continue;
+        }
+        // Each slot is authenticated against that original, before any part
+        // of the batch becomes visible. Unavailable consumes exactly one slot.
+        let mut staged = Vec::new();
+        for (selected, result) in pending.iter().zip(outcome.resolutions) {
+            if result.selector() != &query_selector(selected) {
+                report
+                    .errors
+                    .push("historical signer response reordered".into());
+                continue 'batches;
+            }
+            if matches!(result, SignerKeyResolution::Unavailable { .. }) {
+                continue;
+            }
             let SignerKeyResolution::HistoricalResolved {
-                selector,
                 key,
                 accepted_at,
                 endpoint_auth_bundle_id,
+                ..
             } = result
             else {
-                continue;
-            };
-            let Some(selected) = pending
-                .iter()
-                .find(|candidate| query_selector(candidate) == selector)
-            else {
-                continue;
+                report
+                    .errors
+                    .push("historical signer response mode mismatch".into());
+                continue 'batches;
             };
             let Some(bundle) = outcome
                 .endpoint_auth_bundles
@@ -119,7 +171,7 @@ pub async fn resolve_historical_agent_keys(
                 report
                     .errors
                     .push("historical endpoint authorization missing".into());
-                continue;
+                continue 'batches;
             };
             let entry = CachedHistoricalAgentSignerKey {
                 endpoint_auth_bundle: Some(bundle.clone()),
@@ -136,15 +188,22 @@ pub async fn resolve_historical_agent_keys(
                 governance_generation: key.governance_generation,
                 cached_at_unix_ms: clock.now().timestamp_millis().max(0) as u64,
             };
-            let Some(public_key) =
-                historical_key(&entry, selected, &recipient, |owner| port.owner_pins(owner))
-            else {
-                continue;
-            };
-            if !verify_event_producer(selected, &public_key) {
-                continue;
+            if !historical_key(&entry, selected, &recipient, |owner| port.owner_pins(owner))
+                .is_some_and(|key| verify_event_producer(selected, &key))
+            {
+                report
+                    .errors
+                    .push("historical signer differs from original producer".into());
+                continue 'batches;
             }
-            match port.store_if_current(&recipient, generation, entry) {
+            staged.push(entry);
+        }
+        if let Err(error) = own.check_session() {
+            report.errors.push(error.to_string());
+            break;
+        }
+        if !staged.is_empty() {
+            match port.store_if_current(&recipient, generation, staged) {
                 Ok(changed) => report.changed |= changed,
                 Err(error) => report.errors.push(error),
             }
@@ -163,6 +222,8 @@ pub struct HistoricalAgentEventCandidate {
     /// Re-index older rows from their authenticated Commit before using them.
     #[serde(default)]
     pub committed_at: Option<chrono::DateTime<chrono::Utc>>,
+    #[serde(default)]
+    pub producer_signer_fact_digest: Option<arkret_wire::Hash>,
     pub recipient_account_id: arkret_wire::AccountId,
     pub stream_ref: arkret_wire::StreamRef,
     pub target_ref: arkret_wire::CommittedEventRef,
@@ -196,6 +257,7 @@ pub struct CachedHistoricalAgentSignerKey {
 
 #[derive(Clone)]
 pub struct EventAgentSelector {
+    pub producer_signer_fact_digest: Option<arkret_wire::Hash>,
     pub committed_at: chrono::DateTime<chrono::Utc>,
     pub accepted_event: arkret_wire::Event,
     pub stream_ref: StreamRef,
@@ -216,6 +278,39 @@ pub fn query_selector(selector: &EventAgentSelector) -> SignerKeyQuerySelector {
             ),
         },
     }
+}
+
+/// An Agent recovery handshake commits the AgentRuntime fact at the
+/// handshake Commit's time. The historical key itself has a separate grant
+/// acceptance time and cannot substitute for this coordinate.
+pub(crate) fn agent_fact_digest(
+    event: &arkret_wire::Event,
+    committed_at: chrono::DateTime<chrono::Utc>,
+    resolution: &SignerKeyResolution,
+) -> Option<arkret_wire::Hash> {
+    use arkret_models_collaboration::authority_commit::{
+        AgentRuntimeHistoricalSignerFact, AgentRuntimeHistoricalSignerFactKind,
+    };
+    let SignerKeyResolution::HistoricalResolved {
+        key,
+        endpoint_auth_bundle_id,
+        ..
+    } = resolution
+    else {
+        return None;
+    };
+    AgentRuntimeHistoricalSignerFact {
+        endpoint_auth_bundle_id: endpoint_auth_bundle_id.clone(),
+        kind: AgentRuntimeHistoricalSignerFactKind::AgentRuntime,
+        event_ref: event.event_id.clone(),
+        actor_id: event.actual_signer().clone(),
+        verification_method: event.producer_proof.as_ref()?.verification_method.clone(),
+        public_key_base64url: key.public_key_base64url.to_string(),
+        authorization_event_ref: key.authorization_ref.event_id.clone(),
+        accepted_at: committed_at,
+    }
+    .digest()
+    .ok()
 }
 
 pub fn historical_key(
@@ -248,6 +343,12 @@ pub fn historical_key(
         },
     };
     row.validate_for_stream(&entry.stream_ref).ok()?;
+    if let Some(expected) = &selector.producer_signer_fact_digest
+        && agent_fact_digest(&selector.accepted_event, selector.committed_at, &row).as_ref()
+            != Some(expected)
+    {
+        return None;
+    }
     crate::endpoint_auth::historical_signer(
         &row,
         std::slice::from_ref(bundle),
@@ -335,6 +436,7 @@ pub fn did_from_method_for_actor(method: &DidUrl, actor_id: &DidCoreId) -> Optio
 }
 
 pub fn selector_from_committed_event(
+    producer_signer_fact_digest: Option<arkret_wire::Hash>,
     committed_at: chrono::DateTime<chrono::Utc>,
     event: arkret_wire::Event,
     target_ref: arkret_wire::CommittedEventRef,
@@ -351,6 +453,7 @@ pub fn selector_from_committed_event(
         .validate_proof_bindings_with_digest_suite(suite)
         .ok()?;
     Some(EventAgentSelector {
+        producer_signer_fact_digest,
         committed_at,
         accepted_event: event.clone(),
         stream_ref,
@@ -375,6 +478,7 @@ pub fn selector_from_candidate(
         return None;
     }
     let selector = selector_from_committed_event(
+        candidate.producer_signer_fact_digest.clone(),
         candidate.committed_at?,
         event.clone(),
         candidate.target_ref.clone(),
