@@ -5,7 +5,7 @@ use arkret_http_client::own_station_results::{
 };
 use arkret_models_collaboration::call_invitation::CallInvitationEnvelope;
 use arkret_models_collaboration::consent_operations::{
-    ConsentCurrentReadRequestBody, ConsentCurrentReadResponseBody,
+    ConsentCurrentReadRequestBody, SelfConsentCurrentReadResponseBody,
 };
 use arkret_wire::{AccountId, ActorId, CommitStreamHead, RealmId};
 use chrono::{DateTime, Utc};
@@ -16,7 +16,7 @@ use crate::{Error, Result};
 /// precisely one product attempt. It cannot be cloned into an admission cache.
 pub struct HolderCallConsent {
     response:
-        BoundOwnStationResponse<ConsentCurrentReadRequestBody, ConsentCurrentReadResponseBody>,
+        BoundOwnStationResponse<ConsentCurrentReadRequestBody, SelfConsentCurrentReadResponseBody>,
     invitation: CallInvitationEnvelope,
     authority_generation: u64,
 }
@@ -26,17 +26,17 @@ fn invalid(message: &str) -> Error {
 }
 
 fn check_heads(
-    snapshot: &ConsentCurrentReadResponseBody,
+    snapshot: &SelfConsentCurrentReadResponseBody,
     generation: Option<u64>,
     known: &[CommitStreamHead],
 ) -> Result<()> {
-    if generation.is_some_and(|generation| generation > snapshot.governance_generation) {
+    if generation.is_some_and(|generation| generation > snapshot.governance_generation()) {
         return Err(invalid(
             "holder Consent current read rolls back authority generation",
         ));
     }
     for previous in known {
-        let current = &snapshot.effective_stream_head;
+        let current = snapshot.effective_stream_head();
         if current.stream_ref != previous.stream_ref {
             continue;
         }
@@ -47,6 +47,30 @@ fn check_heads(
             return Err(invalid(
                 "holder Consent current read rolls back a known current cut",
             ));
+        }
+    }
+    Ok(())
+}
+
+fn validate_snapshot(
+    snapshot: &SelfConsentCurrentReadResponseBody,
+    request: &ConsentCurrentReadRequestBody,
+    generation: u64,
+    now: DateTime<Utc>,
+) -> Result<()> {
+    if snapshot.governance_generation() != generation {
+        return Err(invalid(
+            "holder Consent current differs from its anchored authority generation",
+        ));
+    }
+    // The SDK selects and verifies the branch using the trusted authority before
+    // the request. This match only rechecks the already bound result at consumption.
+    match snapshot {
+        SelfConsentCurrentReadResponseBody::Signed(signed) => {
+            signed.validate_for_request(request, generation, now)?
+        }
+        SelfConsentCurrentReadResponseBody::HumanSelf(human) => {
+            human.validate_for_request(request, now)?
         }
     }
     Ok(())
@@ -78,15 +102,17 @@ pub async fn read_holder_call_consent(
         audience_actor_id: ActorId::service(holder.station_id.clone()),
         nonce,
     };
-    let response = client.consent_current(&request, pcr, authority).await?;
+    let response = client
+        .consent_current_self(&request, pcr, authority)
+        .await?;
     if response.session().account_id() != holder {
         return Err(invalid(
             "call Consent response belongs to another authenticated account",
         ));
     }
     let snapshot = response.value()?;
-    snapshot.validate_for_request(&request, authority.generation(), Utc::now())?;
-    if &snapshot.realm_id != pcr {
+    validate_snapshot(snapshot, &request, authority.generation(), Utc::now())?;
+    if snapshot.realm_id() != pcr {
         return Err(invalid(
             "Consent current read belongs to another holder PCR",
         ));
@@ -103,7 +129,7 @@ pub async fn read_holder_call_consent(
 impl HolderCallConsent {
     pub fn source(
         &self,
-    ) -> &BoundOwnStationResponse<ConsentCurrentReadRequestBody, ConsentCurrentReadResponseBody>
+    ) -> &BoundOwnStationResponse<ConsentCurrentReadRequestBody, SelfConsentCurrentReadResponseBody>
     {
         &self.response
     }
@@ -121,16 +147,26 @@ impl HolderCallConsent {
         now: DateTime<Utc>,
     ) -> Result<bool> {
         let snapshot = self.response.value()?;
-        snapshot.validate_for_request(self.response.request(), self.authority_generation, now)?;
+        validate_snapshot(
+            snapshot,
+            self.response.request(),
+            self.authority_generation,
+            now,
+        )?;
         check_heads(snapshot, current_generation, current_heads)?;
         if self.invitation.expires_at <= now {
             return Ok(false);
         }
+        let request = self.response.request();
+        let scope = self.invitation.media.consent_scope();
         Ok(self.invitation.media.is_nonempty()
-            && snapshot.permits(
-                self.response.request(),
-                self.invitation.media.consent_scope(),
-                now,
-            ))
+            && match snapshot {
+                SelfConsentCurrentReadResponseBody::Signed(signed) => {
+                    signed.permits(request, scope, now)
+                }
+                SelfConsentCurrentReadResponseBody::HumanSelf(human) => {
+                    human.permits(request, scope, now)
+                }
+            })
     }
 }
