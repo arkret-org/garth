@@ -483,6 +483,25 @@ fn native_http_fixture(base: &str) -> NativeHttpFixture {
 
 type HttpTrace = Arc<Mutex<Vec<(String, Vec<u8>)>>>;
 
+fn read_backup_put(request_line: &str, body: &[u8]) -> KeyBackup {
+    let mut fields = request_line.split_whitespace();
+    assert_eq!(fields.next(), Some("PUT"));
+    let path = fields.next().expect("native backup PUT target");
+    let id = path
+        .strip_prefix("/_arkret/self/keys/backups/")
+        .expect("native backup PUT uses the registered path");
+    let id = arkret_wire::BackupId::new(id).expect("typed BackupId in the PUT path");
+    let raw: serde_json::Value = serde_json::from_slice(body).unwrap();
+    assert!(
+        raw.get("backup_id").is_none(),
+        "the protected path is the only source of backup_id"
+    );
+    serde_json::from_slice::<arkret_models_crypto::KeyBackupUpload>(body)
+        .unwrap()
+        .bind_path(id)
+        .unwrap()
+}
+
 fn serve_native_puts(
     listener: std::net::TcpListener,
     bodies: Vec<RealmActorBackupPutResponseBody>,
@@ -529,7 +548,9 @@ fn serve_native_puts(
                 assert!(read > 0);
                 bytes.extend_from_slice(&buffer[..read]);
             };
-            let header = String::from_utf8_lossy(&bytes[..end]).to_ascii_lowercase();
+            let raw_header = String::from_utf8_lossy(&bytes[..end]);
+            let request_line = raw_header.lines().next().unwrap().to_owned();
+            let header = raw_header.to_ascii_lowercase();
             assert!(header.starts_with("put /_arkret/self/keys/backups/"));
             assert!(!header.contains("authorization:"));
             assert!(header.contains("signature-input:"));
@@ -548,10 +569,10 @@ fn serve_native_puts(
                 assert!(read > 0);
                 bytes.extend_from_slice(&buffer[..read]);
             }
-            captured.lock().unwrap().push((
-                header.lines().next().unwrap().to_owned(),
-                bytes[end..end + length].to_vec(),
-            ));
+            captured
+                .lock()
+                .unwrap()
+                .push((request_line, bytes[end..end + length].to_vec()));
             if let Some(source) = &retire {
                 source.active.store(false, Ordering::SeqCst);
             }
@@ -646,14 +667,9 @@ async fn native_unknown_result_cold_retries_real_https_put_before_any_new_prepar
     {
         let trace = trace.lock().unwrap();
         assert_eq!(trace.len(), 2);
+        assert_eq!(trace[0].0, trace[1].0);
         assert_eq!(trace[0].1, trace[1].1);
-        assert!(
-            same_packet(
-                &serde_json::from_slice::<KeyBackup>(&trace[0].1).unwrap(),
-                &fixture.packet
-            )
-            .unwrap()
-        );
+        assert!(same_packet(&read_backup_put(&trace[0].0, &trace[0].1), &fixture.packet).unwrap());
     }
     fixture.source.active.store(false, Ordering::SeqCst);
     // A repaired history has no current refs/capability API, and remains cold

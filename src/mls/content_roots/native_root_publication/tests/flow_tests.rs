@@ -450,7 +450,7 @@ fn serve_flow_at_cut(
                 }
                 _ => {
                     assert!(line.starts_with("PUT /_arkret/self/keys/backups/"));
-                    signed_put_reply(&fixture, &serde_json::from_slice(body).unwrap())
+                    signed_put_reply(&fixture, &read_backup_put(&line, body))
                 }
             };
             let response = serde_json::to_vec(&response).unwrap();
@@ -539,7 +539,7 @@ async fn native_first_publication_uses_signed_current_input_real_https_and_sdk_h
             {
                 let trace = trace.lock().unwrap();
                 assert_eq!(trace.len(), 3);
-                let sent: KeyBackup = serde_json::from_slice(&trace[2].1).unwrap();
+                let sent = read_backup_put(&trace[2].0, &trace[2].1);
                 assert!(same_packet(outcome.original_packet().unwrap(), &sent).unwrap());
                 assert_ne!(
                     sent.authorization_binding.as_ref().unwrap().recovery_ref,
@@ -709,7 +709,8 @@ async fn historical_ack_requires_current_cut(change: &str) {
                 .0
                 .starts_with("POST /_arkret/self/realm-actors/material/resolve ")
         );
-        serde_json::from_slice(&requests.last().unwrap().1).unwrap()
+        let (line, body) = requests.last().unwrap();
+        read_backup_put(line, body)
     };
     assert_ne!(sent.backup_id, packet.backup_id);
     assert_eq!(sent.series_id, expected_input.active_series_id);
