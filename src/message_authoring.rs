@@ -836,6 +836,7 @@ mod tests {
             let failure = classify_message_authoring_error(&Error::Api {
                 status: 409,
                 error: Box::new(arkret_wire::Problem::new(code, 409, "failure")),
+                retry_after: None,
             });
             assert_eq!(failure.recovery(), recovery);
             match code {
@@ -891,6 +892,7 @@ mod tests {
                 409,
                 "precondition failed",
             )),
+            retry_after: None,
         };
         assert!(matches!(
             classify_message_authoring_error_with_revision(&error, &stale),
@@ -923,6 +925,7 @@ mod tests {
                 "failed_precondition",
                 arkret_wire::ReasonCode::EPOCH_UPDATE_REQUIRED,
             )),
+            retry_after: None,
         };
         assert_eq!(
             classify_message_authoring_error_with_revision(&epoch_pending, &stale).recovery(),
@@ -999,6 +1002,7 @@ mod tests {
                 "conflict",
                 arkret_wire::ReasonCode::MLS_GOVERNANCE_BINDING_STALE,
             )),
+            retry_after: None,
         });
         assert_eq!(failure.recovery(), MessageAuthoringRecovery::FailClosed);
     }
@@ -1012,6 +1016,7 @@ mod tests {
                 409,
                 "stale epoch",
             )),
+            retry_after: None,
         });
         assert_eq!(
             failure.recovery(),
@@ -1077,6 +1082,7 @@ mod tests {
         let failure = classify_message_authoring_error(&Error::Api {
             status: 409,
             error: Box::new(problem),
+            retry_after: None,
         });
         assert!(matches!(
             failure,
@@ -1099,6 +1105,7 @@ mod tests {
         let failure = classify_message_authoring_error(&Error::Api {
             status: 409,
             error: Box::new(wording),
+            retry_after: None,
         });
         assert_eq!(failure.recovery(), MessageAuthoringRecovery::FailClosed);
 
@@ -1110,6 +1117,7 @@ mod tests {
             classify_message_authoring_error(&Error::Api {
                 status: 409,
                 error: Box::new(misplaced),
+                retry_after: None,
             })
             .recovery(),
             MessageAuthoringRecovery::FailClosed
@@ -1142,6 +1150,7 @@ mod tests {
                 "failed_precondition",
                 arkret_wire::ReasonCode::MLS_ACTIVATION_REQUIRED,
             )),
+            retry_after: None,
         });
         assert!(matches!(
             failure,
@@ -1159,6 +1168,7 @@ mod tests {
             let failure = classify_message_authoring_error(&Error::Api {
                 status: 409,
                 error: Box::new(problem_with_reason("failed_precondition", reason)),
+                retry_after: None,
             });
             assert!(matches!(
                 failure,
@@ -1177,6 +1187,7 @@ mod tests {
                 classify_message_authoring_error(&Error::Api {
                     status: 409,
                     error: Box::new(problem_with_reason("failed_precondition", reason)),
+                    retry_after: None,
                 }),
                 MessageAuthoringFailure::PermissionRevoked { .. }
             ));
@@ -1191,6 +1202,7 @@ mod tests {
                 "failed_precondition",
                 "unknown_plaintext_wording",
             )),
+            retry_after: None,
         });
         assert!(matches!(
             unknown,
@@ -1210,6 +1222,7 @@ mod tests {
         let failure = classify_message_authoring_error(&Error::Api {
             status: 409,
             error: Box::new(problem),
+            retry_after: None,
         });
         assert!(matches!(
             failure,
@@ -1228,6 +1241,7 @@ mod tests {
         let failure = classify_message_authoring_error(&Error::Api {
             status: 503,
             error: Box::new(problem),
+            retry_after: None,
         });
         assert!(matches!(
             failure,

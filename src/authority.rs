@@ -747,7 +747,7 @@ impl<T: AuthorityTransport> AuthorityClient<T> {
         request: &AuthorityRealmAuthorityHandoffRequestBody,
         options: &ClientRequestOptions,
     ) -> Result<RealmAuthorityHandoff> {
-        request.validate_new_handoff()?;
+        request.validate_shape()?;
         let installed = self.transport.install_handoff(request, options).await?;
         installed.validate_shape()?;
         if installed != request.handoff {

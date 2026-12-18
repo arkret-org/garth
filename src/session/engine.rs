@@ -573,10 +573,9 @@ where
         let request = pending.request;
         let expected_dpop_jkt = pending.expected_dpop_jkt;
         let outcome = match self.transport.refresh_session_grant(request.clone()).await {
-            Err(Error::Api { status: 401, error })
-                if error.status == 401
-                    && error.code() == arkret_wire::ReasonCode::PROOF_INVALID =>
-            {
+            Err(Error::Api {
+                status: 401, error, ..
+            }) if error.status == 401 && error.code() == arkret_wire::ReasonCode::PROOF_INVALID => {
                 if self.state_lock().1 != current_epoch {
                     return Err(Error::OwnStationSessionChanged);
                 }
@@ -1366,6 +1365,7 @@ pub(super) mod tests {
                 401,
                 "proof rejected",
             )),
+            retry_after: None,
         };
         let transport =
             MockSessionTransport::with_refresh_responses(vec![Err(rejection()), Err(rejection())]);

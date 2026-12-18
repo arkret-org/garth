@@ -164,7 +164,7 @@ pub use signal_message_stream::{
 };
 pub use stamp::{
     MonotonicStampStore, RemoteStamp, SigningStamp, SigningStampAllocator, StampFloor,
-    StampFloorUpdate, StampScope, hlc_from_floor,
+    StampFloorUpdate, StampScope, hlc_from_floor, hlc_from_scoped_floor,
 };
 pub use station_cas_projection::{StationCasProjection, StationCasProjectionUpdate};
 #[cfg(all(feature = "native", not(target_arch = "wasm32")))]

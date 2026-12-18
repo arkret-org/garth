@@ -288,6 +288,8 @@ dependencies = [
  "arkret-canonical",
  "arkret-identifiers",
  "arkret-wire",
+ "hmac",
+ "sha2 0.11.1",
  "thiserror",
  "web-time",
 ]

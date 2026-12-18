@@ -81,8 +81,18 @@ impl<T: AuthorityTransport> AuthorityClient<T> {
             .exact_snapshot(realm_id, snapshot_ref)
             .await
             .map_err(|error| match error {
-                Error::Api { status, error } => ExactSnapshotRefusal::from_problem(status, &error)
-                    .map_or(Error::Api { status, error }, Error::ExactSnapshotRefused),
+                Error::Api {
+                    status,
+                    error,
+                    retry_after,
+                } => ExactSnapshotRefusal::from_problem(status, &error).map_or(
+                    Error::Api {
+                        status,
+                        error,
+                        retry_after,
+                    },
+                    Error::ExactSnapshotRefused,
+                ),
                 other => other,
             })?;
         if snapshot.realm_id.as_ref() != Some(realm_id) || &snapshot.snapshot_id != snapshot_ref {
@@ -159,6 +169,7 @@ mod tests {
                 Scripted::Problem(code, status) => Err(Error::Api {
                     status: *status,
                     error: Box::new(Problem::new(*code, *status, "refused")),
+                    retry_after: None,
                 }),
             }
         }

@@ -2281,8 +2281,20 @@ mod tests {
             };
         }
         sign_snapshot(&mut handoff_snapshot);
+        let private_state =
+            arkret_models_collaboration::authority_commit::ManagementPrivateHandoffManifest {
+                realm_id: request.stream_ref.require_realm_id().unwrap().clone(),
+                governance_generation: 0,
+                final_stream_heads_digest: arkret_wire::Hash::new(
+                    arkret_canonical::canonical_sha256(&handoff_snapshot.visible_stream_heads).unwrap(),
+                ).unwrap(),
+                nonce: arkret_canonical::base64url_encode([0x31; 32]),
+                state_digest: arkret_wire::Hash::new(
+                    arkret_canonical::canonical_sha256(&handoff_snapshot.current_state_entries).unwrap(),
+                ).unwrap(),
+            };
         let mut handoff = arkret_wire::RealmAuthorityHandoff {
-            private_state_digest: None,
+            private_state_digest: private_state.digest().unwrap().to_string(),
             mls_admission_floor_at: None,
             handoff_id: arkret_wire::RealmAuthorityHandoffId::from_digest([0x31; 32]),
             realm_id: request.stream_ref.require_realm_id().unwrap().clone(),
@@ -2386,7 +2398,7 @@ mod tests {
             },
         );
         arkret_models_collaboration::authority_commit::AuthorityRealmAuthorityHandoffRequestBody {
-            private_state: None,
+            private_state: private_state.into(),
             handoff: handoff.clone(),
             final_stream_heads: handoff_snapshot.visible_stream_heads.clone(),
             snapshot: handoff_snapshot,

@@ -1112,6 +1112,7 @@ mod tests {
                                 *status,
                                 "late transport error",
                             )),
+                            retry_after: None,
                         })
                     }
                 }
@@ -1143,6 +1144,7 @@ mod tests {
                 Scripted::Protocol => Err(Error::Api {
                     status: 400,
                     error: Box::new(Problem::new("param_invalid", 400, "bad payload")),
+                    retry_after: None,
                 }),
             }
         }

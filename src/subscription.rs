@@ -392,6 +392,7 @@ mod tests {
                             )
                             .unwrap(),
                         )),
+                        retry_after: None,
                     }));
             }
             if failures == 1 {
@@ -463,6 +464,7 @@ mod tests {
                 .push_back(Err(Error::Api {
                     status: 409,
                     error: Box::new(problem),
+                    retry_after: None,
                 }));
             let projector = Projector::new(None, false);
             let result = subscription
@@ -635,6 +637,7 @@ mod tests {
                     410,
                     "cursor has expired",
                 )),
+                retry_after: None,
             }),
             Ok(AccountSubscribeReadAction::Batch(AccountSubscribeBatch {
                 frames: Vec::new(),
@@ -695,6 +698,7 @@ mod tests {
                     401,
                     "grant rejected",
                 )),
+                retry_after: None,
             }));
         assert!(
             subscription

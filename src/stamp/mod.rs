@@ -128,10 +128,9 @@ where
     S: MonotonicStampStore,
 {
     /// Build an allocator using the host system clock. `local_node_secret` is
-    /// the Realm-scoped local secret feeding the HLC `node_id` derivation; it
-    /// MUST NOT be a principal DID, public handle, or any cross-Realm-stable
-    /// identifier (`encoding.md` §7).
-    pub fn new(store: S, scope: StampScope, local_node_secret: &[u8]) -> Self {
+    /// the independent persisted secret of this allocating node instance;
+    /// a principal DID, public handle, or signing seed is not a substitute.
+    pub fn new(store: S, scope: StampScope, local_node_secret: &[u8]) -> Result<Self> {
         Self::with_clock(store, scope, local_node_secret, crate::SystemClock)
     }
 }
@@ -143,18 +142,22 @@ where
 {
     /// Build an allocator with a caller-supplied [`HostClock`] (tests and hosts
     /// whose wall clock is not `SystemTime`, e.g. wasm).
-    pub fn with_clock(store: S, scope: StampScope, local_node_secret: &[u8], clock: E) -> Self {
+    pub fn with_clock(
+        store: S,
+        scope: StampScope,
+        local_node_secret: &[u8],
+        clock: E,
+    ) -> Result<Self> {
         let node_id = derive_node_id(
-            scope.realm_id.as_str(),
-            scope.device_id.as_str(),
+            arkret_hlc::HlcScope::Realm(scope.realm_id.as_str()),
             local_node_secret,
-        );
-        Self {
+        )?;
+        Ok(Self {
             store,
             clock,
             scope,
             node_id,
-        }
+        })
     }
 
     pub fn scope(&self) -> &StampScope {
@@ -238,12 +241,12 @@ fn hlc_parts(hlc: &Hlc) -> Result<(u64, u32)> {
 /// single-sourced (`encoding.md` §7). The advancing generator entry points read
 /// the system clock and panic on wasm, but `with_initial_time(..).current()`
 /// only formats the seeded state, so it is clock-free and wasm-safe.
-fn derive_node_id(realm_id: &str, device_id: &str, local_node_secret: &[u8]) -> String {
-    let probe =
-        arkret_hlc::HlcGenerator::with_initial_time(realm_id, device_id, local_node_secret, 0)
-            .current();
-    // `probe` is `000000000000-0000-<node_id>`; the node segment is the last 8.
-    probe.as_str()[18..26].to_owned()
+fn derive_node_id(scope: arkret_hlc::HlcScope<'_>, local_node_secret: &[u8]) -> Result<String> {
+    let probe = arkret_hlc::HlcGenerator::with_initial_time(scope, local_node_secret, 0)
+        .map_err(|error| Error::Protocol(format!("invalid HLC node configuration: {error}")))?
+        .current();
+    // The node segment is the final eight hexadecimal digits.
+    Ok(probe.as_str()[18..26].to_owned())
 }
 
 /// Materialize the canonical HLC represented by a persisted floor.
@@ -257,11 +260,21 @@ pub fn hlc_from_floor(
     local_node_secret: &[u8],
     floor: StampFloor,
 ) -> Result<Hlc> {
-    let node_id = derive_node_id(
-        scope.realm_id.as_str(),
-        scope.device_id.as_str(),
+    hlc_from_scoped_floor(
+        arkret_hlc::HlcScope::Realm(scope.realm_id.as_str()),
         local_node_secret,
-    );
+        floor,
+    )
+}
+
+/// Materialize an HLC from the exact Realm or independent deployment scope
+/// and an atomically persisted host floor.
+pub fn hlc_from_scoped_floor(
+    scope: arkret_hlc::HlcScope<'_>,
+    local_node_secret: &[u8],
+    floor: StampFloor,
+) -> Result<Hlc> {
+    let node_id = derive_node_id(scope, local_node_secret)?;
     Hlc::new(format!(
         "{:012x}-{:04x}-{node_id}",
         floor.hlc_physical_ms, floor.hlc_logical
@@ -300,12 +313,9 @@ mod hlc_only_tests {
     #[tokio::test]
     async fn allocator_burns_only_hlc_and_survives_clock_rollback() {
         let clock = FixedClock(Arc::new(Mutex::new(1_000)));
-        let allocator = SigningStampAllocator::with_clock(
-            MemoryStore::new(),
-            scope(),
-            b"local-node-secret",
-            clock.clone(),
-        );
+        let allocator =
+            SigningStampAllocator::with_clock(MemoryStore::new(), scope(), &[1; 32], clock.clone())
+                .unwrap();
         let first = allocator.issue().await.unwrap();
         *clock.0.lock().unwrap() = 900;
         let second = allocator.issue().await.unwrap();

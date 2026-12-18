@@ -1356,6 +1356,7 @@ mod tests {
             vec![Err(Error::Api {
                 status: 401,
                 error: Box::new(Problem::new("unauthenticated", 401, "grant rejected")),
+                retry_after: None,
             })],
         );
         let reason = runner
@@ -1386,6 +1387,7 @@ mod tests {
                 Err(Error::Api {
                     status: 400,
                     error: Box::new(Problem::new("cursor_expired", 400, "cursor expired")),
+                    retry_after: None,
                 }),
                 batch("ak:cursor:fresh"),
             ],
@@ -1458,6 +1460,7 @@ mod tests {
                             )
                             .unwrap(),
                         )),
+                        retry_after: None,
                     })
                 })
                 .collect();
@@ -1517,6 +1520,7 @@ mod tests {
                 vec![Err(Error::Api {
                     status: 409,
                     error: Box::new(problem),
+                    retry_after: None,
                 })],
             );
             let projector = Projector::default();
@@ -1732,6 +1736,7 @@ mod tests {
                             )
                             .unwrap(),
                         )),
+                        retry_after: None,
                     }),
                     station_cas_batch("ak:cursor:discard", 9, false, false),
                     station_cas_batch("ak:cursor:accepted", 2, false, false),

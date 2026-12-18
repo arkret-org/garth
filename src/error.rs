@@ -20,7 +20,11 @@ pub enum Error {
     #[error("HTTP request failed: {0}")]
     Http(String),
     #[error("Arkret API returned {status}: {error}")]
-    Api { status: u16, error: Box<Problem> },
+    Api {
+        status: u16,
+        error: Box<Problem>,
+        retry_after: Option<arkret_http_client::RetryAfterHint>,
+    },
     /// The refresh endpoint rejected the immutable possession proof for this grant.
     #[error("session refresh proof rejected: {0}")]
     SessionRefreshProofRejected(Box<Problem>),
@@ -55,14 +59,24 @@ pub enum Error {
 }
 
 impl Error {
+    pub fn retry_after_hint(&self) -> Option<&arkret_http_client::RetryAfterHint> {
+        match self {
+            Self::Api { retry_after, .. } => retry_after.as_ref(),
+            _ => None,
+        }
+    }
+
     pub fn is_revision_stale(&self) -> bool {
-        matches!(self, Self::Api { status: 409, error }
+        matches!(self, Self::Api { status: 409, error, .. }
             if error.status == 409
                 && error.error_code() == Some(arkret_wire::ErrorCode::RevisionStale))
     }
 
     pub(crate) fn validate_account_stale_continuation(&self, after: Option<&str>) -> Result<()> {
-        let Self::Api { status: 409, error } = self else {
+        let Self::Api {
+            status: 409, error, ..
+        } = self
+        else {
             return Err(Self::Protocol("Account recovery requires HTTP 409".into()));
         };
         let after =
@@ -128,6 +142,7 @@ mod tests {
             let failure = Error::Api {
                 status,
                 error: Box::new(Problem::new(code, status, "classified test refusal")),
+                retry_after: None,
             };
             assert_eq!(failure.is_revision_stale(), expected);
             if expected {
@@ -150,6 +165,7 @@ mod tests {
             let failure = Error::Api {
                 status: 400,
                 error: Box::new(Problem::new("param_invalid", 400, message)),
+                retry_after: None,
             };
             assert_eq!(failure.is_invalid_cursor(), expected);
         }
@@ -160,11 +176,13 @@ mod tests {
                 403,
                 "cursor authority has been revoked",
             )),
+            retry_after: None,
         };
         assert!(!revoked.is_invalid_cursor());
         let unverifiable_issuer = Error::Api {
             status: 400,
             error: Box::new(Problem::new("cursor_unrecognized", 400, "unknown code")),
+            retry_after: None,
         };
         assert!(!unverifiable_issuer.is_invalid_cursor());
     }
@@ -204,7 +222,15 @@ impl From<arkret_http_client::Error> for Error {
                 expected,
                 actual,
             },
-            arkret_http_client::Error::Api { status, error } => Self::Api { status, error },
+            arkret_http_client::Error::Api {
+                status,
+                error,
+                retry_after,
+            } => Self::Api {
+                status,
+                error,
+                retry_after,
+            },
             arkret_http_client::Error::Http(message) => Self::Http(message),
             arkret_http_client::Error::InsecureUrl(message) => Self::InsecureUrl(message),
             arkret_http_client::Error::AccountStreamInterrupt(interrupt) => {
