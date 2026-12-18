@@ -163,7 +163,7 @@ dependencies = [
  "arkret-models-identity",
  "arkret-models-integration",
  "arkret-policy",
- "arkret-push-policy",
+ "arkret-push",
  "arkret-retry",
  "arkret-schema",
  "arkret-signatures",
@@ -309,6 +309,7 @@ dependencies = [
  "arkret-models-discovery",
  "arkret-models-identity",
  "arkret-models-integration",
+ "arkret-push",
  "arkret-retry",
  "arkret-signatures",
  "arkret-wire",
@@ -545,10 +546,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "arkret-push-policy"
+name = "arkret-push"
 version = "0.3.0"
 dependencies = [
- "arkret-models-integration",
+ "arkret-canonical",
+ "arkret-models-identity",
+ "arkret-wire",
+ "chrono",
  "serde",
  "serde_json",
  "thiserror",
