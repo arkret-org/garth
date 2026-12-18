@@ -196,7 +196,7 @@ fn native_client_materials_for_station(
     let method = if let Some(station) = station {
         route.service_id = station.service_id.clone();
         route.resolution = station.resolution.clone();
-        route.document = station.resolution.normalized_did_document.clone();
+        route.document = station.resolution.normalized_did_document.to_w3c().unwrap();
         route.describe.service_id = station.service_id.clone();
         let projection = route.resolution.projection().unwrap();
         route.describe.service_resolution = arkret_models_identity::ResolutionCommitment {

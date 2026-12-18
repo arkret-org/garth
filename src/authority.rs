@@ -810,7 +810,9 @@ mod acceptance_proof_tests {
         wrong_role.service_kind = "directory_service".to_owned();
         assert!(authority_locator_base(&wrong_role, &station).is_err());
         let mut forged = resolution;
-        forged.normalized_did_document.id = Did::new("did:web:forged.example").unwrap();
+        let mut document = serde_json::to_value(&forged.normalized_did_document).unwrap();
+        document["did"] = serde_json::json!("did:web:forged.example");
+        forged.normalized_did_document = serde_json::from_value(document).unwrap();
         assert!(authority_locator_base(&forged, &station).is_err());
     }
 

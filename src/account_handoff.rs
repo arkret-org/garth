@@ -736,8 +736,7 @@ mod tests {
             registration_did_operation: Box::new(inception.submit_body),
             log_entries: vec![serde_json::from_value(inception.log_entry.clone()).unwrap()],
             witness_records: Vec::new(),
-            normalized_did_document: serde_json::from_value(inception.log_entry["state"].clone())
-                .unwrap(),
+            normalized_did_document: serde_json::from_value::<arkret_wire::W3cDidDocument>(inception.log_entry["state"].clone()).unwrap().try_into().unwrap(),
         }
     }
 

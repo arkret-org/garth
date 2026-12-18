@@ -88,7 +88,7 @@ impl ServiceRouteSource for PrefetchedRouteSource {
 #[cfg(any(test, feature = "route-material-test-support"))]
 pub mod test_fixture {
     use arkret_models_discovery::TransportBinding;
-    use arkret_models_identity::{DidDocument, ResolutionCommitment};
+    use arkret_models_identity::{W3cDidDocument, ResolutionCommitment};
     use arkret_wire::{Did, ServiceKind, TrustDomainId};
     use ed25519_dalek::SigningKey;
 
@@ -96,7 +96,7 @@ pub mod test_fixture {
     pub struct CurrentRouteFixture {
         pub service_id: DidCoreId,
         pub resolution: AuthenticatedServiceResolution,
-        pub document: DidDocument,
+        pub document: W3cDidDocument,
         pub describe: ServiceDescribe,
         pub signing_key: SigningKey,
     }
@@ -106,7 +106,7 @@ pub mod test_fixture {
         let service_id = arkret_wire::project_did_to_core_id(&did).unwrap();
         let method = format!("{did}#signing-1");
         let base = format!("https://{host}/");
-        let document = DidDocument {
+        let document = W3cDidDocument {
             id: did.clone(),
             verification_methods: BTreeMap::from([(
                 method.clone(),
@@ -217,16 +217,10 @@ mod tests {
             )
             .is_err()
         );
-        let mut bad = fixture.resolution;
-        let endpoints = bad
-            .normalized_did_document
-            .raw_properties
-            .get_mut("service")
-            .unwrap()
-            .as_array_mut()
-            .unwrap();
+        let mut bad = serde_json::to_value(&fixture.resolution.normalized_did_document).unwrap();
+        let endpoints = bad["services"].as_array_mut().unwrap();
         endpoints.push(endpoints[0].clone());
-        assert!(bad.projection().is_err());
+        assert!(serde_json::from_value::<arkret_wire::NormalizedDidDocument>(bad).is_err());
     }
     #[test]
     fn did_web_cannot_supply_historical_signer_evidence() {

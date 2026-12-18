@@ -1369,7 +1369,7 @@ mod tests {
         let did = arkret_wire::Did::new(service_did).unwrap();
         let service = arkret_wire::project_did_to_core_id(&did).unwrap();
         let key = ed25519_dalek::SigningKey::from_bytes(&[42; 32]);
-        let document = arkret_models_identity::DidDocument::new(
+        let document = arkret_models_identity::W3cDidDocument::new(
             did.clone(),
             "applet-webhook",
             arkret_canonical::ed25519_pubkey_to_did_key_multibase(key.verifying_key().as_bytes()),
