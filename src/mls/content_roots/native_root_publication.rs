@@ -136,7 +136,7 @@ pub async fn retry_frozen_native_root_publication(
             .as_ref()
             .ok_or_else(|| rejected("native repair has no root reference"))?;
         let root = vault
-            .root(reference)
+            .root(&reference.clone().into())
             .await?
             .ok_or_else(|| rejected("native repair lost its durable original root"))?;
         if let Some(history) = retry_native_root_publication(client, vault, &intent, &root).await? {
@@ -271,7 +271,11 @@ pub async fn publish_native_content_root(
             ));
         }
         if original.backup.contents.len() == 1
-            && original.backup.contents[0].root_ref.as_ref() == Some(&parameters.root.root_ref)
+            && original.backup.contents[0]
+                .root_ref
+                .as_ref()
+                .map(|reference| reference.as_str())
+                == Some(parameters.root.root_ref.as_str())
             && original.backup.contents[0].root_context.as_ref()
                 == Some(&parameters.root.root_context)
         {
@@ -402,7 +406,11 @@ fn original_packet_matches_ack(
     if response.backup_id != packet.backup_id
         || response.ciphertext_digest != packet.ciphertext_digest
         || packet.contents.len() != 1
-        || packet.contents[0].root_ref.as_ref() != Some(&root.root_ref)
+        || packet.contents[0]
+            .root_ref
+            .as_ref()
+            .map(|reference| reference.as_str())
+            != Some(root.root_ref.as_str())
         || packet.contents[0].root_context.as_ref() != Some(&root.root_context)
     {
         return Err(rejected(
@@ -499,7 +507,11 @@ impl ContentRootVault<'_> {
         self.native_requester_matches(packet)?;
         Self::validate_root(root)?;
         if packet.contents.len() != 1
-            || packet.contents[0].root_ref.as_ref() != Some(&root.root_ref)
+            || packet.contents[0]
+                .root_ref
+                .as_ref()
+                .map(|reference| reference.as_str())
+                != Some(root.root_ref.as_str())
             || packet.contents[0].root_context.as_ref() != Some(&root.root_context)
             || self.root(&root.root_ref).await?.as_ref() != Some(root)
         {
@@ -540,7 +552,11 @@ impl ContentRootVault<'_> {
         self.native_requester_matches(&packet)?;
         if self.root(&root.root_ref).await?.as_ref() != Some(root)
             || packet.contents.len() != 1
-            || packet.contents[0].root_ref.as_ref() != Some(&root.root_ref)
+            || packet.contents[0]
+                .root_ref
+                .as_ref()
+                .map(|reference| reference.as_str())
+                != Some(root.root_ref.as_str())
             || packet.contents[0].root_context.as_ref() != Some(&root.root_context)
         {
             return Err(rejected(

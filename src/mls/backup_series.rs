@@ -158,6 +158,9 @@ mod tests {
             },
             contents: vec![SecretStorageContentIndex {
                 item_kind: SecretStorageItemKind::MlsAccountSecret,
+                key_ref: Some(arkret_models_crypto::core_item_key_ref_mls_account_secret(
+                    &[7; 32],
+                )),
                 capture_segment: None,
                 secret_id: Some("account-secret".to_owned()),
                 root_ref: None,

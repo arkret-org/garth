@@ -391,10 +391,12 @@ dependencies = [
  "arkret-wire",
  "curve25519-dalek",
  "hex",
+ "hkdf",
  "jiff",
  "regex",
  "serde",
  "serde_json",
+ "sha2",
  "thiserror",
  "zeroize",
 ]

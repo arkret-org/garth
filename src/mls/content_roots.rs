@@ -567,7 +567,7 @@ impl<'a> ContentRootVault<'a> {
                 .as_ref()
                 .ok_or_else(|| rejected("root index missing"))?;
             let root = self
-                .root(reference)
+                .root(&reference.clone().into())
                 .await?
                 .ok_or_else(|| rejected("backup root has not been durably retained"))?;
             if item.root_context.as_ref() != Some(&root.root_context) {
@@ -644,7 +644,8 @@ impl<'a> ContentRootVault<'a> {
                     .iter()
                     .filter(|item| {
                         item.item_kind == SecretStorageItemKind::ContentEpochRoot
-                            && item.root_ref.as_ref() == Some(&publication.root_ref)
+                            && item.root_ref.as_ref().map(|reference| reference.as_str())
+                                == Some(publication.root_ref.as_str())
                             && item.root_context.as_ref() == Some(&publication.root_context)
                     })
                     .count()

@@ -128,10 +128,8 @@ pub fn validate_account_data_updates(events: &[Event], owner: &arkret_wire::Acto
             ));
         }
         if let Some(encrypted) = payload.encrypted_payload {
-            let envelope = serde_json::from_value(Value::Object(encrypted.into_iter().collect()))
-                .map_err(|e| Error::Protocol(format!("account data envelope: {e}")))?;
             arkret_crypto::account_data_crypto::validate_account_data_encrypted_value(
-                &envelope,
+                &encrypted,
                 owner,
                 payload.key.as_str(),
             )

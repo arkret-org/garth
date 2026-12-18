@@ -550,11 +550,12 @@ async fn mnemonic_root_import_checks_original_signers_and_keeps_only_selected_hi
         envelope.contents = roots
             .iter()
             .map(|entry| SecretStorageContentIndex {
+                key_ref: None,
                 item_kind: SecretStorageItemKind::ContentEpochRoot,
                 capture_segment: None,
                 secret_id: Some(entry.secret_id.clone()),
                 root_context: Some(entry.root_context.clone()),
-                root_ref: Some(entry.root_ref.clone()),
+                root_ref: Some(entry.root_ref.clone().try_into().unwrap()),
             })
             .collect();
         let mut bag: KeyBackupPlaintext =
@@ -811,7 +812,7 @@ async fn mnemonic_root_import_checks_original_signers_and_keeps_only_selected_hi
                 .unwrap();
         }
         if refusal == "index" {
-            envelope.contents[1].root_ref = Some(root.root_ref.clone());
+            envelope.contents[1].root_ref = Some(root.root_ref.clone().try_into().unwrap());
             envelope.signature_proof.signature =
                 arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(
                     backup_key
