@@ -241,14 +241,10 @@ fn hlc_parts(hlc: &Hlc) -> Result<(u64, u32)> {
 /// single-sourced (`encoding.md` §7). The advancing generator entry points read
 /// the system clock and panic on wasm, but `with_initial_time(..).current()`
 /// only formats the seeded state, so it is clock-free and wasm-safe.
-fn derive_node_id(
-    scope: arkret_wire::hlc_generator::HlcScope<'_>,
-    local_node_secret: &[u8],
-) -> Result<String> {
-    let probe =
-        arkret_wire::hlc_generator::HlcGenerator::with_initial_time(scope, local_node_secret, 0)
-            .map_err(|error| Error::Protocol(format!("invalid HLC node configuration: {error}")))?
-            .current();
+fn derive_node_id(scope: arkret_wire::hlc_generator::HlcScope<'_>, local_node_secret: &[u8]) -> Result<String> {
+    let probe = arkret_wire::hlc_generator::HlcGenerator::with_initial_time(scope, local_node_secret, 0)
+        .map_err(|error| Error::Protocol(format!("invalid HLC node configuration: {error}")))?
+        .current();
     // The node segment is the final eight hexadecimal digits.
     Ok(probe.as_str()[18..26].to_owned())
 }
