@@ -96,7 +96,7 @@ pub async fn read_holder_call_consent(
     }
     let request = ConsentCurrentReadRequestBody {
         holder_account_id: holder.clone(),
-        peer: arkret_models_collaboration::events_payloads::consent::ConsentPeer::Actor {
+        peer: arkret_models_kernel::events_payloads::consent::ConsentPeer::Actor {
             actor_id: invitation.inviter_actor_id.clone(),
         },
         audience_actor_id: ActorId::service(holder.station_id.clone()),

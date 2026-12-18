@@ -1,6 +1,6 @@
-use arkret_models_kernel::session_grants::agent_key_proof_session_grant_request;
-use arkret_models_collaboration::session_grants::{
+use arkret_models_kernel::session_grants::{
     AgentSessionGrantTarget, RequestedAgentSessionGrantScope, SessionGrantRequestBody,
+    agent_key_proof_session_grant_request,
 };
 use arkret_wire::{DidCoreId, DidUrl, EventId};
 use chrono::{DateTime, Utc};

@@ -4272,7 +4272,7 @@ pub(crate) mod tests {
         arkret_wire::StreamCommit,
         arkret_models_identity::ResolvedSignerKey,
     ) {
-        use arkret_models_collaboration::events_payloads::key_backup::{
+        use arkret_models_kernel::events_payloads::key_backup::{
             ControllerBackupTrustAnchor, UnsignedKeyBackupActiveSeries,
         };
         use arkret_signatures::{Ed25519DetachedJwsSigner, SignEventOptions, sign_event};
@@ -4340,7 +4340,7 @@ pub(crate) mod tests {
                 .unwrap()
             }
             arkret_wire::EventKind::DeviceRevoke => {
-                let payload: arkret_models_collaboration::events_payloads::device_identity::DeviceRevokePayload =
+                let payload: arkret_models_kernel::events_payloads::device_identity::DeviceRevokePayload =
                     serde_json::from_value(serde_json::json!({
                         "device_id": "ak:device:0196419b-0000-7000-8000-000000000002",
                         "revoked_by": crate::test_fixtures::device_id(),

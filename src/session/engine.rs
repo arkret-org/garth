@@ -3,7 +3,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use arkret_models_collaboration::session_grants::{
+use arkret_models_kernel::session_grants::{
     SessionGrantRefreshRequestBody, SessionGrantRequestBody, SessionGrantResponseBody,
 };
 #[cfg(test)]
@@ -144,7 +144,7 @@ impl SessionGrantState {
     /// Bind a real issuer reply received by an external DPoP transport to the
     /// same Agent request and clock checks as an in-engine login.
     pub fn from_agent_issue_outcome(
-        request: arkret_models_collaboration::session_grants::AgentSessionGrantRequestBody,
+        request: arkret_models_kernel::session_grants::AgentSessionGrantRequestBody,
         outcome: SessionGrantResponseBody,
         now: DateTime<Utc>,
     ) -> Result<Self> {
@@ -887,11 +887,11 @@ pub(super) mod tests {
     use std::collections::VecDeque;
     use std::sync::{Arc, Mutex};
 
-    use arkret_models_collaboration::session_grant_bodies::{
+    use arkret_models_kernel::session_grant_bodies::{
         AgentSessionGrantRefreshRequestBody, AgentSessionRefreshProofContext,
         UnsignedAgentSessionRefreshProof,
     };
-    use arkret_models_collaboration::session_grants::{
+    use arkret_models_kernel::session_grants::{
         AgentSessionGrantTarget, RequestedAgentSessionGrantScope,
     };
     use arkret_wire::{Base64UrlString, DidUrl, RealmId};
@@ -1103,7 +1103,7 @@ pub(super) mod tests {
             audience_id: audience(),
             holder_jkt: session_dpop_jkt(),
             session_intent_digest:
-                arkret_models_collaboration::session_grants::human_session_grant_intent_digest(
+                arkret_models_kernel::session_grants::human_session_grant_intent_digest(
                     &request_id,
                     &principal_id(),
                     &device_id(),
@@ -1187,9 +1187,15 @@ pub(super) mod tests {
     fn refresh_options_for(session_grant: &SessionGrantSecret) -> SessionRefreshOptions {
         let proof = UnsignedAgentSessionRefreshProof {
             context: AgentSessionRefreshProofContext::V1,
-            request_canonical_digest: arkret_models_collaboration::session_grant_bodies::agent_session_refresh_request_digest(
-                session_grant,&principal_id(),&agent_key_authorization_ref(),&audience(),&DidUrl::new("did:webvh:z6mkfixture:agent.example#runtime-key-1").unwrap(),
-            ).unwrap(),
+            request_canonical_digest:
+                arkret_models_kernel::session_grant_bodies::agent_session_refresh_request_digest(
+                    session_grant,
+                    &principal_id(),
+                    &agent_key_authorization_ref(),
+                    &audience(),
+                    &DidUrl::new("did:webvh:z6mkfixture:agent.example#runtime-key-1").unwrap(),
+                )
+                .unwrap(),
             audience_id: audience(),
             issued_at: now(),
             expires_at: now() + Duration::minutes(5),

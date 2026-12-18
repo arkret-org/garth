@@ -12,7 +12,7 @@ fn protocol(error: impl std::fmt::Display) -> crate::Error {
 }
 
 fn closed_discovery_value(payload: serde_json::Value) -> crate::Result<serde_json::Value> {
-    let discovery: arkret_models_collaboration::governance::realm_lifecycle::RealmDiscoveryPayload =
+    let discovery: arkret_models_kernel::governance::realm_lifecycle::RealmDiscoveryPayload =
         serde_json::from_value(payload.clone())
             .map_err(|error| crate::Error::Protocol(error.to_string()))?;
     if discovery
@@ -39,7 +39,7 @@ fn closed_join_rule_value(
             "floor join rule has no verified policy bundle predecessor".to_owned(),
         ));
     };
-    let rule: arkret_models_collaboration::governance::realm_lifecycle::RealmJoinRulePayload =
+    let rule: arkret_models_kernel::governance::realm_lifecycle::RealmJoinRulePayload =
         serde_json::from_value(payload.clone())
             .map_err(|error| crate::Error::Protocol(error.to_string()))?;
     if rule
@@ -65,9 +65,9 @@ fn closed_join_rule_value(
             join_policy.gates.iter().any(|gate| {
                 matches!(
                     gate,
-                    arkret_models_collaboration::events_payloads::join_policy::JoinPolicyGate::ClaimRequired { .. }
-                        | arkret_models_collaboration::events_payloads::join_policy::JoinPolicyGate::ChallengeResponse { .. }
-                        | arkret_models_collaboration::events_payloads::join_policy::JoinPolicyGate::ParentMembership { .. }
+                    arkret_models_kernel::events_payloads::join_policy::JoinPolicyGate::ClaimRequired { .. }
+                        | arkret_models_kernel::events_payloads::join_policy::JoinPolicyGate::ChallengeResponse { .. }
+                        | arkret_models_kernel::events_payloads::join_policy::JoinPolicyGate::ParentMembership { .. }
                 )
             })
         });
@@ -254,14 +254,14 @@ pub fn validate_floor_product_rows(
             }
             CurrentSelector::RealmAlias => {
                 closed_current_value::<
-                    arkret_models_collaboration::governance::realm_governance::RealmAliasPayload,
+                    arkret_models_kernel::governance::realm_governance::RealmAliasPayload,
                 >(value, "realm_alias")?
                 .validate()
                 .map_err(protocol)?;
             }
             CurrentSelector::RealmPlaintextVisibleServices => {
                 closed_current_value::<
-                    arkret_models_collaboration::governance::plaintext_visibility::PlaintextVisibleServicesPayload,
+                    arkret_models_kernel::governance::plaintext_visibility::PlaintextVisibleServicesPayload,
                 >(value, "realm_plaintext_visible_services")?;
             }
             CurrentSelector::MessageRevision { message_id } => {
@@ -442,19 +442,19 @@ pub fn validate_floor_product_rows(
                 closed_current_value::<arkret_wire::InviteState>(value, "invite_lifecycle")?;
             }
             CurrentSelector::InviteDirectedInvitee { .. } => {
-                closed_current_value::<arkret_models_collaboration::governance::membership_invite::InviteDirectedInviteeValue>(
-                    value, "invite_directed_invitee",
-                )?;
+                closed_current_value::<
+                    arkret_models_kernel::governance::membership_invite::InviteDirectedInviteeValue,
+                >(value, "invite_directed_invitee")?;
             }
             CurrentSelector::InviteLiveTarget { .. } => {
-                closed_current_value::<arkret_models_collaboration::governance::membership_invite::InviteLiveTargetValue>(
-                    value, "invite_live_target",
-                )?;
+                closed_current_value::<
+                    arkret_models_kernel::governance::membership_invite::InviteLiveTargetValue,
+                >(value, "invite_live_target")?;
             }
             CurrentSelector::RealmInviteLinkDefinition {
                 realm_invite_link_id,
             } => {
-                use arkret_models_collaboration::governance::realm_invite_link::{
+                use arkret_models_kernel::governance::realm_invite_link::{
                     RealmInviteLinkCreatePayload, RealmInviteLinkDefinitionValue,
                 };
                 let definition: RealmInviteLinkDefinitionValue =
@@ -476,14 +476,14 @@ pub fn validate_floor_product_rows(
             }
             CurrentSelector::RealmInviteLinkLifecycle { .. } => {
                 closed_current_value::<
-                    arkret_models_collaboration::governance::realm_invite_link::RealmInviteLinkLifecycle,
+                    arkret_models_kernel::governance::realm_invite_link::RealmInviteLinkLifecycle,
                 >(value, "realm_invite_link_lifecycle")?;
             }
             CurrentSelector::RealmInviteLinkUse {
                 realm_invite_link_id,
                 subject_account_id,
             } => {
-                let used: arkret_models_collaboration::governance::realm_invite_link::RealmInviteLinkUseRecord =
+                let used: arkret_models_kernel::governance::realm_invite_link::RealmInviteLinkUseRecord =
                     closed_current_value(value, "realm_invite_link_use")?;
                 used.subject_account_id.validate().map_err(protocol)?;
                 if used.realm_invite_link_id != *realm_invite_link_id
@@ -495,12 +495,12 @@ pub fn validate_floor_product_rows(
                 }
             }
             CurrentSelector::Policy { policy_id } => {
-                let policy: arkret_models_collaboration::governance::operation_wire::PolicySetValue =
+                let policy: arkret_models_kernel::governance::operation_wire::PolicySetValue =
                     closed_current_value(value, "policy")?;
                 policy.validate().map_err(protocol)?;
                 if policy.policy_id() != policy_id
                     || matches!(&policy,
-                        arkret_models_collaboration::governance::operation_wire::PolicySetValue::Governance(value)
+                        arkret_models_kernel::governance::operation_wire::PolicySetValue::Governance(value)
                             if value.realm_id.as_ref().is_some_and(|id| id != realm_id))
                 {
                     return Err(protocol(
@@ -509,7 +509,7 @@ pub fn validate_floor_product_rows(
                 }
             }
             CurrentSelector::CapabilityGrant { grant_id } => {
-                let grant: arkret_models_collaboration::governance::grant_constraint::CapabilityGrant =
+                let grant: arkret_models_kernel::governance::grant_constraint::CapabilityGrant =
                     closed_current_value(value, "capability_grant")?;
                 grant.validate_authority_shape().map_err(protocol)?;
                 if &grant.id != grant_id
@@ -905,7 +905,7 @@ pub fn validate_current_product(
             validate_reaction_current(row, &snapshot.current_state_entries, head, None)?;
         }
         if let arkret_wire::CurrentSelector::CapabilityGrant { grant_id } = selector {
-            let grant: arkret_models_collaboration::governance::grant_constraint::CapabilityGrant =
+            let grant: arkret_models_kernel::governance::grant_constraint::CapabilityGrant =
                 closed_current_value(value, "capability_grant")?;
             grant.validate_authority_shape().map_err(protocol)?;
             if &grant.id != grant_id || grant.realm_id.as_ref() != Some(realm) {

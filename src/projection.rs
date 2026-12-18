@@ -10,12 +10,12 @@
 use std::collections::BTreeMap;
 
 use arkret_event_draft::{EventPayloadExt, MessageEventPayload};
-use arkret_models_collaboration::device_messages::{DeviceMessageEnvelope, RecipientDelivery};
 use arkret_models_collaboration::sync_frames::account_subscribe::{
     AccountSubscribeBatch, AccountSubscribeDeviceListChanges, AccountSubscribeFrame,
     AccountSubscribeFrameKind, NotificationDelta, RealmSyncEntry, StationCasAccountDataContainer,
 };
 use arkret_models_collaboration::sync_frames::current_states::AccountStateView;
+use arkret_models_kernel::device_messages::{DeviceMessageEnvelope, RecipientDelivery};
 use arkret_wire::{
     CommitStreamHead, CommittedEventRef, CommittedEventView, Event, EventKind, RealmId,
     RealmStateSnapshot, StreamCommit, StreamRef,

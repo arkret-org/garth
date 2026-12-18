@@ -6,9 +6,6 @@
 
 use std::collections::BTreeSet;
 
-use arkret_models_collaboration::account_operations::{
-    AccountRegisterRequestBody, AccountRegisterResponseBody,
-};
 use arkret_models_identity::{
     AccountHandoffBinding, AccountHandoffRequestBody, AccountHandoffResponseBody,
     IdentityBindingPurpose, IdentityCreationCommandKind, IdentityCreationControlProofKind,
@@ -18,6 +15,9 @@ use arkret_models_identity::{
     ReservedIdentityCreation, UnsignedAccountHandoffAuthenticationProof,
     UnsignedAccountHandoffRequestBody, UnsignedIdentityCreationControlProof,
     UnsignedIdentityCreationControlProofBody,
+};
+use arkret_models_kernel::account_operations::{
+    AccountRegisterRequestBody, AccountRegisterResponseBody,
 };
 use arkret_wire::{
     Base64UrlString, DetachedSignatureAlgorithm, DeviceId, Did, DidCoreId, Hash, PcrGenesisUnit,

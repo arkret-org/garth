@@ -451,11 +451,11 @@ mod tests {
     use std::collections::VecDeque;
     use std::sync::{Arc, Mutex};
 
-    use arkret_models_collaboration::session_grant_bodies::{
+    use arkret_models_kernel::session_grant_bodies::{
         AgentSessionGrantRefreshRequestBody, AgentSessionRefreshProofContext,
         UnsignedAgentSessionRefreshProof,
     };
-    use arkret_models_collaboration::session_grants::{
+    use arkret_models_kernel::session_grants::{
         SessionGrantRefreshRequestBody, SessionGrantRequestBody, SessionGrantResponseBody,
     };
     use arkret_wire::{AccountId, Base64UrlString, DidCoreId, DidUrl, Hash};
@@ -590,7 +590,7 @@ mod tests {
         ) -> Result<SessionRefreshOptions> {
             let mut options = fallback.clone();
             if let Some(SessionGrantRefreshRequestBody::Agent(request)) = &mut options.request {
-                request.agent_session_refresh_proof.request_canonical_digest = arkret_models_collaboration::session_grant_bodies::agent_session_refresh_request_digest(
+                request.agent_session_refresh_proof.request_canonical_digest = arkret_models_kernel::session_grant_bodies::agent_session_refresh_request_digest(
                     &state.session_grant,&request.principal_id,&request.agent_key_authorization_ref,&state.audience_id,&request.agent_session_refresh_proof.verification_method,
                 )?;
             }

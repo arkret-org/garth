@@ -360,16 +360,15 @@ async fn mnemonic_root_import_checks_original_signers_and_keeps_only_selected_hi
         );
         authorize.authorized_by = DeviceOrPrincipalRef::DeviceId(f.device_id.clone());
         authorize.authorization_binding_kind = DeviceAuthorizationBindingKind::AcceptedDevice;
-        authorize.pairing_proof_context = Some(
-            arkret_models_collaboration::device_pairing::PairingProofContext {
+        authorize.pairing_proof_context =
+            Some(arkret_models_kernel::device_pairing::PairingProofContext {
                 gate_audience_uri: "https://account.example".into(),
-                client_nonce: arkret_models_collaboration::device_pairing::DevicePairingNonce::new(
+                client_nonce: arkret_models_kernel::device_pairing::DevicePairingNonce::new(
                     "AAAAAAAAAAAAAAAAAAAAAA",
                 )
                 .unwrap(),
                 issued_at: authorize.not_before,
-            },
-        );
+            });
         authorize.pairing_challenge_transcript_digest = Some(
             arkret_wire::Hash::new(arkret_canonical::sha256_digest(
                 b"authenticated pairing fixture",
