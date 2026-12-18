@@ -411,7 +411,7 @@ pub fn event_agent_identity(envelope: &Value) -> Option<(arkret_wire::Event, Did
         .executed_by
         .as_ref()
         .unwrap_or(&event.actor_id)
-        .signing_principal_id()
+        .signing_principal_id()?
         .clone();
     let proof = event.producer_proof.as_ref()?;
     let verification_method = proof

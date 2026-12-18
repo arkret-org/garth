@@ -818,7 +818,7 @@ mod tests {
                     DigestSuite::Sha256,
                     [44; 32],
                 )),
-                principal_id: commit.actor_id.signing_principal_id().clone(),
+                principal_id: commit.actor_id.signing_principal_id().unwrap().clone(),
             });
         bind_test_attestation(&mut wrong_realm);
         assert!(
@@ -842,7 +842,7 @@ mod tests {
         welcome.recipient_actor_id = actor.clone();
         let mut record = claim_record();
         record.actor_id = actor.clone();
-        record.principal_id = actor.signing_principal_id().clone();
+        record.principal_id = actor.signing_principal_id().unwrap().clone();
         let mut claims = outcome(vec![record]);
         claims.claim_receipt.claim_authority_ref = Some(
             arkret_wire::StreamCommitAuthorityRef::GenesisOrChangeEvent(authorization()),
@@ -1021,7 +1021,7 @@ mod tests {
         let realm = authority.realm_id().clone();
         let actor = ActorId::realm(arkret_wire::RealmActorId {
             realm_id: realm.clone(),
-            principal_id: realm_actor("Recipient").signing_principal_id().clone(),
+            principal_id: realm_actor("Recipient").signing_principal_id().unwrap().clone(),
         });
         let commit = accepted_commit_in(realm.clone(), KEYPACKAGE);
         let mut welcome = recipient_welcome(&commit);
@@ -1029,7 +1029,7 @@ mod tests {
         welcome.recipient_actor_id = actor.clone();
         let mut record = claim_record();
         record.actor_id = actor.clone();
-        record.principal_id = actor.signing_principal_id().clone();
+        record.principal_id = actor.signing_principal_id().unwrap().clone();
         let mut claims = outcome(vec![record]);
         claims.claims[0].claim_attestation.mls_group_id = mls_group_id_for_realm(&realm).unwrap();
         claims.claim_receipt.claim_authority_ref = Some(
