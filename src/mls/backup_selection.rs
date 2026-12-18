@@ -132,7 +132,12 @@ mod tests {
             },
             series_id,
             series_sequence: sequence,
-            contents: vec![],
+            contents: vec![
+                serde_json::from_value(
+                    serde_json::json!({"item_kind":"recovery_key_share","secret_id":"share"}),
+                )
+                .unwrap(),
+            ],
             replaced_by_backup_id: None,
         }
     }
