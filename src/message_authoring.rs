@@ -6,12 +6,29 @@
 
 pub use arkret_models_collaboration::message_authoring::{
     MessageAuthoringContent, MessageAuthoringIntent, MessageEncryptionContext,
-    MessageSubmitRequestBody,
 };
 use arkret_signatures::{EventSigner, SignEventOptions, sign_event};
 use arkret_wire::{AuthoredEvent, AuthoritySubmitRequestBody, EventAdmissionSubmission, EventKind};
 
 use crate::{Error, QueuedSubmission, Result};
+
+/// Local queue input for a single producer-authored Message Event.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FrozenMessageRequest {
+    pub submission: EventAdmissionSubmission,
+}
+
+impl FrozenMessageRequest {
+    pub fn validate(&self) -> Result<()> {
+        if self.submission.event.kind != EventKind::MessageCreate {
+            return Err(Error::Protocol(
+                "message submission requires ak.message.create".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+}
 
 /// A finalized unsigned message intent, consumed by exactly one proof-only signer.
 /// Encryption and MLS private state belong to the host, outside this session.
@@ -53,7 +70,7 @@ impl MessageAuthoringSession {
     {
         self.event =
             crate::event_authoring::EventAuthoringSession::new(self.event)?.sign_with(signer)?;
-        FrozenMessageSubmission::from_signed_request(MessageSubmitRequestBody {
+        FrozenMessageSubmission::from_signed_request(FrozenMessageRequest {
             submission: EventAdmissionSubmission::new(self.event.into_event()),
         })
     }
@@ -71,7 +88,7 @@ pub enum MessageSubmissionState {
 /// Durable exact-byte submission, using the existing authority queue wire DTO.
 #[derive(Clone, Debug, serde::Serialize)]
 pub struct FrozenMessageSubmission {
-    request: MessageSubmitRequestBody,
+    request: FrozenMessageRequest,
     canonical_submission_bytes: Vec<u8>,
     queued: QueuedSubmission,
     forwarding: bool,
@@ -85,7 +102,7 @@ impl<'de> serde::Deserialize<'de> for FrozenMessageSubmission {
         #[derive(serde::Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Raw {
-            request: MessageSubmitRequestBody,
+            request: FrozenMessageRequest,
             canonical_submission_bytes: Vec<u8>,
             queued: QueuedSubmission,
             forwarding: bool,
@@ -106,7 +123,7 @@ impl<'de> serde::Deserialize<'de> for FrozenMessageSubmission {
 }
 
 impl FrozenMessageSubmission {
-    pub fn from_signed_request(request: MessageSubmitRequestBody) -> Result<Self> {
+    pub fn from_signed_request(request: FrozenMessageRequest) -> Result<Self> {
         request.validate()?;
         if request.submission.event.producer_proof.is_none() {
             return Err(Error::Protocol(
@@ -140,13 +157,13 @@ impl FrozenMessageSubmission {
         })
     }
 
-    pub fn request(&self) -> &MessageSubmitRequestBody {
+    pub fn request(&self) -> &FrozenMessageRequest {
         &self.request
     }
     pub fn canonical_submission_bytes(&self) -> &[u8] {
         &self.canonical_submission_bytes
     }
-    pub fn into_request(self) -> MessageSubmitRequestBody {
+    pub fn into_request(self) -> FrozenMessageRequest {
         self.request
     }
     pub fn into_queued_submission(self) -> QueuedSubmission {
@@ -202,13 +219,13 @@ pub fn author_message<S: EventSigner + ?Sized>(
     event: AuthoredEvent,
     signer: &S,
     options: SignEventOptions,
-) -> Result<MessageSubmitRequestBody> {
+) -> Result<FrozenMessageRequest> {
     Ok(MessageAuthoringSession::from_authored_event(event)?
         .sign(signer, options)?
         .into_request())
 }
 
-pub fn queue_authored_message(request: MessageSubmitRequestBody) -> Result<QueuedSubmission> {
+pub fn queue_authored_message(request: FrozenMessageRequest) -> Result<QueuedSubmission> {
     Ok(FrozenMessageSubmission::from_signed_request(request)?.into_queued_submission())
 }
 

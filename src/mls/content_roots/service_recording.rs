@@ -119,9 +119,7 @@ pub fn open_service_recording(
     .map_err(rejected)?;
     for row in history {
         row.validate_shape().map_err(rejected)?;
-        row.commit
-            .verify_commit_id_matches_content()
-            .map_err(rejected)?;
+        row.commit.validate_content_address().map_err(rejected)?;
         let event = &row.event;
         let suite = event.event_id.digest_suite_code().digest_suite();
         event

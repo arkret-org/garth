@@ -1135,7 +1135,7 @@ fn prepare_original(
     row.validate_shape()
         .map_err(|error| protocol(&error.to_string()))?;
     row.commit()
-        .verify_commit_id_matches_content()
+        .validate_content_address()
         .map_err(|error| protocol(&error.to_string()))?;
     let CommittedEventView::Full(full) = row else {
         return Ok(None);

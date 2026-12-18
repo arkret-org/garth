@@ -75,9 +75,9 @@ pub fn event_submission(event: &AuthoredEvent) -> Result<QueuedSubmission> {
     validate_signed_event(event.event(), event.digest_suite())?;
     let submission = EventAdmissionSubmission::new(event.event().clone());
     if event.kind == EventKind::MessageCreate {
-        return crate::FrozenMessageSubmission::from_signed_request(
-            crate::MessageSubmitRequestBody { submission },
-        )
+        return crate::FrozenMessageSubmission::from_signed_request(crate::FrozenMessageRequest {
+            submission,
+        })
         .map(crate::FrozenMessageSubmission::into_queued_submission);
     }
     QueuedSubmission::new(AuthoritySubmitRequestBody::Event(submission))

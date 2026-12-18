@@ -92,12 +92,11 @@ pub use historical_station_keys::{
 };
 pub use maybe_send::{MaybeSend, MaybeSendSync};
 pub use message_authoring::{
-    DomainRevisionContext, FrozenMessageSubmission, MessageAuthoringContent,
+    DomainRevisionContext, FrozenMessageRequest, FrozenMessageSubmission, MessageAuthoringContent,
     MessageAuthoringFailure, MessageAuthoringIntent, MessageAuthoringRecovery,
-    MessageAuthoringSession, MessageEncryptionContext, MessageSubmissionState,
-    MessageSubmitRequestBody, MlsSendRefusal, author_message, classify_authority_rejection,
-    classify_message_authoring_error, classify_message_authoring_error_with_revision,
-    queue_authored_message,
+    MessageAuthoringSession, MessageEncryptionContext, MessageSubmissionState, MlsSendRefusal,
+    author_message, classify_authority_rejection, classify_message_authoring_error,
+    classify_message_authoring_error_with_revision, queue_authored_message,
 };
 pub use mls::{
     InstalledMlsEpoch, LocalMlsEndpoint, MlsKeyPackageInventoryStore, MlsRuntimeError,
