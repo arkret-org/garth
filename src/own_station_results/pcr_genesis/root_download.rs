@@ -2,7 +2,7 @@
 
 use arkret_models_crypto::{
     BackupKind, ContentHistoryBackupAccess, KeyBackup, KeyBackupSignatureAlgorithm,
-    KeyBackupSummary, KeyBackupUnlockAuthority, KeyBackupUnlockProof,
+    KeyBackupSummary, KeyBackupUnlockAuthority, AccountKeyBackupUnlockProof,
     KeyBackupUnlockSignatureProof, KeysBackupsIssueUnlockChallengeRequestBody,
     KeysBackupsUnlockChallenge, KeysBackupsUnlockRequestBody,
 };
@@ -196,8 +196,8 @@ impl OwnStationContentHistoryEvent<'_> {
                     self.full()?;
                     continue;
                 }
-                let mut proof = KeyBackupUnlockProof {
-                    schema: KeyBackupUnlockProof::SCHEMA.into(),
+                let mut proof = AccountKeyBackupUnlockProof {
+                    schema: AccountKeyBackupUnlockProof::SCHEMA.into(),
                     authority: KeyBackupUnlockAuthority::CurrentDevice {
                         challenge_id: challenge.challenge_id.clone(),
                     },
@@ -227,7 +227,7 @@ impl OwnStationContentHistoryEvent<'_> {
                         &proof.signing_payload_bytes()?,
                     )?))
                     .map_err(rejected)?;
-                let proof = KeysBackupsUnlockRequestBody { proof };
+                let proof = KeysBackupsUnlockRequestBody::account(proof);
                 self.validate_download_proof(summary, reader, &state.request, &challenge, &proof)?;
                 state.challenge = Some(challenge);
                 state.proof = Some(proof);
@@ -280,7 +280,7 @@ impl OwnStationContentHistoryEvent<'_> {
     ) -> Result<()> {
         challenge.validate_for_request(request, &summary.backup_id)?;
         self.validate_download_challenge(summary, reader, challenge)?;
-        let proof = &body.proof;
+        let proof = body.proof.account_proof()?;
         proof.validate_for_challenge(challenge)?;
         if proof.authority
             != (KeyBackupUnlockAuthority::CurrentDevice {

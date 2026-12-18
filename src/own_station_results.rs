@@ -3024,15 +3024,15 @@ pub(crate) mod tests {
                     let proof: arkret_models_crypto::KeysBackupsUnlockRequestBody =
                         serde_json::from_slice(&request_bytes[header_end..header_end + body_len])
                             .unwrap();
-                    proof.proof.validate().unwrap();
+                    proof.proof.account_proof().unwrap().validate().unwrap();
                     let challenge = history_challenge.as_ref().unwrap();
-                    proof.proof.validate_for_challenge(challenge).unwrap();
-                    assert_eq!(proof.proof.content_history, challenge.content_history);
+                    proof.proof.account_proof().unwrap().validate_for_challenge(challenge).unwrap();
+                    assert_eq!(proof.proof.account_proof().unwrap().content_history, challenge.content_history);
                     let key: arkret_signatures::PublicKeyMaterial =
                         serde_json::from_value(body["__history_key"].clone()).unwrap();
                     arkret_signatures::proof::verify_ed25519_raw_transcript_signature(
-                        &proof.proof.signing_payload_bytes().unwrap(),
-                        proof.proof.signature_proof.signature.as_str(),
+                        &proof.proof.account_proof().unwrap().signing_payload_bytes().unwrap(),
+                        proof.proof.account_proof().unwrap().signature_proof.signature.as_str(),
                         &key,
                     )
                     .unwrap();
