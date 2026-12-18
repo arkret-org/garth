@@ -881,6 +881,7 @@ mod tests {
             error: Box::new(
                 Problem::new("rate_limited", 429, "busy").with_retry_after_ms(Some(120_000)),
             ),
+            retry_after: None,
         };
         let mut channels = std::collections::BTreeSet::new();
         for channel in [
