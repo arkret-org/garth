@@ -362,7 +362,7 @@ where
     /// Issue a session from an already-authored canonical request.
     ///
     /// Some protocol transitions, such as exchanging an authenticated account
-    /// handoff after OIDC, are authored by `arkret-auth` rather than one of the
+    /// handoff after OIDC, are authored by `arkret-models-kernel` rather than one of the
     /// convenience [`LoginKind`] builders. They still pass through the same
     /// response validation and state installation as every other login.
     /// Sample the host clock after transport completion: an issuer can set
@@ -1124,7 +1124,7 @@ pub(super) mod tests {
                     .unwrap(),
             )
             .unwrap();
-        arkret_auth::session_grant::human_session_grant_request(proof).unwrap()
+        arkret_models_kernel::session_grants::human_session_grant_request(proof).unwrap()
     }
 
     pub(crate) fn opaque_secret(

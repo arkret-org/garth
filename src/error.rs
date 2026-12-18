@@ -200,7 +200,6 @@ macro_rules! protocol_error_from {
 
 protocol_error_from!(arkret_wire::WireError);
 protocol_error_from!(arkret_canonical::CanonicalError);
-protocol_error_from!(arkret_auth::AuthError);
 protocol_error_from!(arkret_identifiers::IdentifierError);
 impl From<arkret_models_collaboration::sync_frames::account_subscribe::StreamTraceError> for Error {
     fn from(

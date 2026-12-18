@@ -1,4 +1,4 @@
-use arkret_auth::session_grant::agent_key_proof_session_grant_request;
+use arkret_models_kernel::session_grants::agent_key_proof_session_grant_request;
 use arkret_models_collaboration::session_grants::{
     AgentSessionGrantTarget, RequestedAgentSessionGrantScope, SessionGrantRequestBody,
 };

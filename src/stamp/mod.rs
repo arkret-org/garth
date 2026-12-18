@@ -149,7 +149,7 @@ where
         clock: E,
     ) -> Result<Self> {
         let node_id = derive_node_id(
-            arkret_hlc::HlcScope::Realm(scope.realm_id.as_str()),
+            arkret_wire::hlc_generator::HlcScope::Realm(scope.realm_id.as_str()),
             local_node_secret,
         )?;
         Ok(Self {
@@ -241,8 +241,8 @@ fn hlc_parts(hlc: &Hlc) -> Result<(u64, u32)> {
 /// single-sourced (`encoding.md` §7). The advancing generator entry points read
 /// the system clock and panic on wasm, but `with_initial_time(..).current()`
 /// only formats the seeded state, so it is clock-free and wasm-safe.
-fn derive_node_id(scope: arkret_hlc::HlcScope<'_>, local_node_secret: &[u8]) -> Result<String> {
-    let probe = arkret_hlc::HlcGenerator::with_initial_time(scope, local_node_secret, 0)
+fn derive_node_id(scope: arkret_wire::hlc_generator::HlcScope<'_>, local_node_secret: &[u8]) -> Result<String> {
+    let probe = arkret_wire::hlc_generator::HlcGenerator::with_initial_time(scope, local_node_secret, 0)
         .map_err(|error| Error::Protocol(format!("invalid HLC node configuration: {error}")))?
         .current();
     // The node segment is the final eight hexadecimal digits.
@@ -261,7 +261,7 @@ pub fn hlc_from_floor(
     floor: StampFloor,
 ) -> Result<Hlc> {
     hlc_from_scoped_floor(
-        arkret_hlc::HlcScope::Realm(scope.realm_id.as_str()),
+        arkret_wire::hlc_generator::HlcScope::Realm(scope.realm_id.as_str()),
         local_node_secret,
         floor,
     )
@@ -270,7 +270,7 @@ pub fn hlc_from_floor(
 /// Materialize an HLC from the exact Realm or independent deployment scope
 /// and an atomically persisted host floor.
 pub fn hlc_from_scoped_floor(
-    scope: arkret_hlc::HlcScope<'_>,
+    scope: arkret_wire::hlc_generator::HlcScope<'_>,
     local_node_secret: &[u8],
     floor: StampFloor,
 ) -> Result<Hlc> {
