@@ -55,26 +55,8 @@ impl Download {
         }
     }
 
-    fn load(bytes: &[u8], now: Timestamp) -> Result<(Self, bool)> {
-        let original_error = match serde_json::from_slice(bytes) {
-            Ok(download) => return Ok((download, false)),
-            Err(error) => error,
-        };
-        let mut value: serde_json::Value = serde_json::from_slice(bytes)?;
-        let legacy_id = value
-            .pointer("/request/request_id")
-            .and_then(serde_json::Value::as_str)
-            .is_some_and(|id| (22..=128).contains(&id.len()) && Base64UrlString::new(id).is_ok());
-        if !legacy_id {
-            return Err(original_error.into());
-        }
-        // An unfinished issuance from before RequestId convergence needs a
-        // fresh challenge. Keep any cached ciphertext for normal validation.
-        let next_id = RequestId::new_v7_at(now.as_millisecond().max(0) as u64);
-        value["request"]["request_id"] = serde_json::to_value(next_id)?;
-        value["challenge"] = serde_json::Value::Null;
-        value["proof"] = serde_json::Value::Null;
-        Ok((serde_json::from_value(value)?, true))
+    fn load(bytes: &[u8]) -> Result<Self> {
+        Ok(serde_json::from_slice(bytes)?)
     }
 }
 
@@ -126,10 +108,10 @@ impl OwnStationContentHistoryEvent<'_> {
                 .await
                 .map_err(rejected)?;
             self.full()?;
-            let (mut state, refresh) = if let Some(bytes) = &previous {
-                Download::load(bytes, (reader.now)())?
+            let mut state = if let Some(bytes) = &previous {
+                Download::load(bytes)?
             } else {
-                (Download::new(history.clone(), (reader.now)()), true)
+                Download::new(history.clone(), (reader.now)())
             };
             state.request.validate()?;
             if state.request.content_history.as_ref() != Some(&history)
@@ -143,7 +125,7 @@ impl OwnStationContentHistoryEvent<'_> {
                 return Ok(ciphertext.clone());
             }
             let bytes = previous.as_ref().map(|bytes| bytes.as_slice());
-            if refresh {
+            if previous.is_none() {
                 if !save(reader, &key, bytes, &state).await? {
                     continue;
                 }
@@ -342,35 +324,29 @@ fn validate_ciphertext(backup: &KeyBackup, summary: &KeyBackupSummary) -> Result
 }
 
 #[cfg(test)]
-mod request_migration {
-    use serde_json::json;
-
+mod persisted_download {
     use super::*;
 
     #[test]
-    fn expired_lexical_request_id_cannot_reuse_the_previous_challenge() {
-        let bytes = serde_json::to_vec(&json!({
-            "request": {"request_id": "AAAAAAAAAAAAAAAAAAAAAA"},
-            "challenge": {"request_id": "AAAAAAAAAAAAAAAAAAAAAA"},
-            "proof": {"obsolete": true}, "ciphertext": null
-        }))
-        .unwrap();
-        let now = arkret_canonical::Timestamp::from_millisecond(1_800_000_000_000)
-            .ok()
-            .unwrap();
-        let (download, refresh) = Download::load(&bytes, now).unwrap();
-        assert!(refresh);
-        assert!(
-            download
+    fn request_roundtrip_rejects_obsolete_ids_and_malformed_challenges() {
+        let id = RequestId::new_v7_at(1_800_000_000_000);
+        let mut value = serde_json::json!({
+            "request": {"request_id": id},
+            "challenge": null, "proof": null, "ciphertext": null
+        });
+        let load = |value: &serde_json::Value| Download::load(&serde_json::to_vec(value).unwrap());
+        let state = load(&value).unwrap();
+        assert_eq!(
+            Download::load(&serde_json::to_vec(&state).unwrap())
+                .unwrap()
                 .request
-                .request_id
-                .as_str()
-                .starts_with("ak:request:")
+                .request_id,
+            id
         );
-        assert!(download.challenge.is_none() && download.proof.is_none());
-        let encoded = serde_json::to_vec(&download).unwrap();
-        let (same, refresh) = Download::load(&encoded, now).unwrap();
-        assert!(!refresh);
-        assert_eq!(same.request.request_id, download.request.request_id);
+        value["challenge"] = serde_json::json!({"invalid": true});
+        assert!(load(&value).is_err());
+        value["challenge"] = serde_json::Value::Null;
+        value["request"]["request_id"] = "AAAAAAAAAAAAAAAAAAAAAA".into();
+        assert!(load(&value).is_err());
     }
 }

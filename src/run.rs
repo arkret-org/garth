@@ -119,6 +119,11 @@ impl Error {
     /// The advertised wait is a floor, independent of the local retry step.
     pub fn reconnect_hint(&self) -> Option<Duration> {
         let millis = match self {
+            Self::RetryBudgetExhausted { retry_after_ms, .. } => Some(*retry_after_ms),
+            Self::Api {
+                retry_after: Some(hint),
+                ..
+            } => hint.delay_ms(),
             Self::Api { error, .. } => error.retry_after_ms(),
             _ => None,
         };
@@ -185,6 +190,7 @@ pub enum RunStopReason {
 pub enum RunErrorClass {
     RetryableTransport,
     RateLimited,
+    RetryBudgetExhausted,
     Unauthorized,
     InvalidConfiguration,
     StoreFailure,
@@ -207,6 +213,7 @@ pub fn classify_error(error: &Error) -> RunErrorClass {
         Error::Http(_) | Error::AuthorityCutBehind | Error::OwnStationSessionChanged => {
             RunErrorClass::RetryableTransport
         }
+        Error::RetryBudgetExhausted { .. } => RunErrorClass::RetryBudgetExhausted,
         Error::Api { status: 429, .. } => RunErrorClass::RateLimited,
         Error::Api { status: 401, .. } | Error::SessionRefreshProofRejected(_) => {
             RunErrorClass::Unauthorized
@@ -664,14 +671,21 @@ where
         provider: &TP,
         delay: Duration,
     ) -> Option<RunStopReason> {
-        if self.control.is_cancelled() {
-            return Some(RunStopReason::Cancelled);
+        let mut remaining = delay;
+        loop {
+            if self.control.is_cancelled() {
+                return Some(RunStopReason::Cancelled);
+            }
+            if !provider.is_active() {
+                return Some(RunStopReason::LifecycleEnded);
+            }
+            if remaining.is_zero() {
+                return None;
+            }
+            let quantum = remaining.min(Duration::from_secs(1));
+            self.executor.sleep(quantum).await;
+            remaining -= quantum;
         }
-        self.executor.sleep(delay).await;
-        if self.control.is_cancelled() {
-            return Some(RunStopReason::Cancelled);
-        }
-        (!provider.is_active()).then_some(RunStopReason::LifecycleEnded)
     }
 }
 
@@ -1014,6 +1028,27 @@ mod tests {
             cursor: cursor.to_owned(),
             reconnect_after_ms: None,
         }))
+    }
+
+    #[tokio::test]
+    async fn cancellation_during_a_long_backoff_never_reconnects() {
+        #[derive(Clone)]
+        struct Cancel(Arc<Mutex<Option<SyncLoopControl>>>);
+        impl Executor for Cancel {
+            async fn sleep(&self, quantum: Duration) {
+                assert_eq!(quantum, Duration::from_secs(1));
+                self.0.lock().unwrap().take().unwrap().cancel();
+            }
+        }
+        let slot = Arc::new(Mutex::new(None));
+        let runner = AccountRunner::new(Cancel(slot.clone()), MemoryStore::new());
+        *slot.lock().unwrap() = Some(runner.control());
+        let provider = Provider::new(runner.control(), Vec::new());
+        assert_eq!(
+            runner.wait(&provider, Duration::from_secs(120)).await,
+            Some(RunStopReason::Cancelled)
+        );
+        assert_eq!(provider.provides.load(Ordering::SeqCst), 0);
     }
 
     #[tokio::test]
@@ -1655,11 +1690,23 @@ mod tests {
     }
 
     #[derive(Clone, Debug, Default)]
-    struct Clock(Arc<Mutex<Vec<Duration>>>);
+    struct Clock(
+        Arc<Mutex<Vec<(usize, Duration)>>>,
+        Arc<Mutex<Vec<AccountSubscribeParameters>>>,
+    );
     impl Executor for Clock {
         async fn sleep(&self, duration: Duration) {
             if !duration.is_zero() {
-                self.0.lock().unwrap().push(duration);
+                assert!(duration <= Duration::from_secs(1));
+                let attempt = self.1.lock().unwrap().len();
+                let mut waits = self.0.lock().unwrap();
+                if let Some((previous, total)) = waits.last_mut()
+                    && *previous == attempt
+                {
+                    *total += duration;
+                } else {
+                    waits.push((attempt, duration));
+                }
             }
         }
     }
@@ -1745,6 +1792,7 @@ mod tests {
                     station_cas_batch("ak:cursor:fresh", 1, false, true),
                 ],
             );
+            provider.requests = clock.1.clone();
             provider.demand = AccountSubscribeParameters {
                 filter: Some(Default::default()),
                 replace_filter: Some(true),

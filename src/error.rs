@@ -49,6 +49,11 @@ pub enum Error {
     /// The declared window extends beyond the verified readable tail.
     #[error("stream {stream_ref:?} has an incomplete readable tail")]
     StreamTailIncomplete { stream_ref: arkret_wire::StreamRef },
+    #[error("automatic retry budget exhausted for {operation:?}; next slot in {retry_after_ms} ms")]
+    RetryBudgetExhausted {
+        operation: arkret_wire::ServiceOperationId,
+        retry_after_ms: u64,
+    },
     #[error("protocol error: {0}")]
     Protocol(String),
     /// Local context retirement leaves an in-flight write's outcome unknown.
@@ -101,29 +106,24 @@ impl Error {
         let Self::Api { error, .. } = self else {
             return false;
         };
-        const CODES: &[&str] = &[
-            "cursor_expired",
-            "cursor_integrity_invalid",
-            "cursor_invalid",
-            "invalid_cursor",
-            "stream_resync_required",
-        ];
-        let code = error.code();
-        if CODES.contains(&code) {
-            return true;
+        use arkret_wire::{ErrorCode, ReasonCode};
+        match error.error_code() {
+            Some(
+                ErrorCode::CursorExpired
+                | ErrorCode::CursorIntegrityInvalid
+                | ErrorCode::CursorInvalid
+                | ErrorCode::StreamResyncRequired,
+            ) => true,
+            Some(ErrorCode::ParamInvalid) => matches!(
+                error
+                    .extensions
+                    .get("reason_code")
+                    .and_then(serde_json::Value::as_str)
+                    .map(ReasonCode::from_wire),
+                Some(ReasonCode::InvalidCursor)
+            ),
+            _ => false,
         }
-        if code != "param_invalid" {
-            return false;
-        }
-        error
-            .extensions
-            .get("reason_code")
-            .and_then(serde_json::Value::as_str)
-            .is_some_and(|reason| CODES.contains(&reason))
-            // The closed WebSocket error carrier preserves code/message,
-            // but has no HTTP reason_code extension. A param_invalid message
-            // identifying the cursor is still a cursor parameter refusal.
-            || error.detail.to_ascii_lowercase().contains("cursor")
     }
 }
 
@@ -156,18 +156,44 @@ mod tests {
     }
 
     #[test]
-    fn canonical_cursor_constraint_messages_keep_their_reset_semantics() {
-        for (message, expected) in [
-            ("cursor must use the canonical SDK wire profile", true),
-            ("invalid committed stream cursor", true),
-            ("realm_ids must not be empty", false),
+    fn local_retry_budget_is_not_retried_by_the_runner() {
+        let operation = arkret_wire::ServiceOperationId::SelfEventsCommandSubmitV1;
+        let error = Error::from(arkret_http_client::Error::RetryBudgetExhausted {
+            operation,
+            retry_after_ms: 12345,
+        });
+        assert!(!crate::run::is_retryable(&error));
+        assert_eq!(
+            error.reconnect_hint(),
+            Some(std::time::Duration::from_millis(12345))
+        );
+        assert!(
+            matches!(error,Error::RetryBudgetExhausted{operation: actual,..} if actual==operation)
+        );
+    }
+
+    #[test]
+    fn only_structured_cursor_signals_can_reset_a_checkpoint() {
+        for (code, reason, expected) in [
+            ("param_invalid", None, false),
+            ("param_invalid", Some("filter_invalid"), false),
+            ("param_invalid", Some("invalid_cursor"), true),
+            ("invalid_cursor", None, false),
+            ("cursor_expired", None, true),
+            ("stream_resync_required", None, true),
         ] {
-            let failure = Error::Api {
-                status: 400,
-                error: Box::new(Problem::new("param_invalid", 400, message)),
-                retry_after: None,
-            };
-            assert_eq!(failure.is_invalid_cursor(), expected);
+            for message in ["invalid committed stream cursor", "筛选条件无效"] {
+                let mut error = Problem::new(code, 400, message);
+                if let Some(reason) = reason {
+                    error.extensions.insert("reason_code".into(), reason.into());
+                }
+                let failure = Error::Api {
+                    status: 400,
+                    error: Box::new(error),
+                    retry_after: None,
+                };
+                assert_eq!(failure.is_invalid_cursor(), expected);
+            }
         }
         let revoked = Error::Api {
             status: 403,
@@ -229,6 +255,13 @@ impl From<arkret_http_client::Error> for Error {
                 status,
                 error,
                 retry_after,
+            },
+            arkret_http_client::Error::RetryBudgetExhausted {
+                operation,
+                retry_after_ms,
+            } => Self::RetryBudgetExhausted {
+                operation,
+                retry_after_ms,
             },
             arkret_http_client::Error::Http(message) => Self::Http(message),
             arkret_http_client::Error::InsecureUrl(message) => Self::InsecureUrl(message),
