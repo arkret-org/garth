@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 
 use arkret_event_draft::{EventContentEnvelopesExt as _, EventPayloadExt as _};
-use arkret_models_collaboration::events_payloads::DeviceAuthorizePayload;
+use arkret_models_kernel::events_payloads::device_identity::DeviceAuthorizePayload;
 use arkret_models_crypto::{
     BackupKind, EncryptedEnvelopeEncryptionContext, KeyBackup, KeyBackupSignatureAlgorithm,
     RecoveryMethod, RecoveryPolicySetPayload, RecoverySignatureAlgorithm, SecretStorageEntry,
@@ -75,7 +75,7 @@ impl OwnStationHumanPcrGenesis {
         }
         match scope {
             ScopeRef::Realm { .. } => {
-                use arkret_models_collaboration::events_payloads::realm::RealmPurpose;
+                use arkret_models_kernel::events_payloads::realm::RealmPurpose;
                 if !matches!(
                     created.event.as_realm_create()?.object.purpose,
                     RealmPurpose::Collaboration

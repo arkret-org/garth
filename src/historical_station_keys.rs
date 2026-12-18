@@ -295,12 +295,7 @@ where
     F: FnMut(arkret_wire::Did) -> Fut,
     Fut: std::future::Future<Output = Result<AuthenticatedServiceResolution>>,
 {
-    let current: AuthenticatedServiceResolution =
-        serde_json::from_value(bundle.current_route_record.clone()).map_err(|error| {
-            Error::Protocol(format!(
-                "current authority route is not a typed service resolution: {error}"
-            ))
-        })?;
+    let current = bundle.current_route_record.clone();
     if current.service_id != bundle.current_assertion.current_service_id {
         return Err(Error::Protocol(
             "current authority route belongs to another Station".to_owned(),
@@ -463,9 +458,8 @@ mod tests {
 
     #[tokio::test]
     async fn sidecar_audience_requires_authenticated_home_and_continuous_cut() {
-        use arkret_models_collaboration::sidecar::{
-            SidecarAudienceUnsigned, SidecarEncryptionMode,
-        };
+        use arkret_models_collaboration::sidecar::SidecarAudienceUnsigned;
+        use arkret_models_kernel::sidecar_types::SidecarEncryptionMode;
         let at = Utc.with_ymd_and_hms(2026, 5, 1, 0, 0, 0).unwrap();
         let home = webvh_station("owner.example", 61, at);
         let stream = crate::test_fixtures::realm_stream();
@@ -629,7 +623,7 @@ mod tests {
             genesis_commit,
             producer_signer_fact: None,
             authority_transitions: vec![],
-            current_route_record: serde_json::to_value(&station.resolution).unwrap(),
+            current_route_record: station.resolution.clone(),
             current_assertion: arkret_wire::RealmAuthorityCurrentAssertion {
                 realm_id: crate::test_fixtures::realm_id(),
                 current_generation: 0,

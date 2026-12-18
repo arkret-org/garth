@@ -1,6 +1,6 @@
 //! Playback of an independent media Service recording from accepted history.
 use arkret_event_draft::EventPayloadExt;
-use arkret_models_collaboration::authority_commit::CallServiceHistoricalSignerFact;
+use arkret_models_kernel::authority_commit::CallServiceHistoricalSignerFact;
 use arkret_models_collaboration::events_payloads::call::CaptureProducer;
 use arkret_signatures::{EventProofBuilder, PublicKeyMaterial};
 use arkret_wire::{ActorId, CommittedEventFullView};

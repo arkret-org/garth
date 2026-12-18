@@ -59,7 +59,7 @@ fn closed_join_rule_value(
     // gate in the same signed cut's policy bundle. The Station evaluated the
     // gates at admission; the client only checks the signed rows agree.
     if value == "restricted" || value == "knock_restricted" {
-        let bundle: arkret_models_collaboration::events_payloads::RealmPolicyBundlePayload =
+        let bundle: arkret_models_kernel::events_payloads::realm::RealmPolicyBundlePayload =
             serde_json::from_value(policy.clone()).map_err(protocol)?;
         let automatic = bundle.join_policy.is_some_and(|join_policy| {
             join_policy.gates.iter().any(|gate| {
@@ -164,7 +164,7 @@ pub fn validate_floor_product_rows(
         }
         match selector {
             CurrentSelector::RealmGenesis => {
-                let parsed: arkret_models_collaboration::events_payloads::RealmGenesis =
+                let parsed: arkret_models_kernel::events_payloads::realm::RealmGenesis =
                     closed_current_value(value, "realm_genesis")?;
                 parsed.validate().map_err(protocol)?;
                 // Private Realm genesis must never enter a member floor.
@@ -174,7 +174,7 @@ pub fn validate_floor_product_rows(
                     ));
                 }
                 direct_conversation =
-                    parsed.purpose == arkret_models_collaboration::events_payloads::RealmPurpose::DirectConversation;
+                    parsed.purpose == arkret_models_kernel::events_payloads::realm::RealmPurpose::DirectConversation;
                 genesis = true;
             }
             CurrentSelector::RealmAuthorityRoot => {
@@ -214,14 +214,14 @@ pub fn validate_floor_product_rows(
                 .map_err(protocol)?;
             }
             CurrentSelector::RealmProfile => {
-                let parsed: arkret_models_collaboration::events_payloads::RealmProfile =
+                let parsed: arkret_models_kernel::events_payloads::realm::RealmProfile =
                     closed_current_value(value, "realm_profile")?;
                 if parsed.to_value().map_err(protocol)? != *value {
                     return Err(protocol("signed Realm profile is not its closed value"));
                 }
             }
             CurrentSelector::RealmPolicyBundle => {
-                let parsed: arkret_models_collaboration::events_payloads::RealmPolicyBundlePayload =
+                let parsed: arkret_models_kernel::events_payloads::realm::RealmPolicyBundlePayload =
                     closed_current_value(value, "realm_policy_bundle")?;
                 if parsed.policy_revision == 0 {
                     return Err(protocol("signed policy bundle has no policy revision"));
@@ -605,7 +605,7 @@ pub fn validate_floor_product_rows(
                 }
             }
             CurrentSelector::RealmMediaService => {
-                let descriptor: arkret_models_collaboration::events_payloads::realm::RealmMediaServiceValue =
+                let descriptor: arkret_models_kernel::events_payloads::realm::RealmMediaServiceValue =
                     closed_current_value(value, "realm_media_service")?;
                 descriptor.validate().map_err(protocol)?;
             }
@@ -1098,8 +1098,8 @@ mod tests {
             realm_id: realm.clone(),
         };
         let genesis = serde_json::to_value(
-            arkret_models_collaboration::events_payloads::realm::RealmGenesis::new(
-                arkret_models_collaboration::events_payloads::realm::RealmPurpose::Collaboration,
+            arkret_models_kernel::events_payloads::realm::RealmGenesis::new(
+                arkret_models_kernel::events_payloads::realm::RealmPurpose::Collaboration,
                 arkret_wire::GenesisSalt::new("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
                     .unwrap(),
                 arkret_wire::TrustDomainId::new("ak:trust_domain:server.example").unwrap(),

@@ -8,10 +8,7 @@ use std::sync::Arc;
 use arkret_http_client::own_station_results::{
     BoundOwnStationResponse, OwnStationSessionSnapshot, OwnStationStateClient,
 };
-use arkret_models_collaboration::authority_commit::{
-    AccountDeviceHistoricalSignerFact, SelfAuthoritySubmitRequestBody,
-    SelfAuthoritySubmitResponseBody,
-};
+use arkret_models_kernel::authority_commit::{AccountDeviceHistoricalSignerFact, SelfAuthoritySubmitRequestBody, SelfAuthoritySubmitResponseBody};
 use arkret_models_collaboration::sidecar::SidecarHistorySnapshotExt as _;
 use arkret_models_collaboration::sync_frames::account_sync::StreamWindowStartBasis;
 use arkret_models_identity::signer_key_operations::{
@@ -48,7 +45,7 @@ pub use pcr_genesis::{
 struct VerifiedSigners {
     services: BTreeMap<
         EventId,
-        arkret_models_collaboration::authority_commit::CallServiceHistoricalSignerFact,
+        arkret_models_kernel::authority_commit::CallServiceHistoricalSignerFact,
     >,
     messages: BTreeMap<u64, AccountDeviceHistoricalSignerFact>,
     captures: BTreeMap<EventId, arkret_signatures::PublicKeyMaterial>,
@@ -82,7 +79,7 @@ impl OwnStationScanPage {
         &self,
         id: &EventId,
     ) -> Result<
-        Option<&arkret_models_collaboration::authority_commit::CallServiceHistoricalSignerFact>,
+        Option<&arkret_models_kernel::authority_commit::CallServiceHistoricalSignerFact>,
     > {
         self.response.value()?;
         Ok(self.verified_signers.services.get(id))
@@ -1174,7 +1171,7 @@ fn prepare_original(
             || (source == OriginalSource::Ordinary
                 && event.kind == arkret_wire::EventKind::CallState
                 && full.commit.producer_signer_fact_digest.is_some())
-            || arkret_models_collaboration::authority_commit::uses_compensation_delegation(event))
+            || arkret_models_kernel::authority_commit::uses_compensation_delegation(event))
     {
         SignerKeyQuerySelector::HistoricalEvent {
             sender: HistoricalSignerKeyQuerySender::Service {
@@ -1252,7 +1249,7 @@ fn verify_original_signer(
 ) -> Result<(
     arkret_signatures::PublicKeyMaterial,
     Option<AccountDeviceHistoricalSignerFact>,
-    Option<arkret_models_collaboration::authority_commit::CallServiceHistoricalSignerFact>,
+    Option<arkret_models_kernel::authority_commit::CallServiceHistoricalSignerFact>,
 )> {
     let mut service_fact = None;
     let mut signer_fact = None;
@@ -1272,10 +1269,7 @@ fn verify_original_signer(
             "historical signer result belongs to a different Event",
         ));
     }
-    use arkret_models_collaboration::authority_commit::{
-        CompensationExecutorSignerFact, CompensationStationSigner,
-        MembershipCompensationSignerFact, uses_compensation_delegation,
-    };
+    use arkret_models_kernel::authority_commit::{CompensationExecutorSignerFact, CompensationStationSigner, MembershipCompensationSignerFact, uses_compensation_delegation};
     let encoded_key = if uses_compensation_delegation(event) {
         let (fact, basis, encoded) = match (resolution, &original.selector) {
             (
@@ -1352,8 +1346,8 @@ fn verify_original_signer(
                     key, accepted_at, ..
                 } = resolution
                 {
-                    let fact = arkret_models_collaboration::authority_commit::CallServiceHistoricalSignerFact {
-                        kind: arkret_models_collaboration::authority_commit::CallServiceHistoricalSignerFactKind::CallService,
+                    let fact = arkret_models_kernel::authority_commit::CallServiceHistoricalSignerFact {
+                        kind: arkret_models_kernel::authority_commit::CallServiceHistoricalSignerFactKind::CallService,
                         event_id: event.event_id.clone(),
                         actor: event.actual_signer().clone(),
                         verification_method: proof.verification_method.clone(),
@@ -1374,7 +1368,7 @@ fn verify_original_signer(
                         ));
                     };
                     let fact =
-                    arkret_models_collaboration::authority_commit::ServiceHistoricalSignerFact {
+                    arkret_models_kernel::authority_commit::ServiceHistoricalSignerFact {
                         event_id: event.event_id.clone(),
                         actor: event.actual_signer().clone(),
                         verification_method: proof.verification_method.clone(),
@@ -2019,7 +2013,7 @@ fn agent_pcr_genesis_original(
     if event.kind != arkret_wire::EventKind::RealmCreate {
         return Ok(OriginalSource::Ordinary);
     }
-    let payload: arkret_models_collaboration::events_payloads::realm::RealmCreatePayload =
+    let payload: arkret_models_kernel::events_payloads::realm::RealmCreatePayload =
         serde_json::from_value(
             serde_json::to_value(&event.payload).map_err(|error| protocol(&error.to_string()))?,
         )
@@ -2029,7 +2023,7 @@ fn agent_pcr_genesis_original(
         .validate()
         .map_err(|error| protocol(&error.to_string()))?;
     if payload.object.purpose
-        != arkret_models_collaboration::events_payloads::realm::RealmPurpose::AgentControl
+        != arkret_models_kernel::events_payloads::realm::RealmPurpose::AgentControl
     {
         return Ok(OriginalSource::Ordinary);
     }
@@ -3472,7 +3466,7 @@ pub(crate) mod tests {
             governance_generation: 0,
         };
         let original_fact =
-            arkret_models_collaboration::authority_commit::AccountDeviceHistoricalSignerFact {
+            arkret_models_kernel::authority_commit::AccountDeviceHistoricalSignerFact {
                 endpoint_auth_bundle_id: crate::test_fixtures::anchor()
                     .endpoint_auth_bundle
                     .endpoint_auth_bundle_id
@@ -3709,10 +3703,8 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn collaboration_genesis_uses_exact_get_and_historical_signature() {
-        use arkret_models_collaboration::authority_commit::AccountDeviceHistoricalSignerFact;
-        use arkret_models_collaboration::events_payloads::realm::{
-            RealmCreatePayload, RealmGenesis, RealmPurpose,
-        };
+        use arkret_models_kernel::authority_commit::AccountDeviceHistoricalSignerFact;
+        use arkret_models_kernel::events_payloads::realm::{RealmCreatePayload, RealmGenesis, RealmPurpose};
         use arkret_signatures::{Ed25519DetachedJwsSigner, SignEventOptions, sign_event};
 
         let (agent, pcr, mut key) = native_self_genesis_fixture("alice");
@@ -3827,7 +3819,7 @@ pub(crate) mod tests {
     async fn assert_batched_page_signers(
         event: &arkret_wire::Event,
         first: &arkret_wire::StreamCommit,
-        first_fact: &arkret_models_collaboration::authority_commit::AccountDeviceHistoricalSignerFact,
+        first_fact: &arkret_models_kernel::authority_commit::AccountDeviceHistoricalSignerFact,
         signing_key: &ed25519_dalek::SigningKey,
     ) {
         use arkret_signatures::{Ed25519DetachedJwsSigner, SignEventOptions, sign_event};
@@ -4139,7 +4131,7 @@ pub(crate) mod tests {
         arkret_wire::StreamCommit,
         arkret_models_identity::ResolvedSignerKey,
     ) {
-        use arkret_models_collaboration::events_payloads::realm::{RealmGenesis, RealmPurpose};
+        use arkret_models_kernel::events_payloads::realm::{RealmGenesis, RealmPurpose};
         use arkret_signatures::{Ed25519DetachedJwsSigner, SignEventOptions, sign_event};
         let station = arkret_wire::DidCoreId::new("ak:did_core:web:station.example").unwrap();
         let controller = if controller_name == "alice" {
@@ -4183,7 +4175,7 @@ pub(crate) mod tests {
         )
         .unwrap();
         let mut create =
-            arkret_models_collaboration::events_payloads::realm::RealmCreatePayload::new(object);
+            arkret_models_kernel::events_payloads::realm::RealmCreatePayload::new(object);
         create.birth_anchor_assertion = Some(proof);
         let payload = create.to_value().unwrap();
         let mut event =
@@ -4405,7 +4397,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn ordinary_applet_service_consumption_verifies_the_original_ed25519_and_minimal_binding()
     {
-        use arkret_models_collaboration::authority_commit::ServiceHistoricalSignerFact;
+        use arkret_models_kernel::authority_commit::ServiceHistoricalSignerFact;
         use arkret_models_identity::ServiceHistoricalSigningKey;
         let suite = arkret_canonical::DigestSuite::Sha256;
         let mut event = crate::test_fixtures::event(
@@ -4531,8 +4523,8 @@ pub(crate) mod tests {
         let mut commit =
             crate::test_fixtures::commit(79, &event, crate::test_fixtures::realm_stream(), 2);
         commit.committed_at = crate::test_fixtures::at(3);
-        let fact = arkret_models_collaboration::authority_commit::RealmDeviceHistoricalSignerFact {
-            kind: arkret_models_collaboration::authority_commit::RealmDeviceHistoricalSignerFactKind::RealmDevice,
+        let fact = arkret_models_kernel::authority_commit::RealmDeviceHistoricalSignerFact {
+            kind: arkret_models_kernel::authority_commit::RealmDeviceHistoricalSignerFactKind::RealmDevice,
             event_id: event.event_id.clone(), actor_id: event.actor_id.clone(),
             verification_method: method,
             public_key_base64url: arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(key.verifying_key().as_bytes())).unwrap(),
@@ -4862,7 +4854,7 @@ pub(crate) mod tests {
         let avatar = format!("ak:blob:sha256:{}", "ab".repeat(32));
         event.payload = serde_json::from_value(match kind {
             arkret_wire::EventKind::ProfileCreate => serde_json::to_value(
-                arkret_models_collaboration::events_payloads::ActorProfileCreatePayload {
+                arkret_models_kernel::events_payloads::actor_profile::ActorProfileCreatePayload {
                     object: arkret_models_identity::ActorProfileDefinition {
                         principal_id: Some(
                             event.actor_id.as_account_id().unwrap().principal_id.clone(),
@@ -4890,7 +4882,7 @@ pub(crate) mod tests {
             .unwrap(),
             arkret_wire::EventKind::ProfileUpdate => serde_json::to_value(
                 serde_json::from_value::<
-                    arkret_models_collaboration::events_payloads::ActorProfileUpdatePayload,
+                    arkret_models_kernel::events_payloads::actor_profile::ActorProfileUpdatePayload,
                 >(serde_json::json!({
                     "actor_profile_id": arkret_wire::ActorProfileId::from_event_id(&event.event_id),
                     "patch": {"avatar_blob_ref": avatar}

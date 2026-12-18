@@ -999,7 +999,7 @@ mod tests {
         .unwrap();
         let expected = arkret_canonical::canonical_json_bytes(&request.submission.event).unwrap();
         let queued = queue_authored_message(request).unwrap();
-        let arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody::Event(
+        let arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody::Event(
             submission,
         ) = queued.request
         else {

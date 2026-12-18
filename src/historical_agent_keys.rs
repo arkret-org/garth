@@ -288,9 +288,7 @@ pub(crate) fn agent_fact_digest(
     committed_at: chrono::DateTime<chrono::Utc>,
     resolution: &SignerKeyResolution,
 ) -> Option<arkret_wire::Hash> {
-    use arkret_models_collaboration::authority_commit::{
-        AgentRuntimeHistoricalSignerFact, AgentRuntimeHistoricalSignerFactKind,
-    };
+    use arkret_models_kernel::authority_commit::{AgentRuntimeHistoricalSignerFact, AgentRuntimeHistoricalSignerFactKind};
     let SignerKeyResolution::HistoricalResolved {
         key,
         endpoint_auth_bundle_id,

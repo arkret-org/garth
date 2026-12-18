@@ -41,7 +41,7 @@ pub fn accepted_mls_transition(
         .map_err(|error| format!("accepted MLS transition is malformed: {error}"))?;
     let binding = match &item.event.kind {
         arkret_wire::EventKind::MlsGenesis => {
-            let payload: arkret_models_collaboration::events_payloads::MlsGenesisPayload =
+            let payload: arkret_models_kernel::events_payloads::mls::MlsGenesisPayload =
                 event_payload(&item.event)?;
             payload
                 .validate()
@@ -49,7 +49,7 @@ pub fn accepted_mls_transition(
             payload.governance_binding
         }
         arkret_wire::EventKind::MlsCommit => {
-            let payload: arkret_models_collaboration::events_payloads::MlsCommitPayload =
+            let payload: arkret_models_kernel::events_payloads::mls::MlsCommitPayload =
                 event_payload(&item.event)?;
             payload
                 .validate()

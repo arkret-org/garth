@@ -14,9 +14,7 @@ use std::time::Duration;
 use arkret_http_client::ClientRequestOptions;
 #[cfg(test)]
 use arkret_identity::VerifiedSubmission;
-use arkret_models_collaboration::authority_commit::{
-    SelfAuthoritySubmitRequestBody, SelfAuthoritySubmitResponseBody,
-};
+use arkret_models_kernel::authority_commit::{SelfAuthoritySubmitRequestBody, SelfAuthoritySubmitResponseBody};
 use arkret_retry::{Jitter, RetryPolicy};
 use arkret_wire::{EventId, Problem, StreamCommit};
 use chrono::{DateTime, Utc};
@@ -831,7 +829,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use arkret_canonical::DigestSuite;
-    use arkret_models_collaboration::authority_commit::AuthorityRealmAuthorityHandoffRequestBody;
+    use arkret_models_kernel::authority_commit::AuthorityRealmAuthorityHandoffRequestBody;
     use arkret_signatures::{Ed25519DetachedJwsSigner, SignEventOptions, sign_event};
     use arkret_wire::{
         ActorId, AuthoredEvent, AuthorityCommitStatus, AuthorityRejectionStatus,

@@ -291,7 +291,7 @@ pub async fn read_own_station_human_pcr_genesis(
     authorize.validate_shape()?;
     authorize.commit.validate_content_address()?;
     let unit = PcrGenesisUnit::new(create.event.clone(), authorize.event.clone())?;
-    let payload: arkret_models_collaboration::events_payloads::RealmCreatePayload =
+    let payload: arkret_models_kernel::events_payloads::realm::RealmCreatePayload =
         serde_json::from_value(serde_json::to_value(&create.event.payload)?)?;
     let target = payload
         .object

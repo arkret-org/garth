@@ -1281,8 +1281,8 @@ mod tests {
                 bytes: route.signing_key.verifying_key().to_bytes().to_vec(),
             },
         );
-        let genesis_value = arkret_models_collaboration::events_payloads::realm::RealmGenesis::new(
-            arkret_models_collaboration::events_payloads::realm::RealmPurpose::Collaboration,
+        let genesis_value = arkret_models_kernel::events_payloads::realm::RealmGenesis::new(
+            arkret_models_kernel::events_payloads::realm::RealmPurpose::Collaboration,
             arkret_wire::GenesisSalt::new("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA").unwrap(),
             arkret_wire::TrustDomainId::new("ak:trust_domain:server.example").unwrap(),
             arkret_wire::SecurityClass::Standard,
@@ -1300,7 +1300,7 @@ mod tests {
             arkret_wire::DidCoreId::new("ak:did_core:web:founder.example").unwrap(),
             station.clone(),
             serde_json::to_value(
-                arkret_models_collaboration::events_payloads::realm::RealmCreatePayload::new(
+                arkret_models_kernel::events_payloads::realm::RealmCreatePayload::new(
                     genesis_value,
                 ),
             )
@@ -1419,7 +1419,7 @@ mod tests {
             genesis_commit: genesis_commit.clone(),
             producer_signer_fact: None,
             authority_transitions: vec![],
-            current_route_record: serde_json::to_value(&route.resolution).unwrap(),
+            current_route_record: route.resolution.clone(),
             current_assertion: assertion,
         };
         let authority_request = RealmAuthorityBundleRequestBody {
@@ -1638,8 +1638,8 @@ mod tests {
             stream_position: 0,
             commit_id: genesis_commit.commit_id.clone(),
         };
-        let genesis_value = arkret_models_collaboration::events_payloads::realm::RealmGenesis::new(
-            arkret_models_collaboration::events_payloads::realm::RealmPurpose::Collaboration,
+        let genesis_value = arkret_models_kernel::events_payloads::realm::RealmGenesis::new(
+            arkret_models_kernel::events_payloads::realm::RealmPurpose::Collaboration,
             arkret_wire::GenesisSalt::new("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA").unwrap(),
             arkret_wire::TrustDomainId::new("ak:trust_domain:server.example").unwrap(),
             arkret_wire::SecurityClass::Standard,
@@ -2277,7 +2277,7 @@ mod tests {
         }
         sign_snapshot(&mut handoff_snapshot);
         let private_state =
-            arkret_models_collaboration::authority_commit::ManagementPrivateHandoffManifest {
+            arkret_models_kernel::authority_commit::ManagementPrivateHandoffManifest {
                 realm_id: request.stream_ref.require_realm_id().unwrap().clone(),
                 governance_generation: 0,
                 final_stream_heads_digest: arkret_wire::Hash::new(
@@ -2369,7 +2369,7 @@ mod tests {
                 handoff: handoff.clone(),
             });
         successor_bundle.current_route_record =
-            serde_json::to_value(&successor.resolution).unwrap();
+            successor.resolution.clone();
         successor_bundle.current_assertion.current_generation = 1;
         successor_bundle.current_assertion.current_service_id = successor_id;
         successor_bundle.current_assertion.last_handoff_ref = Some(handoff.handoff_id.clone());
@@ -2396,7 +2396,7 @@ mod tests {
                 bytes: successor.signing_key.verifying_key().to_bytes().to_vec(),
             },
         );
-        arkret_models_collaboration::authority_commit::AuthorityRealmAuthorityHandoffRequestBody {
+        arkret_models_kernel::authority_commit::AuthorityRealmAuthorityHandoffRequestBody {
             private_state: private_state.into(),
             handoff: handoff.clone(),
             final_stream_heads: handoff_snapshot.visible_stream_heads.clone(),

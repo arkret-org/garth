@@ -59,7 +59,7 @@ pub use actor_profile_directory::{
     ActorProfileDirectory, ActorProfileResolveTransport, ActorProfileUnavailableCause,
     ActorProfileView, DEFAULT_ACTOR_PROFILE_FRESH_FOR_SECONDS,
 };
-pub use arkret_models_collaboration::authority_commit::AuthorityRealmAuthorityHandoffRequestBody;
+pub use arkret_models_kernel::authority_commit::AuthorityRealmAuthorityHandoffRequestBody;
 pub use arkret_models_collaboration::signal_plaintext::{
     MAX_SIGNAL_PLAINTEXT_TTL_MS, SignalPlaintext, SignalPlaintextKind, SignalPlaintextProfile,
     SignalSequence, SignalSequenceDecision, SignalSequenceDomain, SignalSequenceEndpoint,

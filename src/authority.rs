@@ -7,11 +7,7 @@ use arkret_identity::{
     RealmAuthorityFreshness, RealmAuthorityKeyDirectory, VerifiedSubmission,
     verify_realm_authority_bundle,
 };
-use arkret_models_collaboration::authority_commit::{
-    AuthorityRealmAuthorityHandoffRequestBody, DirectConversationFoundingUnitSubmission,
-    OrdinaryRealmBootstrapUnitSubmission, SelfAuthoritySubmitRequestBody,
-    SelfAuthoritySubmitResponseBody,
-};
+use arkret_models_kernel::authority_commit::{AuthorityRealmAuthorityHandoffRequestBody, DirectConversationFoundingUnitSubmission, OrdinaryRealmBootstrapUnitSubmission, SelfAuthoritySubmitRequestBody, SelfAuthoritySubmitResponseBody};
 use arkret_wire::{
     AuthorityCommitStatus, AuthorityRejectionStatus, AuthoritySubmitRequestBody,
     AuthoritySubmitResponseBody, EventId, RealmAuthorityBundle, RealmAuthorityBundleRequestBody,
@@ -929,7 +925,7 @@ mod acceptance_proof_tests {
             genesis_commit: genesis_commit.clone(),
             producer_signer_fact: None,
             authority_transitions: vec![],
-            current_route_record: serde_json::to_value(&route.resolution).unwrap(),
+            current_route_record: route.resolution.clone(),
             current_assertion: assertion,
         };
 

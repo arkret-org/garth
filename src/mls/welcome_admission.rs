@@ -993,7 +993,7 @@ mod tests {
             genesis_commit: commit,
             producer_signer_fact: None,
             authority_transitions: vec![],
-            current_route_record: serde_json::to_value(route.resolution).unwrap(),
+            current_route_record: route.resolution.clone(),
             current_assertion: assertion,
         };
         let keys = arkret_identity::RealmAuthorityKeyMap::new().with_key(

@@ -3,9 +3,8 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use arkret_models_collaboration::events_payloads::{
-    DeviceAuthorizationBindingKind, DeviceOrPrincipalRef, SignatureMaterial,
-};
+use arkret_models_kernel::events_payloads::device_identity::{DeviceAuthorizationBindingKind, DeviceOrPrincipalRef};
+use arkret_models_kernel::events_payloads::signature::SignatureMaterial;
 use arkret_models_crypto::{
     ContentContext, ContentRootBackupEntry, EncryptedEnvelope, EventContentMaterial,
     EventContentPreEncryptionHeader, EventContentRoutingContext, KeyBackupPlaintext,
@@ -158,7 +157,7 @@ fn business_original(
     event: arkret_wire::Event,
     previous: Option<&CommittedEventFullView>,
 ) -> CommittedEventFullView {
-    let fact = arkret_models_collaboration::authority_commit::AccountDeviceHistoricalSignerFact {
+    let fact = arkret_models_kernel::authority_commit::AccountDeviceHistoricalSignerFact {
         endpoint_auth_bundle_id: f.endpoint_auth_bundle.endpoint_auth_bundle_id.clone(),
         event_id: event.event_id.clone(),
         actor: event.actor_id.clone(),
@@ -398,9 +397,7 @@ async fn mnemonic_root_import_checks_original_signers_and_keeps_only_selected_hi
             Some(policy_full.commit.commit_id.clone()),
         );
         // Business creation and epoch are accepted under a separate stream.
-        use arkret_models_collaboration::events_payloads::realm::{
-            RealmCreatePayload, RealmGenesis, RealmPurpose,
-        };
+        use arkret_models_kernel::events_payloads::realm::{RealmCreatePayload, RealmGenesis, RealmPurpose};
         let direct = refusal == "direct";
         let private = matches!(refusal, "private_creation" | "private_upgrade");
         let upgrade = refusal == "private_upgrade";
@@ -486,7 +483,7 @@ async fn mnemonic_root_import_checks_original_signers_and_keeps_only_selected_hi
             create
         };
         let scope = create.commit.stream_ref.scope_ref();
-        let mut genesis: arkret_models_collaboration::events_payloads::MlsGenesisPayload =
+        let mut genesis: arkret_models_kernel::events_payloads::mls::MlsGenesisPayload =
             serde_json::from_value(genesis).unwrap();
         genesis.creator_leaf_authority.authorization_event_ref = pair[1].event.event_id.clone();
         genesis.creator_leaf_authority.leaf_signature_key_base64url =

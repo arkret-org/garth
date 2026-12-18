@@ -77,7 +77,7 @@ pub fn personal_sidecar_create(
     signing_key: &ed25519_dalek::SigningKey,
 ) -> (
     Event,
-    arkret_models_collaboration::authority_commit::AccountDeviceHistoricalSignerFact,
+    arkret_models_kernel::authority_commit::AccountDeviceHistoricalSignerFact,
     Value,
 ) {
     use arkret_signatures::{Ed25519DetachedJwsSigner, SignEventOptions, sign_event};
@@ -105,7 +105,7 @@ pub fn personal_sidecar_create(
     )
     .unwrap();
     let create = create.into_event();
-    let fact = arkret_models_collaboration::authority_commit::AccountDeviceHistoricalSignerFact {
+    let fact = arkret_models_kernel::authority_commit::AccountDeviceHistoricalSignerFact {
         endpoint_auth_bundle_id: crate::test_fixtures::anchor()
             .endpoint_auth_bundle
             .endpoint_auth_bundle_id
@@ -121,7 +121,7 @@ pub fn personal_sidecar_create(
         id: arkret_wire::RealmId::from_event_id(&create.event_id),
         schema: "ak.schema.sidecar.v1".into(),
         encryption_mode:
-            arkret_models_collaboration::sidecar::SidecarEncryptionMode::PlaintextAllowed,
+            arkret_models_kernel::sidecar_types::SidecarEncryptionMode::PlaintextAllowed,
         source_realm_id: source,
         controller_account_id: controller.clone(),
         state: arkret_models_collaboration::sidecar::SidecarState::Active,
@@ -142,7 +142,7 @@ pub fn message_payload(seed: u8) -> Value {
 }
 
 pub fn genesis_payload(seed: u8, realm: RealmId) -> Value {
-    let payload = arkret_models_collaboration::events_payloads::MlsGenesisPayload {
+    let payload = arkret_models_kernel::events_payloads::mls::MlsGenesisPayload {
         cipher_suite: arkret_wire::NonEmptyString::new(
             "MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519",
         )
@@ -158,7 +158,7 @@ pub fn genesis_payload(seed: u8, realm: RealmId) -> Value {
         ))
         .unwrap(),
         creator_leaf_authority:
-            arkret_models_collaboration::events_payloads::MlsGenesisCreatorLeafAuthority {
+            arkret_models_kernel::events_payloads::mls::MlsGenesisCreatorLeafAuthority {
                 leaf_signature_key_base64url: Base64UrlString::new(
                     arkret_canonical::base64url_encode([3; 32]),
                 )

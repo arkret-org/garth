@@ -32,22 +32,22 @@ impl OwnStationDeviceSource for NativeSource {
 
 pub(crate) fn founding_original() -> (CommittedEventFullView, ResolvedSignerKey) {
     founding_original_with_purpose(
-        arkret_models_collaboration::events_payloads::realm::RealmPurpose::Collaboration,
+        arkret_models_kernel::events_payloads::realm::RealmPurpose::Collaboration,
     )
 }
 
 fn founding_original_with_purpose(
-    purpose: arkret_models_collaboration::events_payloads::realm::RealmPurpose,
+    purpose: arkret_models_kernel::events_payloads::realm::RealmPurpose,
 ) -> (CommittedEventFullView, ResolvedSignerKey) {
     founding_original_for_station(purpose, None)
 }
 
 fn founding_original_for_station(
-    purpose: arkret_models_collaboration::events_payloads::realm::RealmPurpose,
+    purpose: arkret_models_kernel::events_payloads::realm::RealmPurpose,
     station: Option<&arkret_test_kit::service_identity::ServiceIdentityFixture>,
 ) -> (CommittedEventFullView, ResolvedSignerKey) {
-    use arkret_models_collaboration::authority_commit::AccountDeviceHistoricalSignerFact;
-    use arkret_models_collaboration::events_payloads::realm::{RealmCreatePayload, RealmGenesis};
+    use arkret_models_kernel::authority_commit::AccountDeviceHistoricalSignerFact;
+    use arkret_models_kernel::events_payloads::realm::{RealmCreatePayload, RealmGenesis};
     use arkret_signatures::{Ed25519DetachedJwsSigner, SignEventOptions, sign_event};
     let (agent, _, key) = native_self_genesis_fixture("alice");
     let account = agent.actual_signer().as_account_id().unwrap();
@@ -173,7 +173,7 @@ pub(crate) fn historical_native_client_materials(
     )
     .unwrap();
     let (original, _) = founding_original_for_station(
-        arkret_models_collaboration::events_payloads::realm::RealmPurpose::Collaboration,
+        arkret_models_kernel::events_payloads::realm::RealmPurpose::Collaboration,
         Some(&station),
     );
     let materials = native_client_materials_for_station(base, &original, Some(&station));
@@ -241,7 +241,7 @@ fn native_client_materials_for_station(
         genesis_commit: original.commit.clone(),
         producer_signer_fact: None,
         authority_transitions: vec![],
-        current_route_record: serde_json::to_value(&route.resolution).unwrap(),
+        current_route_record: route.resolution.clone(),
         current_assertion: assertion,
     };
     let keys = RealmAuthorityKeyMap::new().with_key(
@@ -478,7 +478,7 @@ async fn candidate(client: &OwnStationDeviceClient, realm: &RealmId) -> NativeRe
 
 #[tokio::test]
 async fn native_and_account_genesis_verify_real_producer_without_scan() {
-    use arkret_models_collaboration::events_payloads::realm::RealmPurpose;
+    use arkret_models_kernel::events_payloads::realm::RealmPurpose;
     for purpose in [
         RealmPurpose::Collaboration,
         RealmPurpose::DirectConversation,
