@@ -1,0 +1,139 @@
+//! Playback of an independent media Service recording from accepted history.
+use arkret_event_draft::EventPayloadExt;
+use arkret_models_collaboration::authority_commit::CallServiceHistoricalSignerFact;
+use arkret_models_collaboration::events_payloads::call::CaptureProducer;
+use arkret_signatures::{EventProofBuilder, PublicKeyMaterial};
+use arkret_wire::{ActorId, CommittedEventFullView};
+use chrono::{DateTime, Utc};
+use zeroize::Zeroizing;
+
+use super::{decrypt_authorized_recording_with_dek, rejected};
+use crate::Result;
+
+/// The history reader must verify the winning Station commits and resolve each
+/// original producer at acceptance time, including the exact media assignment.
+/// Release the Start-epoch DEK only under current disclosure authorization for
+/// this reader, endpoint, segment and winning result. Hold that cut through use.
+pub fn open_service_recording(
+    history: [&CommittedEventFullView; 3],
+    resolve_fact: impl FnOnce(&CommittedEventFullView) -> Result<CallServiceHistoricalSignerFact>,
+    ciphertext: &[u8],
+    now: DateTime<Utc>,
+    mut verify_accepted: impl FnMut(&CommittedEventFullView) -> Result<PublicKeyMaterial>,
+    authorize_key: impl FnOnce([&CommittedEventFullView; 3]) -> Result<Zeroizing<[u8; 32]>>,
+) -> Result<Zeroizing<Vec<u8>>> {
+    let [start, stop, ready] = history;
+    let invalid = || rejected("service recording history or signature mismatch");
+    let opening = start.event.as_call_recording_start().map_err(rejected)?;
+    let CaptureProducer::MediaService { service_id } = &opening.capture_producer else {
+        return Err(invalid());
+    };
+    let published = ready.event.as_call_state().map_err(rejected)?;
+    let transition = published
+        .recording_transition
+        .as_ref()
+        .ok_or_else(invalid)?;
+    let artifact = transition
+        .capture_metadata
+        .as_ref()
+        .and_then(|m| m.artifact.as_ref())
+        .ok_or_else(invalid)?;
+    if ready.event.actor_id != ActorId::service(service_id.clone())
+        || ready.event.executed_by.is_some()
+        || ready.event.applet_id.is_some()
+        || artifact.deletion_audit.is_some()
+        || artifact.retention != opening.capture_metadata.retention
+        || artifact
+            .retention
+            .retention_expires_at
+            .is_some_and(|at| at <= now)
+        || artifact.produced_by != opening.capture_producer
+        || artifact.recording_start_event_id != start.event.event_id
+        || transition.expected_commit_id.as_ref() != Some(&start.commit.commit_id)
+        || start.commit.stream_ref != stop.commit.stream_ref
+        || start.commit.stream_ref != ready.commit.stream_ref
+        || start.commit.stream_position >= stop.commit.stream_position
+        || stop.commit.stream_position >= ready.commit.stream_position
+        || start.commit.committed_at > stop.commit.committed_at
+        || stop.commit.committed_at > ready.commit.committed_at
+    {
+        return Err(invalid());
+    }
+    let fact = resolve_fact(ready)?;
+    if fact.key.media_assignment_ref.is_none() {
+        return Err(invalid());
+    }
+    fact.key
+        .validate_for_stream(&ready.commit.stream_ref)
+        .map_err(rejected)?;
+    fact.validate_commit_binding(
+        ready,
+        ready.event.event_id.digest_suite_code().digest_suite(),
+    )
+    .map_err(rejected)?;
+    for row in history {
+        row.validate_shape().map_err(rejected)?;
+        row.commit
+            .verify_commit_id_matches_content()
+            .map_err(rejected)?;
+        let event = &row.event;
+        let suite = event.event_id.digest_suite_code().digest_suite();
+        event
+            .verify_event_id_matches_content_with_digest_suite(suite)
+            .map_err(rejected)?;
+        event
+            .verify_producer_proof_self_consistency(suite)
+            .map_err(rejected)?;
+        let key = verify_accepted(row)?;
+        if row.commit.commit_id == ready.commit.commit_id {
+            let frozen = arkret_canonical::base64url_decode(fact.key.public_key_base64url.as_str())
+                .map_err(rejected)?;
+            if !matches!(&key, PublicKeyMaterial::Ed25519Raw {bytes} if bytes == &frozen) {
+                return Err(invalid());
+            }
+        }
+        arkret_signatures::verify_ed25519_detached_jws_proof_with_digest_suite(
+            event.producer_proof.as_ref().ok_or_else(invalid)?,
+            &EventProofBuilder::new()
+                .envelope_bytes(event)
+                .map_err(rejected)?,
+            event.actual_signer(),
+            &key,
+            suite,
+        )
+        .map_err(rejected)?;
+    }
+    let key = authorize_key(history)?;
+    decrypt_authorized_recording_with_dek(
+        &key,
+        &start.event,
+        &stop.event,
+        &ready.event,
+        ciphertext,
+        now,
+    )
+}
+
+#[cfg(test)]
+#[test]
+fn applet_ready_cannot_unlock_independent_service_recording() {
+    let fixture =
+        arkret_schema_conformance::spec_json_artifact("fixtures/call-current-fixture.json")
+            .unwrap();
+    let rows = &fixture["capture_transcripts"]["original_rows"];
+    let row = |n: usize| CommittedEventFullView {
+        commit: serde_json::from_value(rows[n]["commit"].clone()).unwrap(),
+        event: serde_json::from_value(rows[n]["event"].clone()).unwrap(),
+    };
+    let (start, stop, ready) = (row(0), row(1), row(2));
+    assert!(ready.event.applet_id.is_some());
+    let result = open_service_recording(
+        [&start, &stop, &ready],
+        |_| panic!("Applet cannot supply a call Service fact"),
+        &[],
+        ready.commit.committed_at,
+        |_| panic!("unexpected resolver"),
+        |_| panic!("must refuse before key release"),
+    );
+    assert!(result.is_err());
+}
