@@ -1,5 +1,6 @@
 //! Fresh holder-private full-value Consent consumption for one ringing cut.
 
+use arkret_canonical::Timestamp;
 use arkret_http_client::own_station_results::{
     BoundOwnStationResponse, ConsentCurrentReadAuthority, OwnStationStateClient,
 };
@@ -8,7 +9,6 @@ use arkret_models_collaboration::consent_operations::{
     ConsentCurrentReadRequestBody, SelfConsentCurrentReadResponseBody,
 };
 use arkret_wire::{AccountId, ActorId, CommitStreamHead, RealmId};
-use chrono::{DateTime, Utc};
 
 use crate::{Error, Result};
 
@@ -56,7 +56,7 @@ fn validate_snapshot(
     snapshot: &SelfConsentCurrentReadResponseBody,
     request: &ConsentCurrentReadRequestBody,
     generation: u64,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<()> {
     if snapshot.governance_generation() != generation {
         return Err(invalid(
@@ -111,7 +111,12 @@ pub async fn read_holder_call_consent(
         ));
     }
     let snapshot = response.value()?;
-    validate_snapshot(snapshot, &request, authority.generation(), Utc::now())?;
+    validate_snapshot(
+        snapshot,
+        &request,
+        authority.generation(),
+        arkret_canonical::Timestamp::now(),
+    )?;
     if snapshot.realm_id() != pcr {
         return Err(invalid(
             "Consent current read belongs to another holder PCR",
@@ -144,7 +149,7 @@ impl HolderCallConsent {
         self,
         current_generation: Option<u64>,
         current_heads: &[CommitStreamHead],
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> Result<bool> {
         let snapshot = self.response.value()?;
         validate_snapshot(

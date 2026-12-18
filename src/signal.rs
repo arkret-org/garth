@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::future::Future;
 
+use arkret_canonical::Timestamp;
 use arkret_models_collaboration::signal_plaintext::{
     SignalPlaintext, SignalSequenceDecision, SignalSequenceDomain, SignalSequenceHighWater,
     open_signal_plaintext,
@@ -10,7 +11,6 @@ use arkret_models_collaboration::signal_plaintext::{
 use arkret_models_collaboration::{SignalDeliveryAuthority, SignalStreamFrame};
 use arkret_signatures::{PublicKeyMaterial, verify_ed25519_signal_proof};
 use arkret_wire::{SignalEnvelope, StationSigningKey};
-use chrono::{DateTime, Utc};
 
 use crate::{Error, MaybeSend, MaybeSendSync, Result};
 
@@ -44,7 +44,7 @@ pub trait SignalSink: MaybeSendSync {
 #[derive(Clone, Debug, PartialEq)]
 pub enum SignalReceiveOutcome {
     Accepted {
-        sent_at: chrono::DateTime<chrono::Utc>,
+        sent_at: arkret_canonical::Timestamp,
         /// The verified sender actor, endpoint and scope the sequence
         /// high-water was enforced against. Downstream projections key on this
         /// rather than re-deriving sender facts from the plaintext.
@@ -57,7 +57,7 @@ pub enum SignalReceiveOutcome {
             Option<Box<arkret_models_collaboration::call_invitation::CallInvitationJoinContext>>,
         authority_commit_id: arkret_wire::StreamCommitId,
         plaintext: Box<SignalPlaintext>,
-        effective_expires_at: DateTime<Utc>,
+        effective_expires_at: Timestamp,
     },
     /// Authenticated connection control. Consumers must bind the local leg
     /// before using it and must never persist it as a replayable Signal.
@@ -81,7 +81,7 @@ impl SignalReceiver {
         envelope: &SignalEnvelope,
         delivery_authority: &SignalDeliveryAuthority,
         decryptor: &D,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> Result<SignalReceiveOutcome> {
         delivery_authority.validate_for_envelope(envelope)?;
         envelope.validate_structural()?;
@@ -198,7 +198,7 @@ impl SignalReceiver {
                             &envelope,
                             &delivery_authority,
                             decryptor,
-                            chrono::Utc::now(),
+                            arkret_canonical::Timestamp::now(),
                         )
                         .await?;
                     sink.handle(outcome).await?;

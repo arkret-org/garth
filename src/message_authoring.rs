@@ -649,7 +649,6 @@ mod tests {
     use arkret_canonical::DigestSuite;
     use arkret_signatures::Ed25519DetachedJwsSigner;
     use arkret_wire::{ActorId, DidCoreId, Event, EventId, RealmId, ScopeRef};
-    use chrono::TimeZone;
     use ed25519_dalek::SigningKey;
     use serde_json::json;
 
@@ -668,7 +667,8 @@ mod tests {
             authorization_ref: None,
             applet_id: None,
             external_ref: None,
-            created_at: chrono::Utc.with_ymd_and_hms(2026, 9, 16, 0, 0, 0).unwrap(),
+            created_at: arkret_canonical::Timestamp::from_utc_calendar(2026, 9, 16, 0, 0, 0)
+                .unwrap(),
             semantic_refs: Vec::new(),
             payload: serde_json::from_value(crate::test_fixtures::message_payload(7)).unwrap(),
             producer_proof: None,

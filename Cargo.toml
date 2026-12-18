@@ -58,7 +58,7 @@ arkret-models-crypto = { version = "0.3.0", path = "../arkret-rust-sdk/crates/mo
 arkret-retry = { version = "0.3.0", path = "../arkret-rust-sdk/crates/retry", default-features = false }
 arkret-signatures = { version = "0.3.0", path = "../arkret-rust-sdk/crates/signatures", default-features = false, features = ["collaboration"] }
 arkret-wire = { version = "0.3.0", path = "../arkret-rust-sdk/crates/wire", default-features = false }
-chrono = { version = "0.4.45", default-features = false, features = ["clock", "std", "serde", "wasmbind"] }
+jiff = { version = "1.1.1", default-features = false, features = ["std", "serde", "js"] }
 serde = { version = "1.0.229", default-features = false, features = ["std", "derive"] }
 serde_json = { version = "1.0.151", default-features = false, features = ["std"] }
 ed25519-dalek = { version = "3.0.0", default-features = false, features = ["alloc", "rand_core"] }

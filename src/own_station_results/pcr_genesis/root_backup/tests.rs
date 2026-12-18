@@ -3,14 +3,16 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use arkret_models_kernel::events_payloads::device_identity::{DeviceAuthorizationBindingKind, DeviceOrPrincipalRef};
-use arkret_models_kernel::events_payloads::signature::SignatureMaterial;
 use arkret_models_crypto::{
     ContentContext, ContentRootBackupEntry, EncryptedEnvelope, EventContentMaterial,
     EventContentPreEncryptionHeader, EventContentRoutingContext, KeyBackupPlaintext,
     RecoveryPolicy, RecoveryPolicyRef, SecretStorageContentIndex, SecretStorageItemKind,
 };
 use arkret_models_identity::ResolvedSignerKey;
+use arkret_models_kernel::events_payloads::device_identity::{
+    DeviceAuthorizationBindingKind, DeviceOrPrincipalRef,
+};
+use arkret_models_kernel::events_payloads::signature::SignatureMaterial;
 use arkret_signatures::{Ed25519PayloadSigner, SignEventOptions};
 use arkret_test_kit::pcr_genesis::{HumanPcrFixtureInput, HumanPcrOriginalsFixture};
 use arkret_wire::{CommittedEventFullView, CommittedEventRef, CommittedEventView, CurrentRevision};
@@ -78,7 +80,7 @@ impl SecureKeyStore for DurabilityFaultStore {
 }
 use crate::own_station_results::{PcrHistoryBackupReader, read_own_station_human_pcr_genesis};
 
-fn at(second: u32) -> chrono::DateTime<chrono::Utc> {
+fn at(second: u32) -> arkret_canonical::Timestamp {
     crate::test_fixtures::at(second)
 }
 
@@ -103,7 +105,7 @@ fn signed_scoped(
     kind: EventKind,
     payload: Value,
     scope: ScopeRef,
-    created: chrono::DateTime<chrono::Utc>,
+    created: arkret_canonical::Timestamp,
 ) -> arkret_wire::Event {
     let mut event = crate::test_fixtures::event(84, kind, payload);
     event.actor_id = ActorId::account(f.account.clone());
@@ -275,13 +277,13 @@ async fn mnemonic_root_import_checks_original_signers_and_keeps_only_selected_hi
         let pair = founding(&f);
         let mut policy: RecoveryPolicy = serde_json::from_value(json!({
             "schema":"ak.schema.recovery_policy.v1","policy_id":"ak:policy:0196419b-0000-7000-8000-000000000003","account_id":f.account,"policy_revision":1,
-            "trust_domain":"ak:trust_domain:holder.example","issued_at":at(1).to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            "trust_domain":"ak:trust_domain:holder.example","issued_at":at(1).utc_datetime().strftime("%Y-%m-%dT%H:%M:%S%.3fZ").to_string(),
             "signature_proof":{"verification_method":f.device_verification_method,"signature_algorithm":"Ed25519","signature":arkret_canonical::base64url_encode([0;64])},
             "methods":[{"kind":"recovery_unlock","keys":[{
                 "verification_method":format!("did:key:{0}#{0}",material.recovery_proof_public_key_multikey),
-                "public_key_multibase":material.recovery_proof_public_key_multikey,"signature_algorithm":"Ed25519","not_before":at(0).to_rfc3339_opts(chrono::SecondsFormat::Millis, true),"expires_at":"2030-01-01T00:00:00.000Z",
+                "public_key_multibase":material.recovery_proof_public_key_multikey,"signature_algorithm":"Ed25519","not_before":at(0).utc_datetime().strftime("%Y-%m-%dT%H:%M:%S%.3fZ").to_string(),"expires_at":"2030-01-01T00:00:00.000Z",
                 "backup_hpke":{"key_agreement_ref":format!("did:key:{0}#{0}",material.backup_hpke_public_key_multikey),"key_agreement_algorithm":"X25519","public_key_multibase":material.backup_hpke_public_key_multikey,
-                    "hpke_suites":["ak.hpke_x25519_aead_chacha20poly1305.v1"],"use":"backup_hpke","not_before":at(0).to_rfc3339_opts(chrono::SecondsFormat::Millis, true),"expires_at":"2030-01-01T00:00:00.000Z"}
+                    "hpke_suites":["ak.hpke_x25519_aead_chacha20poly1305.v1"],"use":"backup_hpke","not_before":at(0).utc_datetime().strftime("%Y-%m-%dT%H:%M:%S%.3fZ").to_string(),"expires_at":"2030-01-01T00:00:00.000Z"}
             }]}]
         })).unwrap();
         policy.signature_proof.signature =
@@ -334,7 +336,7 @@ async fn mnemonic_root_import_checks_original_signers_and_keeps_only_selected_hi
                 algorithms: anchor.anchor_algorithms.clone(),
             },
             not_before: authorize.not_before,
-            expires_at: authorize.not_before + chrono::Duration::days(1),
+            expires_at: authorize.not_before + jiff::SignedDuration::from_hours((1) * 24),
         };
         let proof = proposal
             .clone()
@@ -397,7 +399,9 @@ async fn mnemonic_root_import_checks_original_signers_and_keeps_only_selected_hi
             Some(policy_full.commit.commit_id.clone()),
         );
         // Business creation and epoch are accepted under a separate stream.
-        use arkret_models_kernel::events_payloads::realm::{RealmCreatePayload, RealmGenesis, RealmPurpose};
+        use arkret_models_kernel::events_payloads::realm::{
+            RealmCreatePayload, RealmGenesis, RealmPurpose,
+        };
         let direct = refusal == "direct";
         let private = matches!(refusal, "private_creation" | "private_upgrade");
         let upgrade = refusal == "private_upgrade";
@@ -691,8 +695,9 @@ async fn mnemonic_root_import_checks_original_signers_and_keeps_only_selected_hi
         // HTTP challenge validation uses real UTC. Advance only the injected
         // reader clock to exercise host-side expiry without returning a stale
         // transport response or weakening the SDK's independent window check.
-        let challenge_epoch = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now())
-            - chrono::Duration::seconds(2);
+        let challenge_epoch =
+            arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now())
+                - jiff::SignedDuration::from_secs(2);
         if download_case && refusal != "request_flush_failure" {
             let mut challenge = arkret_models_crypto::KeysBackupsUnlockChallenge {
                 challenge_id: arkret_wire::Base64UrlString::new(
@@ -716,7 +721,7 @@ async fn mnemonic_root_import_checks_original_signers_and_keeps_only_selected_hi
                     .parse()
                     .unwrap(),
                 issued_at: challenge_epoch,
-                expires_at: challenge_epoch + chrono::Duration::seconds(50),
+                expires_at: challenge_epoch + jiff::SignedDuration::from_secs(50),
                 content_history: Some(arkret_models_crypto::ContentHistoryBackupAccess {
                     source: CommittedEventRef {
                         event_id: source_full.event.event_id.clone(),
@@ -731,7 +736,7 @@ async fn mnemonic_root_import_checks_original_signers_and_keeps_only_selected_hi
                 challenge.requesting_device_id = backup_device.clone();
             }
             if refusal == "expired_response" {
-                challenge.expires_at = challenge_epoch + chrono::Duration::seconds(30);
+                challenge.expires_at = challenge_epoch + jiff::SignedDuration::from_secs(30);
             }
             bodies.push(json!({"__history_challenge":challenge,"__drop_response":refusal == "lost_challenge_response"}));
             if success {
@@ -739,8 +744,8 @@ async fn mnemonic_root_import_checks_original_signers_and_keeps_only_selected_hi
                     bodies.push(json!({"__history_unlock":envelope,"__history_key":current_public,"__drop_response":refusal != "ciphertext_flush_failure"}));
                 }
                 if matches!(refusal, "expired_retry" | "expired_response") {
-                    challenge.issued_at = challenge_epoch + chrono::Duration::seconds(1);
-                    challenge.expires_at = challenge_epoch + chrono::Duration::seconds(120);
+                    challenge.issued_at = challenge_epoch + jiff::SignedDuration::from_secs(1);
+                    challenge.expires_at = challenge_epoch + jiff::SignedDuration::from_secs(120);
                     challenge.challenge_id = arkret_wire::Base64UrlString::new(
                         arkret_canonical::base64url_encode([75; 32]),
                     )
@@ -849,11 +854,11 @@ async fn mnemonic_root_import_checks_original_signers_and_keeps_only_selected_hi
             let resumed = AtomicBool::new(false);
             let now = || {
                 if refusal == "expired_response" {
-                    challenge_epoch + chrono::Duration::seconds(31)
+                    challenge_epoch + jiff::SignedDuration::from_secs(31)
                 } else if resumed.load(Ordering::SeqCst) && refusal == "expired_retry" {
-                    challenge_epoch + chrono::Duration::seconds(56)
+                    challenge_epoch + jiff::SignedDuration::from_secs(56)
                 } else {
-                    challenge_epoch + chrono::Duration::seconds(3)
+                    challenge_epoch + jiff::SignedDuration::from_secs(3)
                 }
             };
             let reader = PcrHistoryBackupReader {

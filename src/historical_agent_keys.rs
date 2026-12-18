@@ -98,7 +98,7 @@ pub async fn resolve_historical_agent_keys(
         let mut request = SignerKeysQueryRequestBody {
             known_endpoint_bundle_ids: Vec::new(),
             request_id: arkret_wire::RequestId::new_v7_at(
-                clock.now().timestamp_millis().max(0) as u64
+                clock.now().as_millisecond().max(0) as u64
             ),
             stream_ref,
             recipient_account_id: Some(recipient.clone()),
@@ -186,7 +186,7 @@ pub async fn resolve_historical_agent_keys(
                 authorization_ref: key.authorization_ref,
                 revision: key.revision,
                 governance_generation: key.governance_generation,
-                cached_at_unix_ms: clock.now().timestamp_millis().max(0) as u64,
+                cached_at_unix_ms: clock.now().as_millisecond().max(0) as u64,
             };
             if !historical_key(&entry, selected, &recipient, |owner| port.owner_pins(owner))
                 .is_some_and(|key| verify_event_producer(selected, &key))
@@ -221,7 +221,7 @@ pub struct HistoricalAgentEventCandidate {
     pub authority_chain_verified: bool,
     /// Re-index older rows from their authenticated Commit before using them.
     #[serde(default)]
-    pub committed_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub committed_at: Option<arkret_canonical::Timestamp>,
     #[serde(default)]
     pub producer_signer_fact_digest: Option<arkret_wire::Hash>,
     pub recipient_account_id: arkret_wire::AccountId,
@@ -245,7 +245,7 @@ pub struct CachedHistoricalAgentSignerKey {
     pub stream_ref: arkret_wire::StreamRef,
     pub target_ref: arkret_wire::CommittedEventRef,
     pub receiver_id: arkret_wire::DidCoreId,
-    pub accepted_at: chrono::DateTime<chrono::Utc>,
+    pub accepted_at: arkret_canonical::Timestamp,
     pub actor: arkret_wire::ActorId,
     pub verification_method: arkret_wire::DidUrl,
     pub public_key_base64url: arkret_wire::Base64UrlString,
@@ -258,7 +258,7 @@ pub struct CachedHistoricalAgentSignerKey {
 #[derive(Clone)]
 pub struct EventAgentSelector {
     pub producer_signer_fact_digest: Option<arkret_wire::Hash>,
-    pub committed_at: chrono::DateTime<chrono::Utc>,
+    pub committed_at: arkret_canonical::Timestamp,
     pub accepted_event: arkret_wire::Event,
     pub stream_ref: StreamRef,
     pub agent_actor_id: arkret_wire::ActorId,
@@ -285,10 +285,12 @@ pub fn query_selector(selector: &EventAgentSelector) -> SignerKeyQuerySelector {
 /// acceptance time and cannot substitute for this coordinate.
 pub(crate) fn agent_fact_digest(
     event: &arkret_wire::Event,
-    committed_at: chrono::DateTime<chrono::Utc>,
+    committed_at: arkret_canonical::Timestamp,
     resolution: &SignerKeyResolution,
 ) -> Option<arkret_wire::Hash> {
-    use arkret_models_kernel::authority_commit::{AgentRuntimeHistoricalSignerFact, AgentRuntimeHistoricalSignerFactKind};
+    use arkret_models_kernel::authority_commit::{
+        AgentRuntimeHistoricalSignerFact, AgentRuntimeHistoricalSignerFactKind,
+    };
     let SignerKeyResolution::HistoricalResolved {
         key,
         endpoint_auth_bundle_id,
@@ -435,7 +437,7 @@ pub fn did_from_method_for_actor(method: &DidUrl, actor_id: &DidCoreId) -> Optio
 
 pub fn selector_from_committed_event(
     producer_signer_fact_digest: Option<arkret_wire::Hash>,
-    committed_at: chrono::DateTime<chrono::Utc>,
+    committed_at: arkret_canonical::Timestamp,
     event: arkret_wire::Event,
     target_ref: arkret_wire::CommittedEventRef,
     receiver_id: &DidCoreId,

@@ -109,8 +109,8 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use arkret_http_client::ClientRequestOptions;
-    use arkret_models_kernel::authority_commit::AuthorityRealmAuthorityHandoffRequestBody;
     use arkret_models_discovery::TransportBinding;
+    use arkret_models_kernel::authority_commit::AuthorityRealmAuthorityHandoffRequestBody;
     use arkret_wire::{
         AuthoritySubmitRequestBody, AuthoritySubmitResponseBody, CommitStreamHead,
         DetachedSignatureContext, Did, RealmAuthorityBundle, RealmAuthorityBundleRequestBody,

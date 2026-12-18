@@ -1,10 +1,10 @@
 //! Playback of an independent media Service recording from accepted history.
+use arkret_canonical::Timestamp;
 use arkret_event_draft::EventPayloadExt;
-use arkret_models_kernel::authority_commit::CallServiceHistoricalSignerFact;
 use arkret_models_collaboration::events_payloads::call::CaptureProducer;
+use arkret_models_kernel::authority_commit::CallServiceHistoricalSignerFact;
 use arkret_signatures::{EventProofBuilder, PublicKeyMaterial};
 use arkret_wire::{ActorId, CommittedEventFullView};
-use chrono::{DateTime, Utc};
 use zeroize::Zeroizing;
 
 use super::{decrypt_authorized_recording_with_dek, rejected};
@@ -16,7 +16,7 @@ pub fn open_disclosed_service_recording(
     pages: &[crate::own_station_results::OwnStationScanPage],
     history: [&CommittedEventFullView; 3],
     ciphertext: &[u8],
-    now: DateTime<Utc>,
+    now: Timestamp,
     authorize_key: impl FnOnce() -> Result<Zeroizing<[u8; 32]>>,
 ) -> Result<Zeroizing<Vec<u8>>> {
     let absent = || rejected("recording original or historical signer not disclosed");
@@ -64,7 +64,7 @@ pub fn open_service_recording(
     history: [&CommittedEventFullView; 3],
     resolve_fact: impl FnOnce(&CommittedEventFullView) -> Result<CallServiceHistoricalSignerFact>,
     ciphertext: &[u8],
-    now: DateTime<Utc>,
+    now: Timestamp,
     mut verify_accepted: impl FnMut(&CommittedEventFullView) -> Result<PublicKeyMaterial>,
     authorize_key: impl FnOnce([&CommittedEventFullView; 3]) -> Result<Zeroizing<[u8; 32]>>,
 ) -> Result<Zeroizing<Vec<u8>>> {

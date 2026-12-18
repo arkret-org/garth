@@ -32,7 +32,7 @@ pub fn series_supersedes_digest(previous: &KeyBackup) -> Result<Hash> {
 
 /// Generate a fresh protocol `backup_id` for a new envelope in a series.
 pub fn fresh_backup_id() -> Result<BackupId> {
-    let unix_ms = SystemClock.now().timestamp_millis().max(0) as u64;
+    let unix_ms = SystemClock.now().as_millisecond().max(0) as u64;
     BackupId::new(format!(
         "ak:backup:{}",
         arkret_identifiers::uuid_v7_at(unix_ms)

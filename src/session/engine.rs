@@ -3,13 +3,13 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use arkret_canonical::Timestamp;
 use arkret_models_kernel::session_grants::{
     SessionGrantRefreshRequestBody, SessionGrantRequestBody, SessionGrantResponseBody,
 };
 #[cfg(test)]
 use arkret_wire::SessionGrantId;
 use arkret_wire::{AccountId, DeviceId, DidCoreId, SessionGrantRef, SessionGrantSecret};
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
@@ -106,7 +106,7 @@ pub struct SessionGrantState {
     pub grant_ref: SessionGrantRef,
     pub session_grant: SessionGrantSecret,
     #[zeroize(skip)]
-    pub expires_at: DateTime<Utc>,
+    pub expires_at: Timestamp,
     #[zeroize(skip)]
     pub audience_id: DidCoreId,
     #[zeroize(skip)]
@@ -146,7 +146,7 @@ impl SessionGrantState {
     pub fn from_agent_issue_outcome(
         request: arkret_models_kernel::session_grants::AgentSessionGrantRequestBody,
         outcome: SessionGrantResponseBody,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> Result<Self> {
         state_from_issue_outcome(&SessionGrantRequestBody::Agent(request), outcome, now)
     }
@@ -160,7 +160,7 @@ impl SessionGrantState {
     pub fn from_initial_registration_outcome(
         request: &arkret_models_identity::InitialSessionGrantIntent,
         outcome: SessionGrantResponseBody,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> Result<Self> {
         if outcome.expires_at <= now {
             return Err(protocol(
@@ -224,7 +224,7 @@ pub const REFRESH_SUCCESS_COOLDOWN_SECS: i64 = 3;
 struct RefreshGate {
     rejected_proof: Option<(u64, Box<arkret_wire::Problem>)>,
     in_flight: bool,
-    last_success_at: Option<DateTime<Utc>>,
+    last_success_at: Option<Timestamp>,
 }
 
 /// Clears the in-flight flag when the winning refresh finishes — including
@@ -286,9 +286,9 @@ where
             .unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn within_refresh_cooldown(&self, now: DateTime<Utc>) -> bool {
+    fn within_refresh_cooldown(&self, now: Timestamp) -> bool {
         match self.gate_lock().last_success_at {
-            Some(at) => now.signed_duration_since(at).num_seconds() < REFRESH_SUCCESS_COOLDOWN_SECS,
+            Some(at) => now.duration_since(at).as_secs() < REFRESH_SUCCESS_COOLDOWN_SECS,
             None => false,
         }
     }
@@ -302,12 +302,12 @@ where
         &self,
         binding: &arkret_models_discovery::StationConnectionBinding,
     ) -> Result<arkret_http_client::own_station_results::OwnStationSessionSnapshot> {
-        self.own_station_snapshot_at(binding, Utc::now())
+        self.own_station_snapshot_at(binding, arkret_canonical::Timestamp::now())
     }
     pub fn own_station_snapshot_at(
         &self,
         binding: &arkret_models_discovery::StationConnectionBinding,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> Result<arkret_http_client::own_station_results::OwnStationSessionSnapshot> {
         let live = self.state_lock();
         let state = live.0.as_ref().ok_or_else(no_active_grant)?;
@@ -344,7 +344,7 @@ where
         self.replace_state(None);
     }
 
-    pub fn refresh_decision(&self, now: DateTime<Utc>) -> RefreshDecision {
+    pub fn refresh_decision(&self, now: Timestamp) -> RefreshDecision {
         let state = self.state_lock();
         let refresh_state = state.0.as_ref().map(SessionGrantState::refresh_state);
         refresh_decision(refresh_state.as_ref(), now)
@@ -681,7 +681,7 @@ fn refresh_request(
 fn state_from_issue_outcome(
     request: &SessionGrantRequestBody,
     outcome: SessionGrantResponseBody,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<SessionGrantState> {
     request
         .validate()
@@ -792,7 +792,7 @@ fn state_from_refresh_outcome(
     request: &SessionGrantRefreshRequestBody,
     expected_dpop_jkt: &str,
     outcome: SessionGrantResponseBody,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<SessionGrantState> {
     if outcome.expires_at <= now {
         return Err(protocol("refreshed session grant is expired"));
@@ -895,25 +895,25 @@ pub(super) mod tests {
         AgentSessionGrantTarget, RequestedAgentSessionGrantScope,
     };
     use arkret_wire::{Base64UrlString, DidUrl, RealmId};
-    use chrono::Duration;
+    use jiff::SignedDuration;
 
     use super::*;
     use crate::session::AgentKeyProofLogin;
 
     #[derive(Clone)]
-    struct FixedClock(DateTime<Utc>);
+    struct FixedClock(Timestamp);
 
     impl crate::HostClock for FixedClock {
-        fn now(&self) -> DateTime<Utc> {
+        fn now(&self) -> Timestamp {
             self.0
         }
     }
 
     #[derive(Clone)]
-    struct AdvancingClock(Arc<Mutex<DateTime<Utc>>>);
+    struct AdvancingClock(Arc<Mutex<Timestamp>>);
 
     impl crate::HostClock for AdvancingClock {
-        fn now(&self) -> DateTime<Utc> {
+        fn now(&self) -> Timestamp {
             *self.0.lock().unwrap()
         }
     }
@@ -922,7 +922,7 @@ pub(super) mod tests {
     struct AdvancingTransport {
         inner: MockSessionTransport,
         clock: AdvancingClock,
-        response_at: DateTime<Utc>,
+        response_at: Timestamp,
     }
 
     impl SessionGrantTransport for AdvancingTransport {
@@ -999,7 +999,7 @@ pub(super) mod tests {
         }
     }
 
-    fn now() -> DateTime<Utc> {
+    fn now() -> Timestamp {
         "2026-07-08T00:00:00.000Z".parse().unwrap()
     }
 
@@ -1079,7 +1079,7 @@ pub(super) mod tests {
             challenge: "AAECAwQFBgcICQoLDA0ODw".to_owned(),
             audience_id: audience(),
             issued_at: now(),
-            expires_at: now() + Duration::minutes(5),
+            expires_at: now() + SignedDuration::from_mins(5),
             signature: "agent-signature".to_owned(),
         })
     }
@@ -1112,7 +1112,7 @@ pub(super) mod tests {
                 )
                 .unwrap(),
             issued_at: now(),
-            expires_at: now() + Duration::minutes(5),
+            expires_at: now() + SignedDuration::from_mins(5),
             verification_method: DidUrl::new("did:webvh:z6mkfixture:alice.example#accepted-device")
                 .unwrap(),
         };
@@ -1130,7 +1130,7 @@ pub(super) mod tests {
     pub(crate) fn opaque_secret(
         label: &str,
         grant: SessionGrantRef,
-        _expires: DateTime<Utc>,
+        _expires: Timestamp,
     ) -> SessionGrantSecret {
         SessionGrantSecret::from_bytes(arkret_canonical::sha256_bytes(
             arkret_canonical::canonical_json_bytes(&serde_json::json!([label, grant])).unwrap(),
@@ -1146,8 +1146,12 @@ pub(super) mod tests {
             account_id: AccountId::new(principal_id, audience()),
             device_id: device_id.clone(),
             issuer_id: audience(),
-            session_grant: opaque_secret(token, grant.clone(), now() + Duration::hours(1)),
-            expires_at: now() + Duration::hours(1),
+            session_grant: opaque_secret(
+                token,
+                grant.clone(),
+                now() + SignedDuration::from_hours(1),
+            ),
+            expires_at: now() + SignedDuration::from_hours(1),
             session_grant_id: grant.id.clone(),
             session_public_key: session_public_jwk(),
             audience_id: audience(),
@@ -1161,8 +1165,12 @@ pub(super) mod tests {
             account_id: AccountId::new(principal_id(), audience()),
             device_id: None,
             grant_ref: grant_ref(1),
-            session_grant: opaque_secret("grant-1", grant_ref(1), now() + Duration::minutes(20)),
-            expires_at: now() + Duration::minutes(20),
+            session_grant: opaque_secret(
+                "grant-1",
+                grant_ref(1),
+                now() + SignedDuration::from_mins(20),
+            ),
+            expires_at: now() + SignedDuration::from_mins(20),
             audience_id: audience(),
             granted_scope: vec!["ak.self.committed_event.stream.subscribe.v1".to_owned()],
             session_public_key: Some(session_public_jwk().into_string()),
@@ -1198,7 +1206,7 @@ pub(super) mod tests {
                 .unwrap(),
             audience_id: audience(),
             issued_at: now(),
-            expires_at: now() + Duration::minutes(5),
+            expires_at: now() + SignedDuration::from_mins(5),
             verification_method: DidUrl::new("did:webvh:z6mkfixture:agent.example#runtime-key-1")
                 .unwrap(),
         }
@@ -1229,9 +1237,9 @@ pub(super) mod tests {
             session_grant_id: grant.id.clone(),
             account_id: AccountId::new(principal_id(), audience()),
             device_id: None,
-            session_grant: opaque_secret(token, grant, now() + Duration::hours(1)),
+            session_grant: opaque_secret(token, grant, now() + SignedDuration::from_hours(1)),
             session_public_key: session_public_jwk(),
-            expires_at: now() + Duration::hours(1),
+            expires_at: now() + SignedDuration::from_hours(1),
             audience_id: audience(),
             granted_scope: vec!["ak.self.committed_event.stream.subscribe.v1".to_owned()],
             previous_session_grant_id: Some(grant_ref(1).id),
@@ -1255,7 +1263,12 @@ pub(super) mod tests {
 
         assert_eq!(
             handle.access_token,
-            opaque_secret("grant-agent", grant_ref(10), now() + Duration::hours(1)).as_str()
+            opaque_secret(
+                "grant-agent",
+                grant_ref(10),
+                now() + SignedDuration::from_hours(1)
+            )
+            .as_str()
         );
         let requests = transport.issue_requests();
         assert_eq!(requests.len(), 1);
@@ -1326,9 +1339,9 @@ pub(super) mod tests {
 
     #[tokio::test]
     async fn opaque_login_and_rotation_check_expiry_after_transport_completion() {
-        let response_at = now() + Duration::minutes(21);
+        let response_at = now() + SignedDuration::from_mins(21);
         for (expires, accepted) in [
-            (response_at + Duration::hours(1), true),
+            (response_at + SignedDuration::from_hours(1), true),
             (response_at, false),
         ] {
             let clock = AdvancingClock(Arc::new(Mutex::new(now())));
@@ -1425,7 +1438,7 @@ pub(super) mod tests {
         replay
             .refresh_once_with_store(
                 SessionRefreshOptions::default(),
-                FixedClock(now() + Duration::minutes(21)),
+                FixedClock(now() + SignedDuration::from_mins(21)),
                 &store,
             )
             .await
@@ -1522,7 +1535,10 @@ pub(super) mod tests {
         let engine = SessionEngine::with_state(transport.clone(), active_state());
         assert!(
             engine
-                .refresh_once(refresh_options(), FixedClock(now() + Duration::minutes(21)))
+                .refresh_once(
+                    refresh_options(),
+                    FixedClock(now() + SignedDuration::from_mins(21))
+                )
                 .await
                 .is_err()
         );
@@ -1580,7 +1596,12 @@ pub(super) mod tests {
 
         assert_eq!(
             handle.access_token,
-            opaque_secret("grant-authored", grant_ref(14), now() + Duration::hours(1)).as_str()
+            opaque_secret(
+                "grant-authored",
+                grant_ref(14),
+                now() + SignedDuration::from_hours(1)
+            )
+            .as_str()
         );
         assert_eq!(transport.issue_requests().len(), 1);
         assert_eq!(engine.current_state().unwrap().grant_ref, grant_ref(14));
@@ -1594,7 +1615,7 @@ pub(super) mod tests {
                 ..issue_outcome("grant-empty-scope", grant_ref(20), principal_id(), None)
             },
             SessionGrantResponseBody {
-                expires_at: now() - Duration::seconds(1),
+                expires_at: now() - SignedDuration::from_secs(1),
                 ..issue_outcome("grant-expired", grant_ref(21), principal_id(), None)
             },
             issue_outcome(
@@ -1636,7 +1657,7 @@ pub(super) mod tests {
         assert!(transport.refresh_requests().is_empty());
 
         let mut expired = active_state();
-        expired.expires_at = now() - Duration::seconds(1);
+        expired.expires_at = now() - SignedDuration::from_secs(1);
         let engine = SessionEngine::with_state(transport.clone(), expired);
 
         assert!(
@@ -1687,7 +1708,12 @@ pub(super) mod tests {
 
         assert_eq!(
             handle.access_token,
-            opaque_secret("grant-2", grant_ref(2), now() + Duration::hours(1)).as_str()
+            opaque_secret(
+                "grant-2",
+                grant_ref(2),
+                now() + SignedDuration::from_hours(1)
+            )
+            .as_str()
         );
         let requests = transport.refresh_requests();
         assert_eq!(requests.len(), 1);
@@ -1715,7 +1741,7 @@ pub(super) mod tests {
         let replayed = refresh_outcome("grant-replayed", grant_ref(1));
 
         let mut expired = refresh_outcome("grant-expired", grant_ref(32));
-        expired.expires_at = now() - Duration::seconds(1);
+        expired.expires_at = now() - SignedDuration::from_secs(1);
 
         let mut wrong_dpop = refresh_outcome("grant-wrong-dpop", grant_ref(33));
         wrong_dpop.session_public_key = arkret_models_identity::CanonicalSessionPublicJwk::new(
@@ -1861,13 +1887,22 @@ pub(super) mod tests {
         let winner = winner.await.unwrap().unwrap();
         assert_eq!(
             winner.access_token,
-            opaque_secret("grant-2", grant_ref(2), now() + Duration::hours(1)).as_str()
+            opaque_secret(
+                "grant-2",
+                grant_ref(2),
+                now() + SignedDuration::from_hours(1)
+            )
+            .as_str()
         );
         assert_eq!(*refresh_calls.lock().unwrap(), 1);
         // The winner installed the rotated grant for everyone.
         assert_eq!(
             engine.current_state().unwrap().session_grant,
-            opaque_secret("grant-2", grant_ref(2), now() + Duration::hours(1))
+            opaque_secret(
+                "grant-2",
+                grant_ref(2),
+                now() + SignedDuration::from_hours(1)
+            )
         );
     }
 
@@ -1953,7 +1988,12 @@ pub(super) mod tests {
         release.notify_one();
         assert_eq!(
             retry.await.unwrap().unwrap().access_token,
-            opaque_secret("grant-2", grant_ref(2), now() + Duration::hours(1)).as_str()
+            opaque_secret(
+                "grant-2",
+                grant_ref(2),
+                now() + SignedDuration::from_hours(1)
+            )
+            .as_str()
         );
         assert_eq!(*refresh_calls.lock().unwrap(), 2);
     }
@@ -1963,17 +2003,17 @@ pub(super) mod tests {
         // A rotated grant that is still short-lived enough to be immediately
         // `Due` again (the refresh-treadmill shape).
         let mut short_lived = refresh_outcome("grant-2", grant_ref(2));
-        short_lived.expires_at = now() + Duration::seconds(30);
+        short_lived.expires_at = now() + SignedDuration::from_secs(30);
         short_lived.session_grant = opaque_secret("grant-2", grant_ref(2), short_lived.expires_at);
         let mut after_cooldown = refresh_outcome("grant-3", grant_ref(3));
         after_cooldown.previous_session_grant_id = Some(grant_ref(2).id);
-        after_cooldown.expires_at = now() + Duration::seconds(30);
+        after_cooldown.expires_at = now() + SignedDuration::from_secs(30);
         after_cooldown.session_grant =
             opaque_secret("grant-3", grant_ref(3), after_cooldown.expires_at);
         let transport =
             MockSessionTransport::with_refresh_responses(vec![Ok(short_lived), Ok(after_cooldown)]);
         let mut due_state = active_state();
-        due_state.expires_at = now() + Duration::seconds(30);
+        due_state.expires_at = now() + SignedDuration::from_secs(30);
         due_state.session_grant = opaque_secret("grant-1", grant_ref(1), due_state.expires_at);
         let engine = SessionEngine::with_state(transport.clone(), due_state);
 
@@ -1983,7 +2023,7 @@ pub(super) mod tests {
                 refresh_options_for(&opaque_secret(
                     "grant-1",
                     grant_ref(1),
-                    now() + Duration::seconds(30),
+                    now() + SignedDuration::from_secs(30),
                 )),
                 FixedClock(now()),
             )
@@ -1991,18 +2031,31 @@ pub(super) mod tests {
             .unwrap();
         assert_eq!(
             handle.access_token,
-            opaque_secret("grant-2", grant_ref(2), now() + Duration::seconds(30)).as_str()
+            opaque_secret(
+                "grant-2",
+                grant_ref(2),
+                now() + SignedDuration::from_secs(30)
+            )
+            .as_str()
         );
         assert_eq!(transport.refresh_requests().len(), 1);
 
         // Still Due, but within the cooldown: no second transport call.
         let handle = engine
-            .refresh_if_due(refresh_options(), FixedClock(now() + Duration::seconds(1)))
+            .refresh_if_due(
+                refresh_options(),
+                FixedClock(now() + SignedDuration::from_secs(1)),
+            )
             .await
             .unwrap();
         assert_eq!(
             handle.access_token,
-            opaque_secret("grant-2", grant_ref(2), now() + Duration::seconds(30)).as_str()
+            opaque_secret(
+                "grant-2",
+                grant_ref(2),
+                now() + SignedDuration::from_secs(30)
+            )
+            .as_str()
         );
         assert_eq!(transport.refresh_requests().len(), 1);
 
@@ -2012,15 +2065,20 @@ pub(super) mod tests {
                 refresh_options_for(&opaque_secret(
                     "grant-2",
                     grant_ref(2),
-                    now() + Duration::seconds(30),
+                    now() + SignedDuration::from_secs(30),
                 )),
-                FixedClock(now() + Duration::seconds(REFRESH_SUCCESS_COOLDOWN_SECS)),
+                FixedClock(now() + SignedDuration::from_secs(REFRESH_SUCCESS_COOLDOWN_SECS)),
             )
             .await
             .unwrap();
         assert_eq!(
             handle.access_token,
-            opaque_secret("grant-3", grant_ref(3), now() + Duration::seconds(30)).as_str()
+            opaque_secret(
+                "grant-3",
+                grant_ref(3),
+                now() + SignedDuration::from_secs(30)
+            )
+            .as_str()
         );
         assert_eq!(transport.refresh_requests().len(), 2);
     }

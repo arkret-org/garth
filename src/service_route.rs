@@ -1,12 +1,13 @@
 //! Service routes derive exclusively from independently verified DID method state.
 use std::collections::BTreeMap;
 
+use arkret_canonical::Timestamp;
 use arkret_models_identity::{
     AuthenticatedServiceResolution, SERVICE_ROUTE_CACHE_MAX_SECONDS, ServiceMethodState,
     VerifiedServiceRoute,
 };
 use arkret_wire::DidCoreId;
-use chrono::{DateTime, Duration, Utc};
+use jiff::SignedDuration;
 use serde::{Deserialize, Serialize};
 
 use crate::{Error, Result};
@@ -14,7 +15,7 @@ use crate::{Error, Result};
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RouteForkQuarantine {
     pub reason: String,
-    pub quarantined_at: DateTime<Utc>,
+    pub quarantined_at: Timestamp,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -57,7 +58,7 @@ pub struct ServiceRouteCandidate {
     pub resolution: AuthenticatedServiceResolution,
     /// Independently fetched through the DID method transport; never copied from the carrier.
     pub current_resolution: arkret_identity::ResolvedDid,
-    pub verified_at: DateTime<Utc>,
+    pub verified_at: Timestamp,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ServiceDescribeBinding {
@@ -98,12 +99,12 @@ impl RouteResolution {
 pub struct ServiceRouteEvaluator<S> {
     store: S,
     cache: BTreeMap<(DidCoreId, String), RouteResolution>,
-    cache_ttl: Duration,
+    cache_ttl: SignedDuration,
 }
 impl<S: ServiceRouteStateStore> ServiceRouteEvaluator<S> {
-    pub fn new(store: S, cache_ttl: Duration) -> Result<Self> {
-        if cache_ttl <= Duration::zero()
-            || cache_ttl > Duration::seconds(SERVICE_ROUTE_CACHE_MAX_SECONDS)
+    pub fn new(store: S, cache_ttl: SignedDuration) -> Result<Self> {
+        if cache_ttl <= SignedDuration::ZERO
+            || cache_ttl > SignedDuration::from_secs(SERVICE_ROUTE_CACHE_MAX_SECONDS)
         {
             return Err(Error::Protocol("service_route_cache_ttl_invalid".into()));
         }
@@ -120,7 +121,7 @@ impl<S: ServiceRouteStateStore> ServiceRouteEvaluator<S> {
         &mut self,
         id: &DidCoreId,
         kind: &str,
-        now: DateTime<Utc>,
+        now: Timestamp,
         source: &mut R,
     ) -> Result<RouteResolution> {
         let key = (id.clone(), kind.to_owned());

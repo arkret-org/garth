@@ -7,7 +7,11 @@ use arkret_identity::{
     RealmAuthorityFreshness, RealmAuthorityKeyDirectory, VerifiedSubmission,
     verify_realm_authority_bundle,
 };
-use arkret_models_kernel::authority_commit::{AuthorityRealmAuthorityHandoffRequestBody, DirectConversationFoundingUnitSubmission, OrdinaryRealmBootstrapUnitSubmission, SelfAuthoritySubmitRequestBody, SelfAuthoritySubmitResponseBody};
+use arkret_models_kernel::authority_commit::{
+    AuthorityRealmAuthorityHandoffRequestBody, DirectConversationFoundingUnitSubmission,
+    OrdinaryRealmBootstrapUnitSubmission, SelfAuthoritySubmitRequestBody,
+    SelfAuthoritySubmitResponseBody,
+};
 use arkret_wire::{
     AuthorityCommitStatus, AuthorityRejectionStatus, AuthoritySubmitRequestBody,
     AuthoritySubmitResponseBody, EventId, RealmAuthorityBundle, RealmAuthorityBundleRequestBody,
@@ -138,7 +142,7 @@ impl AuthorityTransport for Client {
             verify_accepted_items(
                 &items,
                 &bundle,
-                &RealmAuthorityFreshness::new(chrono::Utc::now(), nonce),
+                &RealmAuthorityFreshness::new(arkret_canonical::Timestamp::now(), nonce),
                 &keys,
             )?;
         }
@@ -314,7 +318,7 @@ fn authority_locator_base(
     arkret_identity::verify_authenticated_service_resolution_history(
         resolution,
         station,
-        chrono::Utc::now(),
+        arkret_canonical::Timestamp::now(),
     )
     .map_err(|error| Error::Protocol(error.to_string()))?;
     Ok(resolution.projection()?.base_url)
@@ -714,7 +718,7 @@ impl<T: AuthorityTransport> AuthorityClient<T> {
     ) -> Result<RealmAuthorityBundle> {
         request.validate()?;
         let bundle = self.transport.authority_bundle(request).await?;
-        bundle.validate_for_request(request, chrono::Utc::now())?;
+        bundle.validate_for_request(request, arkret_canonical::Timestamp::now())?;
         Ok(bundle)
     }
 
@@ -764,15 +768,15 @@ mod acceptance_proof_tests {
         CommitStreamHead, DetachedSignatureContext, Did, DidUrl, EventKind,
         RealmAuthorityCurrentAssertion, ScopeRef, StreamCommitAuthorityRef, project_did_to_core_id,
     };
-    use chrono::{Duration, Utc};
     use ed25519_dalek::SigningKey;
+    use jiff::SignedDuration;
     use rand_core::SeedableRng as _;
 
     use super::*;
 
     #[test]
     fn authority_locator_requires_exact_station_and_complete_native_history() {
-        let now = Utc::now();
+        let now = arkret_canonical::Timestamp::now();
         let mut rng = rand_chacha::ChaCha20Rng::seed_from_u64(91);
         let prepared = arkret_signatures::webvh::prepare_service_inception_with_did_key_seed(
             &mut rng,
@@ -780,7 +784,7 @@ mod acceptance_proof_tests {
                 principal_endpoint: &url::Url::parse("https://governance.example/").unwrap(),
                 local_id: "service",
                 also_known_as: &[],
-                version_created_at: now - Duration::minutes(1),
+                version_created_at: now - SignedDuration::from_mins(1),
                 did_key_fragment: Some("realm-authority"),
             },
             &[91; 32],
@@ -819,7 +823,7 @@ mod acceptance_proof_tests {
             "station",
             0xA1,
         );
-        let now = Utc::now();
+        let now = arkret_canonical::Timestamp::now();
         let method = DidUrl::new("did:web:station-a.example#signing-1").unwrap();
         let station =
             project_did_to_core_id(&Did::new("did:web:station-a.example").unwrap()).unwrap();
@@ -835,7 +839,7 @@ mod acceptance_proof_tests {
             arkret_wire::DidCoreId::new("ak:did_core:web:founder.example").unwrap(),
             station.clone(),
             serde_json::json!({"object": {"purpose": "collaboration", "governance_station_id": station}}),
-            now - Duration::seconds(2),
+            now - SignedDuration::from_secs(2),
         )
         .unwrap();
         let realm_id = RealmId::from_event_id(&genesis.event_id);
@@ -851,7 +855,7 @@ mod acceptance_proof_tests {
             arkret_wire::DidCoreId::new("ak:did_core:web:founder.example").unwrap(),
             station.clone(),
             serde_json::json!({}),
-            now - Duration::seconds(1),
+            now - SignedDuration::from_secs(1),
         )
         .unwrap();
         let seal = |mut commit: StreamCommit, key: &SigningKey| {
@@ -904,7 +908,7 @@ mod acceptance_proof_tests {
             last_handoff_ref: None,
             realm_stream_head: head.clone(),
             nonce: nonce.clone(),
-            expires_at: now + Duration::minutes(5),
+            expires_at: now + SignedDuration::from_mins(5),
             signature: crate::test_fixtures::detached_signature(
                 DetachedSignatureContext::RealmAuthorityCurrentAssertion,
             ),

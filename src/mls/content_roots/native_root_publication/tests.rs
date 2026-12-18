@@ -404,8 +404,11 @@ fn native_http_fixture(base: &str) -> NativeHttpFixture {
     let fingerprint = arkret_canonical::ed25519_pubkey_to_did_key_multibase(
         device_key.verifying_key().as_bytes(),
     );
-    let created_at =
-        chrono::DateTime::from_timestamp_millis(chrono::Utc::now().timestamp_millis()).unwrap();
+    let created_at = arkret_canonical::Timestamp::from_millisecond(
+        arkret_canonical::Timestamp::now().as_millisecond(),
+    )
+    .ok()
+    .unwrap();
     let packet = arkret_crypto::content_history::RealmActorContentRootBackupDraft {
         backup_id: serde_json::from_value(data["native_packet"]["backup_id"].clone()).unwrap(),
         realm_actor_id: context.actor_id().as_realm_actor_id().unwrap().clone(),

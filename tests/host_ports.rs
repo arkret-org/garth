@@ -35,7 +35,7 @@ fn general_event_signing_freezes_non_message_intent_and_retry_bytes() {
             authorization_ref: None,
             applet_id: None,
             external_ref: None,
-            created_at: chrono::DateTime::from_timestamp(1_790_000_000, 0).unwrap(),
+            created_at: arkret_canonical::Timestamp::from_parts(1_790_000_000, 0).unwrap(),
             semantic_refs: Vec::new(),
             producer_proof: None,
             payload: serde_json::from_value(serde_json::json!({"reason":"maintenance"})).unwrap(),

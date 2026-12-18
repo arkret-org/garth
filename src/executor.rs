@@ -1,7 +1,7 @@
 use std::future::Future;
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
+use arkret_canonical::Timestamp;
 
 /// Runtime-neutral task and timer abstraction used by client engines.
 pub trait Executor: Clone + 'static {
@@ -10,15 +10,15 @@ pub trait Executor: Clone + 'static {
 
 /// Host wall clock used for protocol expiry decisions.
 pub trait HostClock: Clone + crate::MaybeSendSync + 'static {
-    fn now(&self) -> DateTime<Utc>;
+    fn now(&self) -> Timestamp;
 }
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SystemClock;
 
 impl HostClock for SystemClock {
-    fn now(&self) -> DateTime<Utc> {
-        Utc::now()
+    fn now(&self) -> Timestamp {
+        arkret_canonical::Timestamp::now()
     }
 }
 

@@ -1,11 +1,11 @@
 //! Provider-opaque v1 checkpoint envelopes. Secret acquisition and live MLS
 //! provider restoration remain host responsibilities.
 
+use arkret_canonical::Timestamp;
 use arkret_models_crypto::MlsGroupStateRecord;
 use arkret_wire::EventId;
 use chacha20poly1305::aead::{Aead, Payload};
 use chacha20poly1305::{ChaCha20Poly1305, KeyInit, Nonce};
-use chrono::{DateTime, Utc};
 use hkdf::Hkdf;
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
@@ -53,14 +53,14 @@ pub struct MlsLocalCheckpointEnvelope {
     /// Timestamp at which the checkpoint was taken. Used by "newest envelope
     /// wins" tie-breaking, and bound into the AEAD AAD so a tampered envelope
     /// cannot fake a fresh recording time.
-    pub recorded_at: DateTime<Utc>,
+    pub recorded_at: Timestamp,
     /// Wall-clock time at which the device first held *this* MLS epoch. Unlike
     /// [`Self::recorded_at`] (refreshed on every re-checkpoint, including
     /// epoch-preserving reaction sends) this advances only when the epoch
     /// number changes, so it is a faithful epoch-age clock for the
     /// `minimal_metadata_realm` cap. Not bound into the AAD: it is a local
     /// scheduling hint, never a confidentiality boundary.
-    pub epoch_started_at: DateTime<Utc>,
+    pub epoch_started_at: Timestamp,
     /// Number of MLS application messages observed (sent or successfully
     /// decrypted) on this device within the current epoch. Drives the
     /// self-preservation commit trigger. Resets whenever the epoch advances.
@@ -108,7 +108,7 @@ pub fn encrypt_state(
     checkpoint_secret: &str,
     salt: &[u8],
 ) -> MlsLocalCheckpointEnvelope {
-    let recorded_at = Utc::now();
+    let recorded_at = arkret_canonical::Timestamp::now();
     let key = derive_key(checkpoint_secret, salt);
     let mut nonce_bytes = [0_u8; 12];
     getrandom::fill(&mut nonce_bytes).expect("operating system RNG must be available");
@@ -197,12 +197,12 @@ fn decrypt_envelope_aead_v1(
 /// Build the AEAD additional-data bytes binding the envelope's plaintext
 /// metadata. Any caller-side mutation of one of these fields invalidates the
 /// AEAD tag.
-fn build_aead_aad(salt: &[u8], epoch: u64, recorded_at: DateTime<Utc>) -> Vec<u8> {
+fn build_aead_aad(salt: &[u8], epoch: u64, recorded_at: Timestamp) -> Vec<u8> {
     let mut out = Vec::with_capacity(MLS_ENVELOPE_MAGIC.len() + salt.len() + 8 + 8);
     out.extend_from_slice(MLS_ENVELOPE_MAGIC);
     out.extend_from_slice(salt);
     out.extend_from_slice(&epoch.to_be_bytes());
-    out.extend_from_slice(&recorded_at.timestamp().to_be_bytes());
+    out.extend_from_slice(&recorded_at.as_second().to_be_bytes());
     out
 }
 

@@ -964,8 +964,8 @@ mod tests {
     ) -> arkret_models_identity::RecoveryCompletionGrantRequestBody {
         use ed25519_dalek::Signer as _;
         let mut proof = original.accepted_device_possession_proof.clone();
-        proof.issued_at += chrono::Duration::seconds(301);
-        proof.expires_at += chrono::Duration::seconds(301);
+        proof.issued_at += jiff::SignedDuration::from_secs(301);
+        proof.expires_at += jiff::SignedDuration::from_secs(301);
         proof.request_id =
             arkret_wire::RequestId::new("ak:request:019ba000-0000-7000-8000-000000000009").unwrap();
         let seed = std::array::from_fn(|index| u8::try_from(index + 1).unwrap());

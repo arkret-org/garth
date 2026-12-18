@@ -11,13 +11,15 @@ use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use arkret_canonical::Timestamp;
 use arkret_http_client::ClientRequestOptions;
 #[cfg(test)]
 use arkret_identity::VerifiedSubmission;
-use arkret_models_kernel::authority_commit::{SelfAuthoritySubmitRequestBody, SelfAuthoritySubmitResponseBody};
+use arkret_models_kernel::authority_commit::{
+    SelfAuthoritySubmitRequestBody, SelfAuthoritySubmitResponseBody,
+};
 use arkret_retry::{Jitter, RetryPolicy};
 use arkret_wire::{EventId, Problem, StreamCommit};
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -72,8 +74,8 @@ pub struct SendQueueItem {
     pub last_error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_problem: Option<Box<Problem>>,
-    pub enqueued_at: DateTime<Utc>,
-    pub settled_at: Option<DateTime<Utc>>,
+    pub enqueued_at: Timestamp,
+    pub settled_at: Option<Timestamp>,
 }
 
 impl SendQueueItem {
@@ -167,14 +169,14 @@ impl SendQueue {
     }
 
     /// Record one frozen submission. The same Event id is never queued twice.
-    pub fn enqueue(&mut self, submission: QueuedSubmission, now: DateTime<Utc>) -> Result<()> {
+    pub fn enqueue(&mut self, submission: QueuedSubmission, now: Timestamp) -> Result<()> {
         self.enqueue_with_local_operation(submission, now, None)
     }
 
     pub fn enqueue_with_local_operation(
         &mut self,
         submission: QueuedSubmission,
-        now: DateTime<Utc>,
+        now: Timestamp,
         local_operation_id: Option<String>,
     ) -> Result<()> {
         if !matches!(submission.state, SubmissionState::Queued) {
@@ -216,7 +218,7 @@ impl SendQueue {
             status: SendQueueStatus::Queued,
             attempts: 0,
             transport_started: Some(false),
-            next_attempt_at_ms: now.timestamp_millis(),
+            next_attempt_at_ms: now.as_millisecond(),
             last_error: None,
             last_problem: None,
             enqueued_at: now,
@@ -226,7 +228,7 @@ impl SendQueue {
     }
 
     /// Withdraw an item that has not been handed to the Station yet.
-    pub fn cancel(&mut self, event_id: &EventId, now: DateTime<Utc>) -> Result<bool> {
+    pub fn cancel(&mut self, event_id: &EventId, now: Timestamp) -> Result<bool> {
         let Some(item) = self
             .items
             .iter_mut()
@@ -250,7 +252,7 @@ impl SendQueue {
 
     /// Stop new writes after a confirmed withdrawal. Keep an uncertain result
     /// addressable by its original Event id across retry, compaction and restart.
-    pub fn stop_revoked(&mut self, id: &EventId, now: DateTime<Utc>) {
+    pub fn stop_revoked(&mut self, id: &EventId, now: Timestamp) {
         let Some(item) = self.items.iter_mut().find(|item| item.event_id() == id) else {
             return;
         };
@@ -287,7 +289,7 @@ impl SendQueue {
     pub fn confirm_existing_event(
         &mut self,
         proof: &crate::own_station_results::OwnStationWindowDependency,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> Result<bool> {
         let full = proof.full()?;
         let Some(item) = self
@@ -318,7 +320,7 @@ impl SendQueue {
     }
 
     /// Retry the frozen request after a local failure left its authority outcome unknown.
-    pub fn retry_unknown(&mut self, event_id: &EventId, now: DateTime<Utc>) -> Result<bool> {
+    pub fn retry_unknown(&mut self, event_id: &EventId, now: Timestamp) -> Result<bool> {
         let Some(item) = self
             .items
             .iter_mut()
@@ -335,14 +337,14 @@ impl SendQueue {
             return Ok(false);
         }
         item.status = SendQueueStatus::Queued;
-        item.next_attempt_at_ms = now.timestamp_millis();
+        item.next_attempt_at_ms = now.as_millisecond();
         item.settled_at = None;
         Ok(true)
     }
 
     /// Claim the oldest item whose next attempt is due, marking it forwarding.
-    fn claim_due(&mut self, now: DateTime<Utc>) -> Option<SendQueueItem> {
-        let now_ms = now.timestamp_millis();
+    fn claim_due(&mut self, now: Timestamp) -> Option<SendQueueItem> {
+        let now_ms = now.as_millisecond();
         let item = self.items.iter_mut().find(|item| {
             item.status == SendQueueStatus::Queued && item.next_attempt_at_ms <= now_ms
         })?;
@@ -358,7 +360,7 @@ impl SendQueue {
         submission: Option<QueuedSubmission>,
         error: Option<String>,
         next_attempt_at_ms: Option<i64>,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> Result<SendQueueItem> {
         let item = self
             .items
@@ -418,7 +420,7 @@ impl SendQueue {
     }
 
     /// Drop terminal items settled before `cutoff`, returning how many went.
-    pub fn compact_terminal_before(&mut self, cutoff: DateTime<Utc>) -> usize {
+    pub fn compact_terminal_before(&mut self, cutoff: Timestamp) -> usize {
         let before = self.items.len();
         self.items.retain(|item| {
             !item.status.is_terminal() || item.settled_at.is_none_or(|at| at >= cutoff)
@@ -572,7 +574,7 @@ where
         self.store.outbound_snapshot().await
     }
 
-    pub async fn compact_terminal_before(&self, cutoff: DateTime<Utc>) -> Result<usize> {
+    pub async fn compact_terminal_before(&self, cutoff: Timestamp) -> Result<usize> {
         self.store
             .mutate_outbound(move |queue| Ok(queue.compact_terminal_before(cutoff)))
             .await
@@ -787,14 +789,14 @@ where
         &self,
         claimed: SendQueueItem,
         reason: String,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> Result<OutboundEngineOutcome> {
         let delay = self.policy.delay(
             claimed.attempts.saturating_sub(1),
             &mut Jitter::from_seed(self.jitter_seed ^ u64::from(claimed.attempts)),
         );
         let next = now
-            .timestamp_millis()
+            .as_millisecond()
             .saturating_add(i64::try_from(delay.as_millis()).unwrap_or(i64::MAX));
         let event_id = claimed.submission.event_id.clone();
         let submission = claimed.submission;
@@ -847,7 +849,7 @@ mod tests {
     struct FixedClock;
 
     impl HostClock for FixedClock {
-        fn now(&self) -> DateTime<Utc> {
+        fn now(&self) -> Timestamp {
             crate::test_fixtures::at(0)
         }
     }
@@ -1370,8 +1372,8 @@ mod tests {
         #[derive(Clone, Copy)]
         struct LaterClock;
         impl HostClock for LaterClock {
-            fn now(&self) -> DateTime<Utc> {
-                FixedClock.now() + chrono::Duration::hours(1)
+            fn now(&self) -> Timestamp {
+                FixedClock.now() + jiff::SignedDuration::from_hours(1)
             }
         }
         let directory = tempfile::tempdir().unwrap();
@@ -1447,7 +1449,7 @@ mod tests {
                 SendQueueStatus::Queued,
                 Some(first.clone()),
                 Some("timeout".to_owned()),
-                Some(now.timestamp_millis()),
+                Some(now.as_millisecond()),
                 now,
             )
             .unwrap();
@@ -1470,7 +1472,7 @@ mod tests {
             &unrelated.event_id
         );
         assert!(reopened.claim_due(now).is_none());
-        reopened.compact_terminal_before(now + chrono::Duration::days(1));
+        reopened.compact_terminal_before(now + jiff::SignedDuration::from_hours((1) * 24));
         assert_eq!(
             reopened.get(&first.event_id).unwrap().request(),
             &first.request
@@ -1496,7 +1498,7 @@ mod tests {
         assert!(!restarted.retry_unknown(&id, FixedClock.now()).unwrap());
         assert!(
             restarted
-                .claim_due(FixedClock.now() + chrono::Duration::days(1))
+                .claim_due(FixedClock.now() + jiff::SignedDuration::from_hours((1) * 24))
                 .is_none()
         );
         let available = AuthorityClient::new(ScriptedTransport::new(Scripted::Accept));
@@ -1525,7 +1527,7 @@ mod tests {
         assert_eq!(item.status, SendQueueStatus::Queued);
         assert_eq!(item.attempts, 1);
         assert!(delay > Duration::ZERO);
-        assert!(item.next_attempt_at_ms > FixedClock.now().timestamp_millis());
+        assert!(item.next_attempt_at_ms > FixedClock.now().as_millisecond());
         // The item is no longer due at the fixed clock, so the engine idles.
         assert_eq!(
             engine
@@ -1542,8 +1544,8 @@ mod tests {
         #[derive(Clone, Copy)]
         struct LaterClock;
         impl HostClock for LaterClock {
-            fn now(&self) -> DateTime<Utc> {
-                FixedClock.now() + chrono::Duration::hours(1)
+            fn now(&self) -> Timestamp {
+                FixedClock.now() + jiff::SignedDuration::from_hours(1)
             }
         }
         let directory = tempfile::tempdir().unwrap();
@@ -1623,7 +1625,7 @@ mod tests {
     #[test]
     fn only_an_exact_authority_rejection_releases_a_holder_key_for_reauthoring() {
         let mut queue = SendQueue::default();
-        let now = Utc::now();
+        let now = arkret_canonical::Timestamp::now();
         let original = submission(1);
         let replacement = submission(2);
         let owner = Some("local-write".to_owned());
@@ -1692,9 +1694,9 @@ mod tests {
     #[tokio::test]
     async fn a_local_guard_survives_restart_without_network_or_reauthoring() {
         #[derive(Clone, Copy)]
-        struct AtClock(DateTime<Utc>);
+        struct AtClock(Timestamp);
         impl HostClock for AtClock {
-            fn now(&self) -> DateTime<Utc> {
+            fn now(&self) -> Timestamp {
                 self.0
             }
         }
@@ -1719,7 +1721,9 @@ mod tests {
         assert_eq!(item.status, SendQueueStatus::Queued);
         assert!(matches!(item.submission.state, SubmissionState::Queued));
         assert!(item.settled_at.is_none());
-        let retry_at = DateTime::from_timestamp_millis(item.next_attempt_at_ms).unwrap();
+        let retry_at = arkret_canonical::Timestamp::from_millisecond(item.next_attempt_at_ms)
+            .ok()
+            .unwrap();
         drop(engine);
         let reopened =
             OutboundEngine::new(crate::FileStore::open(&path).unwrap(), AtClock(retry_at));
@@ -1846,7 +1850,13 @@ mod tests {
                 .unwrap(),
             0
         );
-        assert_eq!(engine.compact_terminal_before(Utc::now()).await.unwrap(), 1);
+        assert_eq!(
+            engine
+                .compact_terminal_before(arkret_canonical::Timestamp::now())
+                .await
+                .unwrap(),
+            1
+        );
         assert!(engine.snapshot().await.unwrap().items.is_empty());
     }
 

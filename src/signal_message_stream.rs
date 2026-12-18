@@ -8,6 +8,7 @@
 
 use std::collections::BTreeMap;
 
+use arkret_canonical::Timestamp;
 use arkret_event_draft::MessageEventPayload;
 pub use arkret_models_collaboration::signal_message_stream::{
     MAX_MESSAGE_STREAM_FRAMES_PER_SECOND, MAX_MESSAGE_STREAM_LIFETIME_SECONDS,
@@ -22,7 +23,7 @@ use arkret_models_collaboration::signal_plaintext::{
 #[cfg(test)]
 use arkret_wire::StrandId;
 use arkret_wire::{ActorId, Event, EventKind, MessageId, MessageStreamId, ScopeRef};
-use chrono::{DateTime, Duration, Utc};
+use jiff::SignedDuration;
 
 use crate::{Error, MaybeSendSync, Result};
 
@@ -104,8 +105,8 @@ pub struct MessageStreamPreview {
     pub last_content_seq: u64,
     pub highest_observed_seq: u64,
     pub status: MessageStreamPreviewStatus,
-    pub started_at: DateTime<Utc>,
-    pub last_valid_at: DateTime<Utc>,
+    pub started_at: Timestamp,
+    pub last_valid_at: Timestamp,
 }
 
 /// Transient per-device preview registry for one signed-in endpoint.
@@ -126,7 +127,7 @@ impl MessageStreamProjection {
         domain: &SignalSequenceDomain,
         plaintext: &SignalPlaintext,
         authorizer: &dyn MessageStreamAuthorizer,
-        observed_at: DateTime<Utc>,
+        observed_at: Timestamp,
     ) -> Result<MessageStreamApplyOutcome> {
         let SignalPlaintext::MessageStream(frame) = plaintext else {
             return Err(Error::Protocol(
@@ -141,7 +142,7 @@ impl MessageStreamProjection {
         domain: &SignalSequenceDomain,
         frame: &MessageStreamFrame,
         authorizer: &dyn MessageStreamAuthorizer,
-        observed_at: DateTime<Utc>,
+        observed_at: Timestamp,
     ) -> Result<MessageStreamApplyOutcome> {
         frame.validate()?;
         if !matches!(
@@ -361,8 +362,8 @@ impl MessageStreamProjection {
         Ok(self.previews.remove(&key))
     }
 
-    pub fn mark_stalled(&mut self, now: DateTime<Utc>) -> usize {
-        let threshold = Duration::seconds(MESSAGE_STREAM_STALLED_AFTER_SECONDS as i64);
+    pub fn mark_stalled(&mut self, now: Timestamp) -> usize {
+        let threshold = SignedDuration::from_secs(MESSAGE_STREAM_STALLED_AFTER_SECONDS as i64);
         let mut changed = 0;
         for preview in self.previews.values_mut() {
             if preview.status == MessageStreamPreviewStatus::Active
@@ -375,9 +376,9 @@ impl MessageStreamProjection {
         changed
     }
 
-    pub fn expire(&mut self, now: DateTime<Utc>) -> usize {
+    pub fn expire(&mut self, now: Timestamp) -> usize {
         let before = self.previews.len();
-        let lifetime = Duration::seconds(MAX_MESSAGE_STREAM_LIFETIME_SECONDS as i64);
+        let lifetime = SignedDuration::from_secs(MAX_MESSAGE_STREAM_LIFETIME_SECONDS as i64);
         self.previews
             .retain(|_, preview| now - preview.started_at < lifetime);
         before - self.previews.len()
@@ -387,7 +388,7 @@ impl MessageStreamProjection {
 fn activated(
     domain: &SignalSequenceDomain,
     keyframe: &arkret_models_collaboration::signal_message_stream::MessageStreamKeyframe,
-    observed_at: DateTime<Utc>,
+    observed_at: Timestamp,
 ) -> MessageStreamPreview {
     MessageStreamPreview {
         sender_actor_id: domain.sender_actor_id.clone(),
@@ -604,13 +605,14 @@ mod tests {
             .unwrap();
         assert_eq!(
             projection.mark_stalled(
-                at(0) + Duration::seconds(MESSAGE_STREAM_STALLED_AFTER_SECONDS as i64)
+                at(0) + SignedDuration::from_secs(MESSAGE_STREAM_STALLED_AFTER_SECONDS as i64)
             ),
             1
         );
         assert_eq!(
-            projection
-                .expire(at(0) + Duration::seconds(MAX_MESSAGE_STREAM_LIFETIME_SECONDS as i64)),
+            projection.expire(
+                at(0) + SignedDuration::from_secs(MAX_MESSAGE_STREAM_LIFETIME_SECONDS as i64)
+            ),
             1
         );
         assert_eq!(projection.previews().count(), 0);

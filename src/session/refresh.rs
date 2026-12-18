@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use arkret_canonical::Timestamp;
 
 pub const REFRESH_SKEW_SECS: i64 = 60;
 pub const POLL_INTERVAL_SECS: u64 = 30;
@@ -14,23 +14,23 @@ pub enum RefreshDecision {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SessionGrantRefreshState {
-    pub grant_expires_at: Option<DateTime<Utc>>,
+    pub grant_expires_at: Option<Timestamp>,
 }
 
-pub fn grant_due_for_rotation(grant: &SessionGrantRefreshState, now: DateTime<Utc>) -> bool {
+pub fn grant_due_for_rotation(grant: &SessionGrantRefreshState, now: Timestamp) -> bool {
     match grant.grant_expires_at {
-        Some(expires_at) => expires_at.timestamp() - now.timestamp() <= GRANT_ROTATION_SKEW_SECS,
+        Some(expires_at) => expires_at.as_second() - now.as_second() <= GRANT_ROTATION_SKEW_SECS,
         None => false,
     }
 }
 
-pub fn grant_is_dead(grant: &SessionGrantRefreshState, now: DateTime<Utc>) -> bool {
+pub fn grant_is_dead(grant: &SessionGrantRefreshState, now: Timestamp) -> bool {
     matches!(grant.grant_expires_at, Some(expires_at) if expires_at <= now)
 }
 
 pub fn refresh_decision(
     grant: Option<&SessionGrantRefreshState>,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> RefreshDecision {
     let Some(grant) = grant else {
         return RefreshDecision::NoGrant;
@@ -46,19 +46,19 @@ pub fn refresh_decision(
 
 #[cfg(test)]
 mod tests {
-    use chrono::Duration;
+    use jiff::SignedDuration;
 
     use super::*;
 
-    fn now() -> DateTime<Utc> {
-        DateTime::parse_from_rfc3339("2026-07-08T00:00:00.000Z")
+    fn now() -> Timestamp {
+        "2026-07-08T00:00:00.000Z"
+            .parse::<arkret_canonical::Timestamp>()
             .unwrap()
-            .with_timezone(&Utc)
     }
 
     fn grant_with_expiry(grant_secs: i64) -> SessionGrantRefreshState {
         SessionGrantRefreshState {
-            grant_expires_at: Some(now() + Duration::seconds(grant_secs)),
+            grant_expires_at: Some(now() + SignedDuration::from_secs(grant_secs)),
         }
     }
 

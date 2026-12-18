@@ -459,7 +459,7 @@ mod tests {
         SessionGrantRefreshRequestBody, SessionGrantRequestBody, SessionGrantResponseBody,
     };
     use arkret_wire::{AccountId, Base64UrlString, DidCoreId, DidUrl, Hash};
-    use chrono::{Duration, Utc};
+    use jiff::SignedDuration;
 
     use super::*;
     use crate::session::BoxSessionFuture;
@@ -530,10 +530,10 @@ mod tests {
     >;
 
     #[derive(Clone)]
-    struct FixedClock(chrono::DateTime<Utc>);
+    struct FixedClock(arkret_canonical::Timestamp);
 
     impl HostClock for FixedClock {
-        fn now(&self) -> chrono::DateTime<Utc> {
+        fn now(&self) -> arkret_canonical::Timestamp {
             self.0
         }
     }
@@ -562,7 +562,7 @@ mod tests {
         )
         .await
         .unwrap()
-        .with_clock(FixedClock(Utc::now()));
+        .with_clock(FixedClock(arkret_canonical::Timestamp::now()));
         (provider, transport)
     }
 
@@ -627,7 +627,8 @@ mod tests {
 
     fn state() -> SessionGrantState {
         let expires =
-            arkret_canonical::normalize_timestamp_canonical(Utc::now()) + Duration::hours(2);
+            arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now())
+                + SignedDuration::from_hours(2);
         SessionGrantState {
             account_id: AccountId::new(
                 DidCoreId::new("ak:did_core:webvh:z6mkfixture:alice.example").unwrap(),
@@ -652,8 +653,12 @@ mod tests {
     }
 
     fn state_secret(n: u64) -> String {
-        super::super::engine::tests::opaque_secret(&format!("grant-{n}"), grant_ref(n), Utc::now())
-            .into_string()
+        super::super::engine::tests::opaque_secret(
+            &format!("grant-{n}"),
+            grant_ref(n),
+            arkret_canonical::Timestamp::now(),
+        )
+        .into_string()
     }
 
     #[test]
@@ -672,21 +677,21 @@ mod tests {
         };
         let engine = SessionEngine::with_state(transport.clone(), state.clone());
         let first = engine
-            .own_station_snapshot_at(&binding, Utc::now())
+            .own_station_snapshot_at(&binding, arkret_canonical::Timestamp::now())
             .unwrap();
         engine.clear_state();
         engine.replace_state(Some(state.clone()));
         assert_ne!(
             first,
             engine
-                .own_station_snapshot_at(&binding, Utc::now())
+                .own_station_snapshot_at(&binding, arkret_canonical::Timestamp::now())
                 .unwrap()
         );
         let new_engine = SessionEngine::with_state(transport, state.clone());
         assert_ne!(
             first,
             new_engine
-                .own_station_snapshot_at(&binding, Utc::now())
+                .own_station_snapshot_at(&binding, arkret_canonical::Timestamp::now())
                 .unwrap()
         );
         assert!(
@@ -714,7 +719,8 @@ mod tests {
 
     fn refresh_outcome() -> SessionGrantResponseBody {
         let expires =
-            arkret_canonical::normalize_timestamp_canonical(Utc::now()) + Duration::hours(1);
+            arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now())
+                + SignedDuration::from_hours(1);
         SessionGrantResponseBody {
             issuer_id: grant_ref(2).issuer_id,
             session_grant_id: grant_ref(2).id,
@@ -738,7 +744,8 @@ mod tests {
 
     fn refresh_options() -> SessionRefreshOptions {
         let audience = DidCoreId::new("ak:did_core:webvh:z6mkfixture:service.example").unwrap();
-        let issued_at = arkret_canonical::normalize_timestamp_canonical(Utc::now());
+        let issued_at =
+            arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
         let proof = UnsignedAgentSessionRefreshProof {
             context: AgentSessionRefreshProofContext::V1,
             request_canonical_digest: Hash::new(
@@ -747,7 +754,7 @@ mod tests {
             .unwrap(),
             audience_id: audience.clone(),
             issued_at,
-            expires_at: issued_at + Duration::minutes(5),
+            expires_at: issued_at + SignedDuration::from_mins(5),
             verification_method: DidUrl::new("did:webvh:z6mkfixture:agent.example#runtime-key-1")
                 .unwrap(),
         }

@@ -8,12 +8,15 @@ use std::sync::Arc;
 use arkret_http_client::own_station_results::{
     BoundOwnStationResponse, OwnStationSessionSnapshot, OwnStationStateClient,
 };
-use arkret_models_kernel::authority_commit::{AccountDeviceHistoricalSignerFact, SelfAuthoritySubmitRequestBody, SelfAuthoritySubmitResponseBody};
 use arkret_models_collaboration::sidecar::SidecarHistorySnapshotExt as _;
 use arkret_models_collaboration::sync_frames::account_sync::StreamWindowStartBasis;
 use arkret_models_identity::signer_key_operations::{
     HistoricalSignerKeyQuerySender, SignerKeyQuerySelector, SignerKeyResolution,
     SignerKeysQueryRequestBody,
+};
+use arkret_models_kernel::authority_commit::{
+    AccountDeviceHistoricalSignerFact, SelfAuthoritySubmitRequestBody,
+    SelfAuthoritySubmitResponseBody,
 };
 use arkret_wire::{
     CommitStreamHead, CommittedEventRef, CommittedEventView, CurrentState, EventId, ReadableFloor,
@@ -43,10 +46,8 @@ pub use pcr_genesis::{
 
 #[derive(Default)]
 struct VerifiedSigners {
-    services: BTreeMap<
-        EventId,
-        arkret_models_kernel::authority_commit::CallServiceHistoricalSignerFact,
-    >,
+    services:
+        BTreeMap<EventId, arkret_models_kernel::authority_commit::CallServiceHistoricalSignerFact>,
     messages: BTreeMap<u64, AccountDeviceHistoricalSignerFact>,
     captures: BTreeMap<EventId, arkret_signatures::PublicKeyMaterial>,
 }
@@ -78,9 +79,8 @@ impl OwnStationScanPage {
     pub(crate) fn recording_service(
         &self,
         id: &EventId,
-    ) -> Result<
-        Option<&arkret_models_kernel::authority_commit::CallServiceHistoricalSignerFact>,
-    > {
+    ) -> Result<Option<&arkret_models_kernel::authority_commit::CallServiceHistoricalSignerFact>>
+    {
         self.response.value()?;
         Ok(self.verified_signers.services.get(id))
     }
@@ -1269,7 +1269,10 @@ fn verify_original_signer(
             "historical signer result belongs to a different Event",
         ));
     }
-    use arkret_models_kernel::authority_commit::{CompensationExecutorSignerFact, CompensationStationSigner, MembershipCompensationSignerFact, uses_compensation_delegation};
+    use arkret_models_kernel::authority_commit::{
+        CompensationExecutorSignerFact, CompensationStationSigner,
+        MembershipCompensationSignerFact, uses_compensation_delegation,
+    };
     let encoded_key = if uses_compensation_delegation(event) {
         let (fact, basis, encoded) = match (resolution, &original.selector) {
             (
@@ -1368,13 +1371,13 @@ fn verify_original_signer(
                         ));
                     };
                     let fact =
-                    arkret_models_kernel::authority_commit::ServiceHistoricalSignerFact {
-                        event_id: event.event_id.clone(),
-                        actor: event.actual_signer().clone(),
-                        verification_method: proof.verification_method.clone(),
-                        key: key.clone(),
-                        accepted_at: *accepted_at,
-                    };
+                        arkret_models_kernel::authority_commit::ServiceHistoricalSignerFact {
+                            event_id: event.event_id.clone(),
+                            actor: event.actual_signer().clone(),
+                            verification_method: proof.verification_method.clone(),
+                            key: key.clone(),
+                            accepted_at: *accepted_at,
+                        };
                     fact.validate_commit_binding(full, suite)
                         .map_err(|error| protocol(&error.to_string()))?;
                     key.public_key_base64url.as_str()
@@ -1894,7 +1897,7 @@ pub async fn consume_own_station_device_event(
 fn request_id() -> Result<RequestId> {
     let mut bytes = [0u8; 16];
     getrandom::fill(&mut bytes).map_err(|error| protocol(&error.to_string()))?;
-    let millis = chrono::Utc::now().timestamp_millis().max(0) as u64;
+    let millis = arkret_canonical::Timestamp::now().as_millisecond().max(0) as u64;
     bytes[..6].copy_from_slice(&millis.to_be_bytes()[2..]);
     bytes[6] = (bytes[6] & 15) | 0x70;
     bytes[8] = (bytes[8] & 63) | 0x80;
@@ -3036,13 +3039,32 @@ pub(crate) mod tests {
                             .unwrap();
                     proof.proof.account_proof().unwrap().validate().unwrap();
                     let challenge = history_challenge.as_ref().unwrap();
-                    proof.proof.account_proof().unwrap().validate_for_challenge(challenge).unwrap();
-                    assert_eq!(proof.proof.account_proof().unwrap().content_history, challenge.content_history);
+                    proof
+                        .proof
+                        .account_proof()
+                        .unwrap()
+                        .validate_for_challenge(challenge)
+                        .unwrap();
+                    assert_eq!(
+                        proof.proof.account_proof().unwrap().content_history,
+                        challenge.content_history
+                    );
                     let key: arkret_signatures::PublicKeyMaterial =
                         serde_json::from_value(body["__history_key"].clone()).unwrap();
                     arkret_signatures::proof::verify_ed25519_raw_transcript_signature(
-                        &proof.proof.account_proof().unwrap().signing_payload_bytes().unwrap(),
-                        proof.proof.account_proof().unwrap().signature_proof.signature.as_str(),
+                        &proof
+                            .proof
+                            .account_proof()
+                            .unwrap()
+                            .signing_payload_bytes()
+                            .unwrap(),
+                        proof
+                            .proof
+                            .account_proof()
+                            .unwrap()
+                            .signature_proof
+                            .signature
+                            .as_str(),
                         &key,
                     )
                     .unwrap();
@@ -3720,7 +3742,9 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn collaboration_genesis_uses_exact_get_and_historical_signature() {
         use arkret_models_kernel::authority_commit::AccountDeviceHistoricalSignerFact;
-        use arkret_models_kernel::events_payloads::realm::{RealmCreatePayload, RealmGenesis, RealmPurpose};
+        use arkret_models_kernel::events_payloads::realm::{
+            RealmCreatePayload, RealmGenesis, RealmPurpose,
+        };
         use arkret_signatures::{Ed25519DetachedJwsSigner, SignEventOptions, sign_event};
 
         let (agent, pcr, mut key) = native_self_genesis_fixture("alice");
@@ -4274,7 +4298,7 @@ pub(crate) mod tests {
 
     pub(crate) fn seal_native_fixture_commit_at(
         mut commit: arkret_wire::StreamCommit,
-        committed_at: chrono::DateTime<chrono::Utc>,
+        committed_at: arkret_canonical::Timestamp,
     ) -> arkret_wire::StreamCommit {
         commit.committed_at = committed_at;
         let mut body = serde_json::to_value(&commit).unwrap();
@@ -4413,8 +4437,8 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn ordinary_applet_service_consumption_verifies_the_original_ed25519_and_minimal_binding()
     {
-        use arkret_models_kernel::authority_commit::ServiceHistoricalSignerFact;
         use arkret_models_identity::ServiceHistoricalSigningKey;
+        use arkret_models_kernel::authority_commit::ServiceHistoricalSignerFact;
         let suite = arkret_canonical::DigestSuite::Sha256;
         let mut event = crate::test_fixtures::event(
             71,
@@ -5190,7 +5214,7 @@ pub(crate) mod tests {
             "truncated":false
         });
         let mut corrupted = second.clone();
-        corrupted.committed_at += chrono::Duration::seconds(1);
+        corrupted.committed_at += jiff::SignedDuration::from_secs(1);
         let bad = serde_json::json!({
             "committed_events": [withheld(first.clone()), withheld(corrupted)],
             "readable_floor": {"oldest_position":0,"floor_commit_id":first.commit_id,"floor_reason_code":"stream_start"},

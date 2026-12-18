@@ -90,8 +90,11 @@ fn signed_material(
     } else {
         &recovery_source
     };
-    let issued_at =
-        chrono::DateTime::from_timestamp_millis(chrono::Utc::now().timestamp_millis()).unwrap();
+    let issued_at = arkret_canonical::Timestamp::from_millisecond(
+        arkret_canonical::Timestamp::now().as_millisecond(),
+    )
+    .ok()
+    .unwrap();
     let mut nonce = request_nonce.clone();
     if bad_nonce {
         nonce.replace_range(..1, if nonce.starts_with('A') { "B" } else { "A" });
@@ -111,7 +114,7 @@ fn signed_material(
             commit_id: head_source.commit_id.clone(),
         }),
         issued_at,
-        expires_at: issued_at + chrono::Duration::seconds(30),
+        expires_at: issued_at + jiff::SignedDuration::from_secs(30),
         material: RealmActorMaterial::Current {
             entries: vec![
                 current(
@@ -267,8 +270,11 @@ fn challenge_reply(
         request.envelope_digest,
         fixture.response.admission.envelope_digest
     );
-    let now =
-        chrono::DateTime::from_timestamp_millis(chrono::Utc::now().timestamp_millis()).unwrap();
+    let now = arkret_canonical::Timestamp::from_millisecond(
+        arkret_canonical::Timestamp::now().as_millisecond(),
+    )
+    .ok()
+    .unwrap();
     let context = fixture.client.context().unwrap();
     let challenge = arkret_models_crypto::RealmActorBackupUnlockChallenge {
         challenge_id: arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(
@@ -289,7 +295,7 @@ fn challenge_reply(
         service_id: context.binding().service_id().clone(),
         request_id: request.request_id,
         issued_at: now,
-        expires_at: now + chrono::Duration::seconds(30),
+        expires_at: now + jiff::SignedDuration::from_secs(30),
         series_id: fixture.packet.series_id.clone(),
         ciphertext_digest: fixture.packet.ciphertext_digest.clone(),
         kind: request.kind,
@@ -304,7 +310,9 @@ fn challenge_reply(
         device_generation: Some(prepared.authorization_binding.device_generation),
         envelope_digest: request.envelope_digest,
     };
-    challenge.validate_at(chrono::Utc::now()).unwrap();
+    challenge
+        .validate_at(arkret_canonical::Timestamp::now())
+        .unwrap();
     serde_json::to_value(challenge).unwrap()
 }
 

@@ -1210,8 +1210,8 @@ mod tests {
         ReadableFloorReason, RealmAuthorityCurrentAssertion, ScopeRef, StreamCommit,
         StreamCommitAuthorityRef, project_did_to_core_id,
     };
-    use chrono::{Duration, Utc};
     use ed25519_dalek::SigningKey;
+    use jiff::SignedDuration;
 
     use super::*;
 
@@ -1271,7 +1271,7 @@ mod tests {
             "station",
             0xA1,
         );
-        let now = Utc::now();
+        let now = arkret_canonical::Timestamp::now();
         let method = DidUrl::new("did:web:station-a.example#signing-1").unwrap();
         let station =
             project_did_to_core_id(&Did::new("did:web:station-a.example").unwrap()).unwrap();
@@ -1305,7 +1305,7 @@ mod tests {
                 ),
             )
             .unwrap(),
-            now - Duration::seconds(2),
+            now - SignedDuration::from_secs(2),
         )
         .unwrap();
         let producer = arkret_signatures::Ed25519PayloadSigner::from_did_key_seed(
@@ -1366,7 +1366,7 @@ mod tests {
                 "expected_realm_stream_commit_id": genesis_commit.commit_id,
                 "new_governance_station_id": "ak:did_core:web:station-b.example"
             }),
-            now - Duration::seconds(1),
+            now - SignedDuration::from_secs(1),
         )
         .unwrap();
         let ordinary = arkret_test_kit::sign_verifiable_event(
@@ -1398,7 +1398,7 @@ mod tests {
             last_handoff_ref: None,
             realm_stream_head: head.clone(),
             nonce: nonce.clone(),
-            expires_at: now + Duration::minutes(5),
+            expires_at: now + SignedDuration::from_mins(5),
             signature: crate::test_fixtures::detached_signature(
                 DetachedSignatureContext::RealmAuthorityCurrentAssertion,
             ),
@@ -2368,8 +2368,7 @@ mod tests {
                 change_commit: handoff_change.commit,
                 handoff: handoff.clone(),
             });
-        successor_bundle.current_route_record =
-            successor.resolution.clone();
+        successor_bundle.current_route_record = successor.resolution.clone();
         successor_bundle.current_assertion.current_generation = 1;
         successor_bundle.current_assertion.current_service_id = successor_id;
         successor_bundle.current_assertion.last_handoff_ref = Some(handoff.handoff_id.clone());

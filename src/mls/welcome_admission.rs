@@ -7,6 +7,7 @@
 //! wire-shape verification with no host state behind it, so every client
 //! answers it identically.
 
+use arkret_canonical::Timestamp;
 use arkret_models_crypto::{
     KeyOperationSignature, KeyPackageClaimRecord, KeyPackagesClaimResponseBody, MlsCommitPayload,
     RecipientMlsDurableReceipt, RecipientMlsDurableSigner,
@@ -15,7 +16,6 @@ use arkret_wire::{
     ActorId, Base64UrlString, DeviceId, DidCoreId, DidUrl, DomainSeparationId, EndpointId, EventId,
     EventKind, MlsGroupId, MlsWelcomeDelivery, NonEmptyString, RealmId, ScopeRef,
 };
-use chrono::{DateTime, Utc};
 
 use crate::{Error, Result};
 
@@ -276,7 +276,7 @@ pub fn signed_welcome_consume(
     recipient: RecipientMlsDurableSigner,
     local_station: &DidCoreId,
     joined_epoch: u64,
-    durable_at: DateTime<Utc>,
+    durable_at: Timestamp,
     sign: impl Fn(&str, &[u8]) -> Result<KeyOperationSignature>,
 ) -> Result<RecipientMlsDurableReceipt> {
     let refused = |detail: &str| Error::Protocol(format!("MLS Welcome consume: {detail}"));
@@ -943,7 +943,7 @@ mod tests {
             CommitStreamHead, DetachedSignatureContext, RealmAuthorityBundle,
             RealmAuthorityCurrentAssertion, StreamCommitAuthorityRef,
         };
-        let now = chrono::Utc::now();
+        let now = arkret_canonical::Timestamp::now();
         let route = crate::service_route_material::test_fixture::current_web_route_fixture(
             "recipient-station.example",
             "station",
@@ -976,7 +976,7 @@ mod tests {
             last_handoff_ref: None,
             realm_stream_head: head.clone(),
             nonce: nonce.clone(),
-            expires_at: now + chrono::Duration::minutes(1),
+            expires_at: now + jiff::SignedDuration::from_mins(1),
             signature: detached_signature(DetachedSignatureContext::RealmAuthorityCurrentAssertion),
         };
         assertion.signature = arkret_signatures::detached_object::sign_detached_object(
@@ -1059,7 +1059,7 @@ mod tests {
         );
         assert!(verify(&wrong, &current).is_err());
         wrong = claims.clone();
-        wrong.claim_receipt.claimed_at = at(0) - chrono::Duration::seconds(1);
+        wrong.claim_receipt.claimed_at = at(0) - jiff::SignedDuration::from_secs(1);
         assert!(verify(&wrong, &current).is_err());
         assert!(
             verify(

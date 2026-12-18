@@ -6,9 +6,9 @@
 //! deficit that record implies. The maintenance thresholds themselves are the
 //! SDK's, so every client replenishes on the same rule.
 
+use arkret_canonical::Timestamp;
 use arkret_models_crypto::{LocalMlsKeyPackageInventory, MlsEndpointIdentity};
 use arkret_wire::{AccountId, DeviceId};
-use chrono::{DateTime, Utc};
 use zeroize::Zeroizing;
 
 use crate::{
@@ -114,7 +114,7 @@ impl<S: SecureKeyStore> MlsKeyPackageInventoryStore<S> {
 /// How many fresh single-use KeyPackages this endpoint should publish now.
 pub fn key_package_deficit(
     inventory: &LocalMlsKeyPackageInventory,
-    now: DateTime<Utc>,
+    now: Timestamp,
     low_water: usize,
 ) -> usize {
     inventory.maintenance_deficit(now, low_water)
@@ -126,7 +126,7 @@ mod tests {
 
     use arkret_models_crypto::{LocalMlsKeyPackageInventoryEntry, MlsKeyPackageState};
     use arkret_wire::{DidCoreId, Hash};
-    use chrono::Duration;
+    use jiff::SignedDuration;
 
     use super::*;
     use crate::test_fixtures::{at, device_id};
@@ -142,7 +142,7 @@ mod tests {
     fn entry(
         id: &str,
         state: MlsKeyPackageState,
-        expires_at: DateTime<Utc>,
+        expires_at: Timestamp,
     ) -> (String, LocalMlsKeyPackageInventoryEntry) {
         (
             id.to_owned(),
@@ -177,7 +177,7 @@ mod tests {
         let expected = inventory(vec![entry(
             "kp-1",
             MlsKeyPackageState::Published,
-            at(0) + Duration::days(7),
+            at(0) + jiff::SignedDuration::from_hours((7) * 24),
         )]);
         store
             .save(&account_id(), &device_id(), &expected)
@@ -227,22 +227,22 @@ mod tests {
 
     #[test]
     fn expired_and_consumed_packages_do_not_count_toward_the_low_water_mark() {
-        let now = at(0) + Duration::days(1);
+        let now = at(0) + jiff::SignedDuration::from_hours((1) * 24);
         let inventory = inventory(vec![
             entry(
                 "kp-1",
                 MlsKeyPackageState::Published,
-                now + Duration::days(7),
+                now + jiff::SignedDuration::from_hours((7) * 24),
             ),
             entry(
                 "kp-2",
                 MlsKeyPackageState::Published,
-                now - Duration::days(1),
+                now - jiff::SignedDuration::from_hours((1) * 24),
             ),
             entry(
                 "kp-3",
                 MlsKeyPackageState::Consumed,
-                now + Duration::days(7),
+                now + jiff::SignedDuration::from_hours((7) * 24),
             ),
         ]);
         assert_eq!(key_package_deficit(&inventory, now, 3), 2);

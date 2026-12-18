@@ -228,7 +228,7 @@ fn advance_hlc(floor_physical: u64, floor_logical: u32, now_ms: u64) -> Result<(
 fn host_now_ms<E: HostClock>(clock: &E) -> u64 {
     // A pre-epoch wall clock maps to 0, matching the SDK generator; the durable
     // floor then keeps the HLC monotonic regardless.
-    let millis = clock.now().timestamp_millis();
+    let millis = clock.now().as_millisecond();
     u64::try_from(millis).unwrap_or(0).min(MAX_PHYSICAL)
 }
 
@@ -241,10 +241,14 @@ fn hlc_parts(hlc: &Hlc) -> Result<(u64, u32)> {
 /// single-sourced (`encoding.md` §7). The advancing generator entry points read
 /// the system clock and panic on wasm, but `with_initial_time(..).current()`
 /// only formats the seeded state, so it is clock-free and wasm-safe.
-fn derive_node_id(scope: arkret_wire::hlc_generator::HlcScope<'_>, local_node_secret: &[u8]) -> Result<String> {
-    let probe = arkret_wire::hlc_generator::HlcGenerator::with_initial_time(scope, local_node_secret, 0)
-        .map_err(|error| Error::Protocol(format!("invalid HLC node configuration: {error}")))?
-        .current();
+fn derive_node_id(
+    scope: arkret_wire::hlc_generator::HlcScope<'_>,
+    local_node_secret: &[u8],
+) -> Result<String> {
+    let probe =
+        arkret_wire::hlc_generator::HlcGenerator::with_initial_time(scope, local_node_secret, 0)
+            .map_err(|error| Error::Protocol(format!("invalid HLC node configuration: {error}")))?
+            .current();
     // The node segment is the final eight hexadecimal digits.
     Ok(probe.as_str()[18..26].to_owned())
 }
@@ -286,7 +290,7 @@ pub fn hlc_from_scoped_floor(
 mod hlc_only_tests {
     use std::sync::{Arc, Mutex};
 
-    use chrono::{DateTime, Utc};
+    use arkret_canonical::Timestamp;
 
     use super::*;
     use crate::MemoryStore;
@@ -295,8 +299,10 @@ mod hlc_only_tests {
     struct FixedClock(Arc<Mutex<i64>>);
 
     impl HostClock for FixedClock {
-        fn now(&self) -> DateTime<Utc> {
-            DateTime::from_timestamp_millis(*self.0.lock().unwrap()).unwrap()
+        fn now(&self) -> Timestamp {
+            arkret_canonical::Timestamp::from_millisecond(*self.0.lock().unwrap())
+                .ok()
+                .unwrap()
         }
     }
 

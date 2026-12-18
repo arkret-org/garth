@@ -1,9 +1,9 @@
 //! Authenticated coverage of a replacement Human Device's own PCR.
 use arkret_event_draft::EventPayloadExt as _;
-use arkret_models_kernel::events_payloads::device_identity::DeviceAuthorizationBindingKind;
 use arkret_models_crypto::{
     ContentEndpoint, ContentRecoveryPreparationState, RecoveryPolicyRef, RecoveryPolicySetPayload,
 };
+use arkret_models_kernel::events_payloads::device_identity::DeviceAuthorizationBindingKind;
 use arkret_wire::{
     AccountId, ActorId, CommittedEventRef, CommittedEventView, DeviceId, EndpointId, Event,
     EventId, StreamScanDirection, StreamScanRequestBody,

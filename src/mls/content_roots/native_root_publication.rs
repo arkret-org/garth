@@ -18,7 +18,7 @@ type UnlockedHead = BoundOwnStationDeviceResponse<
 pub struct NativeRootPublicationParameters<'a> {
     pub operation: &'a str,
     pub root: &'a ContentRootBackupEntry,
-    pub created_at: chrono::DateTime<chrono::Utc>,
+    pub created_at: arkret_canonical::Timestamp,
     pub author: arkret_crypto::backup::KeyBackupAuthorizationBinding,
     pub domain_separation: arkret_models_crypto::KeyBackupDomainSeparation,
     pub authority: &'a arkret_identity::VerifiedRealmAuthority,
@@ -247,7 +247,7 @@ pub async fn publish_native_content_root(
     let predecessor = if let Some(item) = head_value.items.first() {
         let request = RealmActorBackupIssueUnlockChallengeRequestBody {
             request_id: arkret_wire::RequestId::new_v7_at(
-                chrono::Utc::now().timestamp_millis().max(0) as u64,
+                arkret_canonical::Timestamp::now().as_millisecond().max(0) as u64,
             ),
             kind: RealmActorBackupUnlockChallengeKind::RealmActorDevice,
             purpose: RealmActorBackupUnlockChallengePurpose::SeriesPredecessor,

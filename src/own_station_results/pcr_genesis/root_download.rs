@@ -1,13 +1,13 @@
 //! Current-device, per-original history reads with durable exact retries.
 
+use arkret_canonical::Timestamp;
 use arkret_models_crypto::{
-    BackupKind, ContentHistoryBackupAccess, KeyBackup, KeyBackupSignatureAlgorithm,
-    KeyBackupSummary, KeyBackupUnlockAuthority, AccountKeyBackupUnlockProof,
+    AccountKeyBackupUnlockProof, BackupKind, ContentHistoryBackupAccess, KeyBackup,
+    KeyBackupSignatureAlgorithm, KeyBackupSummary, KeyBackupUnlockAuthority,
     KeyBackupUnlockSignatureProof, KeysBackupsIssueUnlockChallengeRequestBody,
     KeysBackupsUnlockChallenge, KeysBackupsUnlockRequestBody,
 };
 use arkret_wire::{ActorId, Base64UrlString, DeviceId, DidUrl, Hash, NonEmptyString, RequestId};
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use super::OwnStationContentHistoryEvent;
@@ -18,9 +18,9 @@ type RawSigner<'a> = dyn Fn(&[u8]) -> Result<Vec<u8>> + Send + Sync + 'a;
 #[cfg(target_arch = "wasm32")]
 type RawSigner<'a> = dyn Fn(&[u8]) -> Result<Vec<u8>> + 'a;
 #[cfg(not(target_arch = "wasm32"))]
-type Clock<'a> = dyn Fn() -> DateTime<Utc> + Send + Sync + 'a;
+type Clock<'a> = dyn Fn() -> Timestamp + Send + Sync + 'a;
 #[cfg(target_arch = "wasm32")]
-type Clock<'a> = dyn Fn() -> DateTime<Utc> + 'a;
+type Clock<'a> = dyn Fn() -> Timestamp + 'a;
 
 /// The host keeps its accepted replacement signer and clock. Recovery secrets
 /// are deliberately absent from this network-only capability.
@@ -43,10 +43,10 @@ struct Download {
 }
 
 impl Download {
-    fn new(history: ContentHistoryBackupAccess, now: DateTime<Utc>) -> Self {
+    fn new(history: ContentHistoryBackupAccess, now: Timestamp) -> Self {
         Self {
             request: KeysBackupsIssueUnlockChallengeRequestBody {
-                request_id: RequestId::new_v7_at(now.timestamp_millis().max(0) as u64),
+                request_id: RequestId::new_v7_at(now.as_millisecond().max(0) as u64),
                 content_history: Some(history),
             },
             challenge: None,
@@ -55,7 +55,7 @@ impl Download {
         }
     }
 
-    fn load(bytes: &[u8], now: DateTime<Utc>) -> Result<(Self, bool)> {
+    fn load(bytes: &[u8], now: Timestamp) -> Result<(Self, bool)> {
         let original_error = match serde_json::from_slice(bytes) {
             Ok(download) => return Ok((download, false)),
             Err(error) => error,
@@ -70,7 +70,7 @@ impl Download {
         }
         // An unfinished issuance from before RequestId convergence needs a
         // fresh challenge. Keep any cached ciphertext for normal validation.
-        let next_id = RequestId::new_v7_at(now.timestamp_millis().max(0) as u64);
+        let next_id = RequestId::new_v7_at(now.as_millisecond().max(0) as u64);
         value["request"]["request_id"] = serde_json::to_value(next_id)?;
         value["challenge"] = serde_json::Value::Null;
         value["proof"] = serde_json::Value::Null;
@@ -355,7 +355,9 @@ mod request_migration {
             "proof": {"obsolete": true}, "ciphertext": null
         }))
         .unwrap();
-        let now = chrono::DateTime::from_timestamp_millis(1_800_000_000_000).unwrap();
+        let now = arkret_canonical::Timestamp::from_millisecond(1_800_000_000_000)
+            .ok()
+            .unwrap();
         let (download, refresh) = Download::load(&bytes, now).unwrap();
         assert!(refresh);
         assert!(

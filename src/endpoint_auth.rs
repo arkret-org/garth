@@ -1,6 +1,7 @@
 //! Account-scoped endpoint evidence. Only live, authenticated directory
 //! answers advance the durable fence. A retained bundle is never a live lease.
 
+use arkret_canonical::Timestamp;
 use arkret_identity::WebvhEndpointVerifier;
 use arkret_models_crypto::KeysQueryResponseBody;
 use arkret_models_identity::signer_key_operations::SignerKeyResolution;
@@ -9,7 +10,6 @@ use arkret_wire::{
     AccountId, Base64UrlString, DeviceId, EndpointAuthBundleEntry, EndpointAuthPins,
     EndpointSubject,
 };
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::{Error, Result, SecureKeyStore};
@@ -104,7 +104,7 @@ pub async fn verified_directory_device(
     account: &AccountId,
     device: &DeviceId,
     outcome: &KeysQueryResponseBody,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<EndpointAuthBundleEntry> {
     outcome.validate()?;
     arkret_wire::validate_endpoint_auth_dictionary(
@@ -182,7 +182,7 @@ pub async fn verified_directory_device(
 pub fn historical_signer(
     row: &SignerKeyResolution,
     entries: &[EndpointAuthBundleEntry],
-    at: DateTime<Utc>,
+    at: Timestamp,
     pins: &EndpointAuthPins,
 ) -> Result<()> {
     let key = match row {
@@ -287,7 +287,7 @@ pub fn retained_directory_device(
     account: &AccountId,
     device: &DeviceId,
     authorization: &arkret_wire::EventId,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<EndpointAuthBundleEntry> {
     retained_directory_row(store, account, device, authorization, now).map(|(entry, _)| entry)
 }
@@ -299,7 +299,7 @@ pub fn verify_retained_projection(
     account: &AccountId,
     device: &DeviceId,
     persisted: &arkret_models_crypto::VerifiedDeviceProjection,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<()> {
     let (_, current) = retained_directory_row(
         store,
@@ -327,7 +327,7 @@ fn retained_directory_row(
     account: &AccountId,
     device: &DeviceId,
     authorization: &arkret_wire::EventId,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<(
     EndpointAuthBundleEntry,
     arkret_models_crypto::VerifiedDeviceProjection,
@@ -373,7 +373,7 @@ pub async fn recovery_generation(
     generation: u64,
     policy: &arkret_wire::EndpointRecoveryPolicyCore,
     bundle: &arkret_wire::EndpointAuthBundle,
-    at: DateTime<Utc>,
+    at: Timestamp,
 ) -> Result<arkret_wire::EndpointGenerationEntry> {
     bundle.validate_shape()?;
     if &bundle.account_id != account || !bundle.capability_certificates.is_empty() {
@@ -475,7 +475,7 @@ pub fn check_roster_prefixes(
 pub async fn verify_claim_endpoints(
     store: &dyn SecureKeyStore,
     outcome: &arkret_models_crypto::KeyPackagesClaimResponseBody,
-    live_at: Option<DateTime<Utc>>,
+    live_at: Option<Timestamp>,
 ) -> Result<()> {
     use arkret_wire::EndpointId;
     outcome.validate_shape().map_err(rejected)?;
@@ -613,13 +613,14 @@ pub async fn prior_device_subject(
 fn can_retry_reconfirmation(
     previous: &arkret_wire::EndpointCapabilityProposal,
     next: &arkret_wire::EndpointCapabilityProposal,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> bool {
     // A failed network exchange may be retried verbatim. Once the 900 s
     // exchange (or the grant itself) has expired the issuer must freeze a
     // fresh proposal. Never reopen the old window or reuse its signature.
-    let expired =
-        |at| at >= previous.expires_at || at - previous.not_before > chrono::Duration::seconds(900);
+    let expired = |at| {
+        at >= previous.expires_at || at - previous.not_before > jiff::SignedDuration::from_secs(900)
+    };
     previous == next
         || (previous.device_generation == next.device_generation
             && previous.account_id == next.account_id
@@ -635,7 +636,7 @@ pub async fn pin_reconfirmation(
     account: &AccountId,
     device: &DeviceId,
     response: &arkret_wire::EndpointReconfirmationResponseBody,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<()> {
     arkret_signatures::endpoint_auth::reconfirmation::verify_response_binding(response, now)?;
     let candidate = &response.candidate;
@@ -684,7 +685,7 @@ pub async fn verify_registered_reconfirmation(
     store: &dyn SecureKeyStore,
     account: &AccountId,
     response: &arkret_wire::EndpointReconfirmationResponseBody,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<()> {
     arkret_signatures::endpoint_auth::reconfirmation::verify_response_binding(response, now)?;
     let (_, state) = read(store, &fence_key(account)?).await?;
@@ -720,7 +721,7 @@ pub struct ReplacementAnchor {
 pub fn issue_recovery_generation(
     prefix: &arkret_wire::EndpointAuthBundle,
     anchor: ReplacementAnchor,
-    issued_at: DateTime<Utc>,
+    issued_at: Timestamp,
     method: arkret_wire::EndpointAuthorityMethod,
     signer: arkret_wire::DidUrl,
     authority_seed: &[u8; 32],
@@ -839,7 +840,7 @@ mod tests {
 
     #[test]
     fn reconfirmation_never_substitutes_an_unexpired_proposal() {
-        use chrono::Duration;
+        use jiff::SignedDuration;
         let fixture = crate::test_fixtures::anchor();
         let start = crate::test_fixtures::at(30);
         let frozen = arkret_wire::EndpointCapabilityProposal {
@@ -850,14 +851,14 @@ mod tests {
             device_generation: 2,
             delegation_depth: 1,
             not_before: start,
-            expires_at: start + Duration::days(1),
+            expires_at: start + jiff::SignedDuration::from_hours((1) * 24),
         };
         assert!(can_retry_reconfirmation(&frozen, &frozen, start));
         let mut replacement = frozen.clone();
-        let end = start + Duration::seconds(900);
+        let end = start + SignedDuration::from_secs(900);
         replacement.not_before = end;
         assert!(!can_retry_reconfirmation(&frozen, &replacement, end));
-        let fresh = end + Duration::seconds(1);
+        let fresh = end + SignedDuration::from_secs(1);
         assert!(!can_retry_reconfirmation(&frozen, &replacement, fresh));
         replacement.not_before = fresh;
         assert!(!can_retry_reconfirmation(&frozen, &replacement, end));

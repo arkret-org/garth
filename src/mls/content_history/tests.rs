@@ -5,7 +5,7 @@ use arkret_test_kit::{keys, subjects};
 use super::*;
 use crate::MemorySecureKeyStore;
 
-fn request() -> (PendingHistoryRequest, chrono::DateTime<chrono::Utc>) {
+fn request() -> (PendingHistoryRequest, arkret_canonical::Timestamp) {
     let f = arkret_schema_conformance::spec_json_artifact("fixtures/content-history-fixture.json")
         .unwrap();
     let mut grant: HistoryGrant = serde_json::from_value(f["hpke_grant"]["grant"].clone()).unwrap();
@@ -14,7 +14,7 @@ fn request() -> (PendingHistoryRequest, chrono::DateTime<chrono::Utc>) {
         device_id: subjects::alice_device_id(),
     };
     let hpke = arkret_crypto::hpke::generate_x25519_keypair().unwrap();
-    let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    let at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let scope = ScopeRef::Realm {
         realm_id: grant.history_cut.stream_ref.realm_id().unwrap().clone(),
     };
@@ -23,7 +23,7 @@ fn request() -> (PendingHistoryRequest, chrono::DateTime<chrono::Utc>) {
         recipient: grant.recipient,
         recipient_hpke_key_base64url: arkret_canonical::base64url_encode(hpke.public_key()),
         history_cut: grant.history_cut,
-        expires_at: at + chrono::Duration::seconds(600),
+        expires_at: at + jiff::SignedDuration::from_secs(600),
     };
     let signer = keys::seeded_signer(subjects::alice_did(), subjects::alice_verification_method());
     let event = SignedEventFixtureBuilder::new(
@@ -102,7 +102,7 @@ async fn concurrent_endpoints_keep_one_frozen_request_and_one_durable_private_ke
             .open_entry(
                 &grant,
                 &grant.entries[0],
-                at + chrono::Duration::seconds(600)
+                at + jiff::SignedDuration::from_secs(600)
             )
             .is_err()
     );

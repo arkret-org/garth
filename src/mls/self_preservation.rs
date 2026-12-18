@@ -21,8 +21,8 @@ pub fn idle_self_update_jitter_passed(
     group_id: &str,
     base_epoch: u64,
     own_principal_did: &str,
-    epoch_started_at: chrono::DateTime<chrono::Utc>,
-    now: chrono::DateTime<chrono::Utc>,
+    epoch_started_at: arkret_canonical::Timestamp,
+    now: arkret_canonical::Timestamp,
 ) -> bool {
     use std::hash::{Hash as _, Hasher as _};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -30,7 +30,7 @@ pub fn idle_self_update_jitter_passed(
     base_epoch.hash(&mut hasher);
     own_principal_did.hash(&mut hasher);
     let slot = hasher.finish() % SELF_PRESERVATION_JITTER_SLOTS;
-    now.signed_duration_since(epoch_started_at) >= chrono::Duration::hours(slot as i64)
+    now.duration_since(epoch_started_at) >= jiff::SignedDuration::from_hours(slot as i64)
 }
 
 /// Self-preservation commit trigger: the epoch has observed at
@@ -47,8 +47,8 @@ pub const SELF_PRESERVATION_MAX_EPOCH_AGE_DAYS: i64 = 7;
 /// When a commit for this scope is already in flight, a new self-preservation
 /// commit MUST NOT start: the pending commit achieves the same epoch advance.
 pub fn should_force_epoch_advance(
-    epoch_started_at: chrono::DateTime<chrono::Utc>,
-    now: chrono::DateTime<chrono::Utc>,
+    epoch_started_at: arkret_canonical::Timestamp,
+    now: arkret_canonical::Timestamp,
     app_messages_observed: u64,
     has_pending_commit: bool,
 ) -> bool {
@@ -58,13 +58,13 @@ pub fn should_force_epoch_advance(
     if app_messages_observed >= SELF_PRESERVATION_MAX_EPOCH_APP_MESSAGES {
         return true;
     }
-    now.signed_duration_since(epoch_started_at)
-        >= chrono::Duration::days(SELF_PRESERVATION_MAX_EPOCH_AGE_DAYS)
+    now.duration_since(epoch_started_at)
+        >= jiff::SignedDuration::from_hours((SELF_PRESERVATION_MAX_EPOCH_AGE_DAYS) * 24)
 }
 
 #[cfg(test)]
 mod tests {
-    use chrono::Duration;
+    use jiff::SignedDuration;
 
     use super::*;
     use crate::test_fixtures::at;
@@ -72,7 +72,7 @@ mod tests {
     #[test]
     fn a_pending_commit_suppresses_a_new_self_preservation_commit() {
         let started = at(0);
-        let now = started + Duration::days(30);
+        let now = started + jiff::SignedDuration::from_hours((30) * 24);
         assert!(should_force_epoch_advance(started, now, 5_000, false));
         assert!(!should_force_epoch_advance(started, now, 5_000, true));
     }
@@ -82,7 +82,7 @@ mod tests {
         let started = at(0);
         assert!(!should_force_epoch_advance(
             started,
-            started - Duration::days(1),
+            started - jiff::SignedDuration::from_hours((1) * 24),
             0,
             false
         ));
@@ -93,7 +93,7 @@ mod tests {
         let started = at(0);
         assert!(should_force_epoch_advance(
             started,
-            started + Duration::minutes(1),
+            started + SignedDuration::from_mins(1),
             SELF_PRESERVATION_MAX_EPOCH_APP_MESSAGES,
             false
         ));
@@ -104,13 +104,13 @@ mod tests {
         let started = at(0);
         assert!(!should_force_epoch_advance(
             started,
-            started + Duration::hours(2),
+            started + SignedDuration::from_hours(2),
             0,
             false
         ));
         assert!(should_force_epoch_advance(
             started,
-            started + Duration::days(SELF_PRESERVATION_MAX_EPOCH_AGE_DAYS),
+            started + jiff::SignedDuration::from_hours((SELF_PRESERVATION_MAX_EPOCH_AGE_DAYS) * 24),
             0,
             false
         ));
@@ -124,7 +124,7 @@ mod tests {
             4,
             "did:webvh:alice.example",
             started,
-            started + Duration::hours(SELF_PRESERVATION_JITTER_SLOTS as i64)
+            started + SignedDuration::from_hours(SELF_PRESERVATION_JITTER_SLOTS as i64)
         ));
     }
 
@@ -138,7 +138,7 @@ mod tests {
                     *epoch,
                     "did:webvh:alice.example",
                     started,
-                    started + Duration::hours(1),
+                    started + SignedDuration::from_hours(1),
                 )
             })
             .count();

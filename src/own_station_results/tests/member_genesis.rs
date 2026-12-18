@@ -168,8 +168,8 @@ pub(crate) fn historical_native_client_materials(
         743,
         [43; 32],
         "signing-1",
-        crate::test_fixtures::at(0) - chrono::Duration::days(1),
-        chrono::Utc::now(),
+        crate::test_fixtures::at(0) - jiff::SignedDuration::from_hours((1) * 24),
+        arkret_canonical::Timestamp::now(),
     )
     .unwrap();
     let (original, _) = founding_original_for_station(
@@ -208,7 +208,7 @@ fn native_client_materials_for_station(
     } else {
         arkret_wire::DidUrl::new("did:web:station.example#signing-1").unwrap()
     };
-    let now = chrono::Utc::now();
+    let now = arkret_canonical::Timestamp::now();
     let nonce = arkret_wire::Base64UrlString::new("AAAAAAAAAAAAAAAAAAAAAA").unwrap();
     let head = CommitStreamHead {
         stream_ref: original.commit.stream_ref.clone(),
@@ -222,7 +222,7 @@ fn native_client_materials_for_station(
         last_handoff_ref: None,
         realm_stream_head: head.clone(),
         nonce: nonce.clone(),
-        expires_at: now + chrono::Duration::minutes(5),
+        expires_at: now + jiff::SignedDuration::from_mins(5),
         signature: crate::test_fixtures::detached_signature(
             DetachedSignatureContext::RealmAuthorityCurrentAssertion,
         ),
@@ -282,8 +282,8 @@ fn native_client_materials_for_station(
         &authority,
         &metadata,
         key.verifying_key().to_bytes(),
-        now - chrono::Duration::minutes(1),
-        now + chrono::Duration::minutes(5),
+        now - jiff::SignedDuration::from_mins(1),
+        now + jiff::SignedDuration::from_mins(5),
         0,
         OwnStationDeviceInstance::default(),
     )

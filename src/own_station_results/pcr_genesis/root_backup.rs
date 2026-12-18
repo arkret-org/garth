@@ -4,12 +4,12 @@
 use std::collections::BTreeSet;
 
 use arkret_event_draft::{EventContentEnvelopesExt as _, EventPayloadExt as _};
-use arkret_models_kernel::events_payloads::device_identity::DeviceAuthorizePayload;
 use arkret_models_crypto::{
     BackupKind, EncryptedEnvelopeEncryptionContext, KeyBackup, KeyBackupSignatureAlgorithm,
     RecoveryMethod, RecoveryPolicySetPayload, RecoverySignatureAlgorithm, SecretStorageEntry,
     recovery_policy_signature_transcript_bytes,
 };
+use arkret_models_kernel::events_payloads::device_identity::DeviceAuthorizePayload;
 use arkret_wire::{
     ActorId, CommittedEventFullView, CommittedEventRef, DeviceId, EndpointId, EventId, EventKind,
     Hash, ScopeRef, StreamRef,

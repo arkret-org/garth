@@ -5,6 +5,7 @@
 //! `arkret_mls::exporter_kdf::{derive_rtc_recording_key, derive_rtc_transcript_key}`
 //! and pass it here so `garth` remains MLS-runtime-neutral across native and wasm32.
 
+use arkret_canonical::Timestamp;
 use arkret_canonical::canonical::DigestSuite;
 use arkret_crypto::call_recording::{
     RecordingStreamEncoder, TranscriptStreamEncoder, decrypt_recording, decrypt_transcript,
@@ -17,7 +18,6 @@ use arkret_models_collaboration::events_payloads::call::{
 };
 use arkret_models_crypto::RecordingCaptureKind;
 use arkret_wire::{Event, GrantId, PolicyId, SchemaId};
-use chrono::{DateTime, Utc};
 use zeroize::Zeroizing;
 
 use super::rejected;
@@ -107,7 +107,7 @@ pub fn encrypt_call_recording_segment(
     segment_bytes: u32,
     retention_policy_id: Option<PolicyId>,
     initiator_capability_ref: Option<GrantId>,
-    created_at: DateTime<Utc>,
+    created_at: Timestamp,
 ) -> Result<ProducedEncryptedRecording> {
     let opening = start.as_call_recording_start().map_err(rejected)?;
     let context = recording_encryption_context(start, epoch_id)?;
@@ -183,7 +183,7 @@ pub fn encrypt_call_transcript_segment(
     segment_bytes: u32,
     retention_policy_id: Option<PolicyId>,
     initiator_capability_ref: Option<GrantId>,
-    created_at: DateTime<Utc>,
+    created_at: Timestamp,
 ) -> Result<ProducedEncryptedTranscript> {
     let opening = start.as_call_recording_start().map_err(rejected)?;
     let context = transcript_encryption_context(start, epoch_id)?;
@@ -267,7 +267,7 @@ pub fn decrypt_authorized_recording_with_dek(
     stop: &Event,
     ready: &Event,
     ciphertext: &[u8],
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<Zeroizing<Vec<u8>>> {
     let invalid = || rejected("recording history violates authorized capture contract");
     let opening = start.as_call_recording_start().map_err(rejected)?;
@@ -323,7 +323,7 @@ pub fn decrypt_authorized_transcript_with_dek(
     stop: &Event,
     ready: &Event,
     ciphertext: &[u8],
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<Zeroizing<Vec<u8>>> {
     let invalid = || rejected("transcript history violates authorized capture contract");
     let opening = start.as_call_recording_start().map_err(rejected)?;
@@ -379,7 +379,7 @@ mod tests {
         AccountId, ActorId, CallId, CallRecordingId, DeviceId, DidCoreId, EndpointId, EventId,
         EventKind, RealmId, ScopeRef,
     };
-    use chrono::Duration;
+    use jiff::SignedDuration;
     use serde_json::json;
 
     use super::*;
@@ -390,7 +390,8 @@ mod tests {
         actor: ActorId,
         payload: serde_json::Value,
     ) -> Event {
-        let now = arkret_canonical::normalize_timestamp_canonical(Utc::now());
+        let now =
+            arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
         let mut event = Event {
             event_id: EventId::from_digest(DigestSuite::Sha256, [1u8; 32]),
             kind,
@@ -415,7 +416,7 @@ mod tests {
 
     #[test]
     fn encrypted_recording_and_transcript_roundtrip_and_revocation_rejection() {
-        let now = Utc::now();
+        let now = arkret_canonical::Timestamp::now();
         let station = DidCoreId::new("ak:did_core:web:station.example").unwrap();
         let alice_core = DidCoreId::new("ak:did_core:web:alice.example").unwrap();
         let alice = ActorId::account(AccountId::new(alice_core, station));
@@ -434,7 +435,7 @@ mod tests {
             .unwrap();
         let retention = CallRecordingRetention {
             retention_expires_at: Some(arkret_canonical::normalize_timestamp_canonical(
-                now + Duration::hours(24),
+                now + SignedDuration::from_hours(24),
             )),
             deletion_trigger: None,
             audit_lock: None,
@@ -546,7 +547,7 @@ mod tests {
                 &rec_stop,
                 &rec_ready,
                 &produced_rec.ciphertext,
-                now + Duration::hours(25),
+                now + SignedDuration::from_hours(25),
             )
             .is_err()
         );

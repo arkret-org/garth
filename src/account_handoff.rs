@@ -44,7 +44,7 @@ pub enum AccountHandoffDisposition {
     IdentityCreationActive(Box<IdentityCreationLease>),
     IdentityCreationBusy {
         retry_after_ms: u64,
-        expires_at: chrono::DateTime<chrono::Utc>,
+        expires_at: arkret_canonical::Timestamp,
     },
     Bound {
         principal_id: DidCoreId,
@@ -564,7 +564,7 @@ pub fn oidc_account_handoff_request(
 /// Authenticated host context frozen with the registration intent, never UI state.
 #[derive(Clone, Debug)]
 pub struct IdentityCreationBindingContext {
-    pub evidence_created_at: chrono::DateTime<chrono::Utc>,
+    pub evidence_created_at: arkret_canonical::Timestamp,
     pub account_subject: Hash,
     pub dpop_jkt: String,
     pub audience_id: DidCoreId,
@@ -708,7 +708,6 @@ fn protocol(message: impl Into<String>) -> Error {
 
 #[cfg(test)]
 mod tests {
-    use chrono::Utc;
 
     use super::*;
 
@@ -725,7 +724,9 @@ mod tests {
                 principal_endpoint: &endpoint,
                 local_id: "lease-fixture",
                 also_known_as: &[],
-                version_created_at: arkret_canonical::normalize_timestamp_canonical(Utc::now()),
+                version_created_at: arkret_canonical::normalize_timestamp_canonical(
+                    arkret_canonical::Timestamp::now(),
+                ),
                 root_seed: &[7; 32],
                 next_root_public_key_multibase: &next_root_public_key_multibase,
                 witness_policy: None,
@@ -736,7 +737,12 @@ mod tests {
             registration_did_operation: Box::new(inception.submit_body),
             log_entries: vec![serde_json::from_value(inception.log_entry.clone()).unwrap()],
             witness_records: Vec::new(),
-            normalized_did_document: serde_json::from_value::<arkret_wire::W3cDidDocument>(inception.log_entry["state"].clone()).unwrap().try_into().unwrap(),
+            normalized_did_document: serde_json::from_value::<arkret_wire::W3cDidDocument>(
+                inception.log_entry["state"].clone(),
+            )
+            .unwrap()
+            .try_into()
+            .unwrap(),
         }
     }
 
@@ -748,7 +754,7 @@ mod tests {
             identity_creation_lease_id: "lease-fixture".to_owned(),
             fence: 1,
             state,
-            expires_at: Utc::now() + chrono::Duration::minutes(15),
+            expires_at: arkret_canonical::Timestamp::now() + jiff::SignedDuration::from_mins(15),
             reserved_identity,
         }
     }
@@ -1177,7 +1183,7 @@ mod tests {
             account_subject: Hash::new(format!("sha256:{}", "a".repeat(64))).unwrap(),
             preferred_locale: None,
             account_handoff_grant: "g".repeat(32),
-            expires_at: Utc::now(),
+            expires_at: arkret_canonical::Timestamp::now(),
             allowed_operations: arkret_models_identity::ACCOUNT_HANDOFF_ALLOWED_OPERATIONS,
             binding: AccountHandoffBinding::Bound {
                 principal_id: core_id("did:webvh:z6mkfixture:alice.example"),

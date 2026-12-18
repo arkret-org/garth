@@ -106,7 +106,7 @@ impl PendingHistoryRequest {
     pub fn open_list_titles(
         &self,
         grant: &HistoryGrant,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> Result<Vec<arkret_models_crypto::CurrentListTitle>> {
         self.validate()?;
         let request = self.event.as_mls_history_request().map_err(rejected)?;
@@ -130,7 +130,7 @@ impl PendingHistoryRequest {
         &self,
         grant: &HistoryGrant,
         entry: &HistoryGrantEntry,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> Result<Zeroizing<Vec<u8>>> {
         self.validate()?;
         let request = self.event.as_mls_history_request().map_err(rejected)?;
@@ -357,7 +357,7 @@ impl<'a> HistoryExchangeVault<'a> {
     pub async fn freeze_request(
         &self,
         candidate: PendingHistoryRequest,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> Result<PendingHistoryRequest> {
         candidate.validate()?;
         let request = candidate.event.as_mls_history_request().map_err(rejected)?;

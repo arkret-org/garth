@@ -6,6 +6,7 @@
 
 use std::collections::BTreeMap;
 
+use arkret_canonical::Timestamp;
 use arkret_models_collaboration::signal_plaintext::{
     PresenceState, SignalPlaintext, SignalSequenceDomain,
 };
@@ -13,7 +14,6 @@ use arkret_models_discovery::{
     PresenceStatus, aggregate_presence_states, validate_last_active_at, validate_status_message,
 };
 use arkret_wire::ActorId;
-use chrono::{DateTime, Utc};
 
 use crate::signal::SignalReceiveOutcome;
 use crate::{Error, Result};
@@ -24,8 +24,8 @@ struct Observation {
     state: PresenceStatus,
     status_message: Option<String>,
     last_active_at: Option<String>,
-    sent_at: DateTime<Utc>,
-    expires_at: DateTime<Utc>,
+    sent_at: Timestamp,
+    expires_at: Timestamp,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -43,7 +43,7 @@ impl PresenceProjection {
     pub fn apply_verified(
         &mut self,
         outcome: &SignalReceiveOutcome,
-        sent_at: DateTime<Utc>,
+        sent_at: Timestamp,
     ) -> Result<bool> {
         let SignalReceiveOutcome::Accepted {
             domain,
@@ -97,22 +97,18 @@ impl PresenceProjection {
         Ok(())
     }
 
-    fn active_for(
-        &self,
-        actor: &ActorId,
-        now: DateTime<Utc>,
-    ) -> impl Iterator<Item = &Observation> {
+    fn active_for(&self, actor: &ActorId, now: Timestamp) -> impl Iterator<Item = &Observation> {
         let actor = actor.clone();
         self.by_endpoint.values().filter(move |row| {
             row.domain.sender_actor_id == actor && row.sent_at <= now && row.expires_at > now
         })
     }
 
-    pub fn aggregated(&self, actor: &ActorId, now: DateTime<Utc>) -> PresenceStatus {
+    pub fn aggregated(&self, actor: &ActorId, now: Timestamp) -> PresenceStatus {
         aggregate_presence_states(self.active_for(actor, now).map(|row| row.state))
     }
 
-    pub fn status_message<'a>(&'a self, actor: &ActorId, now: DateTime<Utc>) -> Option<&'a str> {
+    pub fn status_message<'a>(&'a self, actor: &ActorId, now: Timestamp) -> Option<&'a str> {
         self.active_for(actor, now)
             .filter(|row| {
                 row.status_message
@@ -123,14 +119,14 @@ impl PresenceProjection {
             .and_then(|row| row.status_message.as_deref())
     }
 
-    pub fn last_active_at<'a>(&'a self, actor: &ActorId, now: DateTime<Utc>) -> Option<&'a str> {
+    pub fn last_active_at<'a>(&'a self, actor: &ActorId, now: Timestamp) -> Option<&'a str> {
         self.active_for(actor, now)
             .filter(|row| row.last_active_at.is_some())
             .max_by_key(|row| row.sent_at)
             .and_then(|row| row.last_active_at.as_deref())
     }
 
-    pub fn observation_count(&self, actor: &ActorId, now: DateTime<Utc>) -> usize {
+    pub fn observation_count(&self, actor: &ActorId, now: Timestamp) -> usize {
         self.active_for(actor, now).count()
     }
 }

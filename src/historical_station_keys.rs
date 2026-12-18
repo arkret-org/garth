@@ -9,6 +9,7 @@
 
 use std::collections::BTreeMap;
 
+use arkret_canonical::Timestamp;
 use arkret_http_client::Client;
 use arkret_identity::{
     DidVerificationRelationship, RealmAuthorityKeyMap, authenticated_service_document_at,
@@ -21,13 +22,12 @@ use arkret_wire::{
     DetachedObjectSignature, DidCoreId, RealmAuthorityBundle, RealmStateSnapshot, StreamCommit,
     StreamScanResponseBody,
 };
-use chrono::{DateTime, Utc};
 
 use crate::{Error, Result};
 
 struct SignedStationMethod {
     signature: DetachedObjectSignature,
-    accepted_at: DateTime<Utc>,
+    accepted_at: Timestamp,
 }
 
 fn protocol(error: impl std::fmt::Display) -> Error {
@@ -105,7 +105,7 @@ pub(crate) fn station_id_for_signature(signature: &DetachedObjectSignature) -> R
 fn historical_key_for_signature(
     resolution: &AuthenticatedServiceResolution,
     signature: &DetachedObjectSignature,
-    accepted_at: DateTime<Utc>,
+    accepted_at: Timestamp,
 ) -> Result<PublicKeyMaterial> {
     authenticated_station_assertion_key(resolution, &signature.verification_method, accepted_at)
 }
@@ -113,7 +113,7 @@ fn historical_key_for_signature(
 fn authenticated_station_assertion_key(
     resolution: &AuthenticatedServiceResolution,
     method: &arkret_wire::DidUrl,
-    accepted_at: DateTime<Utc>,
+    accepted_at: Timestamp,
 ) -> Result<PublicKeyMaterial> {
     let controller = arkret_identity::verification_method_did(method.as_str()).map_err(protocol)?;
     let service_id = arkret_wire::project_did_to_core_id(&controller).map_err(protocol)?;
@@ -333,7 +333,7 @@ mod tests {
         ServiceInceptionInput, prepare_service_inception_with_did_key_seed,
     };
     use arkret_wire::{Base64UrlString, DetachedSignatureContext, Did, DidUrl, Hash};
-    use chrono::{Duration, TimeZone as _};
+    use jiff::SignedDuration;
     use rand_chacha::ChaCha20Rng;
     use rand_core::SeedableRng as _;
     use url::Url;
@@ -342,7 +342,8 @@ mod tests {
 
     #[test]
     fn complete_webvh_history_selects_the_station_key_at_acceptance() {
-        let inception_at = Utc.with_ymd_and_hms(2026, 5, 1, 0, 0, 0).unwrap();
+        let inception_at =
+            arkret_canonical::Timestamp::from_utc_calendar(2026, 5, 1, 0, 0, 0).unwrap();
         let mut rng = ChaCha20Rng::seed_from_u64(73);
         let signing_seed = [41_u8; 32];
         let prepared = prepare_service_inception_with_did_key_seed(
@@ -366,12 +367,12 @@ mod tests {
             document,
             vec![prepared.log_entry.clone()],
             vec![],
-            inception_at + Duration::seconds(30),
+            inception_at + SignedDuration::from_secs(30),
         )
         .unwrap();
         let signature = DetachedObjectSignature {
             verification_method: DidUrl::new(prepared.did_key_id.clone()).unwrap(),
-            created_at: inception_at + Duration::seconds(10),
+            created_at: inception_at + SignedDuration::from_secs(10),
             signature: Base64UrlString::new("AA").unwrap(),
         };
         let key =
@@ -386,7 +387,7 @@ mod tests {
             historical_key_for_signature(
                 &resolution,
                 &signature,
-                inception_at - Duration::seconds(1)
+                inception_at - SignedDuration::from_secs(1)
             )
             .is_err()
         );
@@ -397,7 +398,7 @@ mod tests {
             historical_key_for_signature(
                 &resolution,
                 &wrong_method,
-                inception_at + Duration::seconds(10)
+                inception_at + SignedDuration::from_secs(10)
             )
             .is_err()
         );
@@ -410,7 +411,7 @@ mod tests {
         key: PublicKeyMaterial,
     }
 
-    fn webvh_station(host: &str, seed: u8, inception_at: DateTime<Utc>) -> PreparedStation {
+    fn webvh_station(host: &str, seed: u8, inception_at: Timestamp) -> PreparedStation {
         let mut rng = ChaCha20Rng::seed_from_u64(u64::from(seed));
         let prepared = prepare_service_inception_with_did_key_seed(
             &mut rng,
@@ -432,7 +433,7 @@ mod tests {
             serde_json::from_value(prepared.log_entry["state"].clone()).unwrap(),
             vec![prepared.log_entry.clone()],
             vec![],
-            inception_at + Duration::seconds(30),
+            inception_at + SignedDuration::from_secs(30),
         )
         .unwrap();
         PreparedStation {
@@ -448,7 +449,7 @@ mod tests {
     fn signature_by(
         context: DetachedSignatureContext,
         station: &PreparedStation,
-        created_at: DateTime<Utc>,
+        created_at: Timestamp,
     ) -> DetachedObjectSignature {
         let mut signature = crate::test_fixtures::detached_signature(context);
         signature.verification_method = station.method.clone();
@@ -460,7 +461,7 @@ mod tests {
     async fn sidecar_audience_requires_authenticated_home_and_continuous_cut() {
         use arkret_models_collaboration::sidecar::SidecarAudienceUnsigned;
         use arkret_models_kernel::sidecar_types::SidecarEncryptionMode;
-        let at = Utc.with_ymd_and_hms(2026, 5, 1, 0, 0, 0).unwrap();
+        let at = arkret_canonical::Timestamp::from_utc_calendar(2026, 5, 1, 0, 0, 0).unwrap();
         let home = webvh_station("owner.example", 61, at);
         let stream = crate::test_fixtures::realm_stream();
         let project = |unsigned: SidecarAudienceUnsigned| {
@@ -476,7 +477,7 @@ mod tests {
             confirmation_pending: true,
             encryption_mode: SidecarEncryptionMode::MlsRequired,
             governance_station_id: home.service_id.clone(),
-            issued_at: at + Duration::seconds(4),
+            issued_at: at + SignedDuration::from_secs(4),
         };
         let verify = |state: &SidecarAudienceState, prev: Option<&SidecarAudienceState>| {
             verify_sidecar_audience_state(state, &stream, &home.service_id, &home.resolution, prev)
@@ -508,7 +509,7 @@ mod tests {
             }
         }
         let host = PrivateHost(&home, std::cell::Cell::new(0));
-        let head = bundle_signed_by(&home, at + Duration::seconds(8)).genesis_commit;
+        let head = bundle_signed_by(&home, at + SignedDuration::from_secs(8)).genesis_commit;
         let frame = serde_json::from_value(serde_json::json!({
             "kind": "delta", "cursor": "ak:cursor:YQ", "sidecar_windows": [{
                 "audience_state": pending,
@@ -599,7 +600,7 @@ mod tests {
         assert!(verify(&project(cut), Some(&next)).is_err());
     }
 
-    fn bundle_signed_by(station: &PreparedStation, at: DateTime<Utc>) -> RealmAuthorityBundle {
+    fn bundle_signed_by(station: &PreparedStation, at: Timestamp) -> RealmAuthorityBundle {
         let stream_ref = crate::test_fixtures::realm_stream();
         let genesis_event = crate::test_fixtures::event(
             1,
@@ -631,7 +632,7 @@ mod tests {
                 last_handoff_ref: None,
                 realm_stream_head: head,
                 nonce,
-                expires_at: at + Duration::minutes(5),
+                expires_at: at + SignedDuration::from_mins(5),
                 signature: signature_by(
                     DetachedSignatureContext::RealmAuthorityCurrentAssertion,
                     station,
@@ -641,7 +642,7 @@ mod tests {
         }
     }
 
-    fn snapshot_signed_by(station: &PreparedStation, at: DateTime<Utc>) -> RealmStateSnapshot {
+    fn snapshot_signed_by(station: &PreparedStation, at: Timestamp) -> RealmStateSnapshot {
         let stream_ref = crate::test_fixtures::realm_stream();
         RealmStateSnapshot {
             purpose: arkret_wire::RealmSnapshotPurpose::FullRecovery,
@@ -669,10 +670,11 @@ mod tests {
 
     #[test]
     fn snapshot_signer_is_resolved_from_its_own_history_at_signing_time() {
-        let inception_at = Utc.with_ymd_and_hms(2026, 5, 1, 0, 0, 0).unwrap();
+        let inception_at =
+            arkret_canonical::Timestamp::from_utc_calendar(2026, 5, 1, 0, 0, 0).unwrap();
         let current = webvh_station("station-a.example", 61, inception_at);
         let other = webvh_station("station-b.example", 62, inception_at);
-        let at = inception_at + Duration::seconds(10);
+        let at = inception_at + SignedDuration::from_secs(10);
         let bundle = bundle_signed_by(&current, at);
         let snapshot = snapshot_signed_by(&other, at);
 
@@ -713,7 +715,8 @@ mod tests {
             Some(other.key.clone())
         );
 
-        let before_inception = snapshot_signed_by(&other, inception_at - Duration::seconds(1));
+        let before_inception =
+            snapshot_signed_by(&other, inception_at - SignedDuration::from_secs(1));
         assert!(
             historical_station_key_directory(&bundle, None, Some(&before_inception), &both)
                 .is_err()
@@ -723,11 +726,11 @@ mod tests {
     #[cfg(feature = "native")]
     #[tokio::test]
     async fn historical_resolution_outage_keeps_its_retryable_transport_class() {
-        let at = Utc.with_ymd_and_hms(2026, 5, 1, 0, 0, 0).unwrap();
+        let at = arkret_canonical::Timestamp::from_utc_calendar(2026, 5, 1, 0, 0, 0).unwrap();
         let current = webvh_station("station-a.example", 61, at);
         let old = webvh_station("station-b.example", 62, at);
-        let bundle = bundle_signed_by(&current, at + Duration::seconds(10));
-        let snapshot = snapshot_signed_by(&old, at + Duration::seconds(10));
+        let bundle = bundle_signed_by(&current, at + SignedDuration::from_secs(10));
+        let snapshot = snapshot_signed_by(&old, at + SignedDuration::from_secs(10));
         let old_did = arkret_identity::verification_method_did(old.method.as_str()).unwrap();
         let mut calls = 0;
         let error = fetch_keys_for_methods_with_resolver(
@@ -750,7 +753,7 @@ mod tests {
 
     #[test]
     fn mutable_did_web_document_cannot_supply_a_historical_station_key() {
-        let at = Utc.with_ymd_and_hms(2026, 5, 1, 0, 0, 0).unwrap();
+        let at = arkret_canonical::Timestamp::from_utc_calendar(2026, 5, 1, 0, 0, 0).unwrap();
         let did = Did::new("did:web:station.example").unwrap();
         let method = DidUrl::new("did:web:station.example#authority").unwrap();
         let document = serde_json::from_value(serde_json::json!({

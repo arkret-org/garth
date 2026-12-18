@@ -1,4 +1,5 @@
 //! Playback from accepted history. Holding a segment key alone is insufficient.
+use arkret_canonical::Timestamp;
 use arkret_event_draft::EventPayloadExt;
 use arkret_models_collaboration::events_payloads::call::{
     CallRecordingState, CallTranscriptState, CaptureOrigin, CaptureProducer,
@@ -6,7 +7,6 @@ use arkret_models_collaboration::events_payloads::call::{
 use arkret_models_crypto::{CallCaptureSegmentCoordinates, RecordingCaptureKind};
 use arkret_signatures::{EventProofBuilder, PublicKeyMaterial};
 use arkret_wire::{EndpointId, Event, EventId, ScopeRef};
-use chrono::{DateTime, Utc};
 use zeroize::Zeroizing;
 
 use super::{ContentRootVault, rejected};
@@ -31,7 +31,7 @@ impl ContentRootVault<'_> {
         &self,
         history: AcceptedCaptureHistory<'_>,
         ciphertext: &[u8],
-        now: DateTime<Utc>,
+        now: Timestamp,
         mut resolve_original: impl FnMut(&Event) -> Result<PublicKeyMaterial>,
     ) -> Result<Zeroizing<Vec<u8>>> {
         let invalid = || rejected("capture history differs from the original Sidecar segment");

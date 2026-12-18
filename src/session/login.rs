@@ -1,9 +1,9 @@
+use arkret_canonical::Timestamp;
 use arkret_models_kernel::session_grants::{
     AgentSessionGrantTarget, RequestedAgentSessionGrantScope, SessionGrantRequestBody,
     agent_key_proof_session_grant_request,
 };
 use arkret_wire::{DidCoreId, DidUrl, EventId};
-use chrono::{DateTime, Utc};
 
 use crate::Result;
 
@@ -17,8 +17,8 @@ pub struct AgentKeyProofLogin {
     pub verification_method: DidUrl,
     pub challenge: String,
     pub audience_id: DidCoreId,
-    pub issued_at: DateTime<Utc>,
-    pub expires_at: DateTime<Utc>,
+    pub issued_at: Timestamp,
+    pub expires_at: Timestamp,
     pub signature: String,
 }
 
@@ -63,7 +63,7 @@ mod tests {
         DidCoreId::new("ak:did_core:webvh:z6mkfixture:alice.example").unwrap()
     }
 
-    fn expires_at() -> DateTime<Utc> {
+    fn expires_at() -> Timestamp {
         "2026-07-08T10:05:00.000Z".parse().unwrap()
     }
 
@@ -94,7 +94,7 @@ mod tests {
                 .unwrap(),
             challenge: "AAECAwQFBgcICQoLDA0ODw".to_owned(),
             audience_id: DidCoreId::new("ak:did_core:webvh:z6mkfixture:service.example").unwrap(),
-            issued_at: expires_at() - chrono::Duration::minutes(5),
+            issued_at: expires_at() - jiff::SignedDuration::from_mins(5),
             expires_at: expires_at(),
             signature: "agent-signature".to_owned(),
         })

@@ -3,17 +3,16 @@
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod native_tls;
 
-use arkret_canonical::DigestSuite;
+use arkret_canonical::{DigestSuite, Timestamp};
 use arkret_wire::{
     ActorId, Base64UrlString, DetachedObjectSignature, DetachedSignatureContext, DeviceId,
     DidCoreId, DidUrl, Event, EventId, EventKind, Hash, RealmId, ScopeRef, StreamCommit,
     StreamCommitAuthorityRef, StreamCommitId, StreamRef,
 };
-use chrono::{DateTime, TimeZone, Utc};
 use serde_json::Value;
 
-pub fn at(second: u32) -> DateTime<Utc> {
-    Utc.with_ymd_and_hms(2026, 9, 16, 0, 0, second).unwrap()
+pub fn at(second: u32) -> Timestamp {
+    arkret_canonical::Timestamp::from_utc_calendar(2026, 9, 16, 0, 0, second).unwrap()
 }
 
 pub fn realm_id() -> RealmId {

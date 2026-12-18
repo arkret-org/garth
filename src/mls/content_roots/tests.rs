@@ -210,7 +210,7 @@ async fn reopened_vault_keeps_only_original_roots_and_exact_backup_ciphertext() 
         Some(backup.clone())
     );
     let mut changed = backup.clone();
-    changed.created_at += chrono::Duration::seconds(1);
+    changed.created_at += jiff::SignedDuration::from_secs(1);
     assert!(
         reopened
             .freeze_backup("first-root", &changed)

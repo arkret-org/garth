@@ -1,10 +1,10 @@
 //! Materialize complete DID evidence and independently fetched current state.
 use std::collections::BTreeMap;
 
+use arkret_canonical::Timestamp;
 use arkret_models_discovery::ServiceDescribe;
 use arkret_models_identity::AuthenticatedServiceResolution;
 use arkret_wire::DidCoreId;
-use chrono::{DateTime, Utc};
 
 use crate::service_route::{ServiceDescribeBinding, ServiceRouteCandidate, ServiceRouteSource};
 use crate::{Error, Result};
@@ -12,7 +12,7 @@ use crate::{Error, Result};
 pub fn authenticate_fetched_resolution(
     resolution: AuthenticatedServiceResolution,
     current_resolution: arkret_identity::ResolvedDid,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<ServiceRouteCandidate> {
     arkret_identity::verify_current_service_resolution(
         &resolution,
@@ -31,7 +31,7 @@ pub fn authenticate_fetched_resolution(
 pub fn describe_route_binding(
     resolution: &AuthenticatedServiceResolution,
     description: &ServiceDescribe,
-    _now: DateTime<Utc>,
+    _now: Timestamp,
 ) -> Result<ServiceDescribeBinding> {
     let projection = resolution.projection()?;
     description
@@ -88,7 +88,7 @@ impl ServiceRouteSource for PrefetchedRouteSource {
 #[cfg(any(test, feature = "route-material-test-support"))]
 pub mod test_fixture {
     use arkret_models_discovery::TransportBinding;
-    use arkret_models_identity::{W3cDidDocument, ResolutionCommitment};
+    use arkret_models_identity::{ResolutionCommitment, W3cDidDocument};
     use arkret_wire::{Did, ServiceKind, TrustDomainId};
     use ed25519_dalek::SigningKey;
 
@@ -128,7 +128,7 @@ pub mod test_fixture {
             service_id.clone(),
             kind.into(),
             document.clone(),
-            Utc::now(),
+            arkret_canonical::Timestamp::now(),
         )
         .unwrap();
         let projection = resolution.projection().unwrap();
@@ -165,7 +165,7 @@ pub mod test_fixture {
 }
 #[cfg(test)]
 mod tests {
-    use chrono::Duration;
+    use jiff::SignedDuration;
     use test_fixture::current_web_route_fixture;
 
     use super::*;
@@ -173,13 +173,17 @@ mod tests {
     #[test]
     fn refresh_after_many_cache_periods_and_restart_needs_no_address_history() {
         let fixture = current_web_route_fixture("media.example", "media_service", 31);
-        let now = Utc::now();
+        let now = arkret_canonical::Timestamp::now();
         let mut evaluator = ServiceRouteEvaluator::new(
             MemoryServiceRouteStateStore::default(),
-            Duration::minutes(1),
+            SignedDuration::from_mins(1),
         )
         .unwrap();
-        for at in [now, now + Duration::hours(1), now + Duration::days(2)] {
+        for at in [
+            now,
+            now + SignedDuration::from_hours(1),
+            now + jiff::SignedDuration::from_hours((2) * 24),
+        ] {
             let candidate = authenticate_fetched_resolution(
                 fixture.resolution.clone(),
                 arkret_identity::ResolvedDid::proofless(fixture.document.clone()),
@@ -198,8 +202,9 @@ mod tests {
                     .base_url(),
                 "https://media.example/"
             );
-            evaluator = ServiceRouteEvaluator::new(evaluator.store().clone(), Duration::minutes(1))
-                .unwrap();
+            evaluator =
+                ServiceRouteEvaluator::new(evaluator.store().clone(), SignedDuration::from_mins(1))
+                    .unwrap();
         }
     }
     #[test]
@@ -213,7 +218,7 @@ mod tests {
             authenticate_fetched_resolution(
                 fixture.resolution.clone(),
                 arkret_identity::ResolvedDid::proofless(changed),
-                Utc::now()
+                arkret_canonical::Timestamp::now()
             )
             .is_err()
         );
@@ -229,7 +234,7 @@ mod tests {
             arkret_identity::verify_authenticated_service_resolution_history(
                 &fixture.resolution,
                 &fixture.service_id,
-                Utc::now()
+                arkret_canonical::Timestamp::now()
             )
             .is_err()
         );
@@ -237,7 +242,7 @@ mod tests {
     #[test]
     fn expired_prefetch_cannot_extend_current_state_freshness() {
         let fixture = current_web_route_fixture("media.example", "media_service", 31);
-        let now = Utc::now();
+        let now = arkret_canonical::Timestamp::now();
         let candidate = authenticate_fetched_resolution(
             fixture.resolution.clone(),
             arkret_identity::ResolvedDid::proofless(fixture.document.clone()),
@@ -250,7 +255,7 @@ mod tests {
         );
         let mut evaluator = ServiceRouteEvaluator::new(
             MemoryServiceRouteStateStore::default(),
-            Duration::minutes(1),
+            SignedDuration::from_mins(1),
         )
         .unwrap();
         assert!(
@@ -258,7 +263,7 @@ mod tests {
                 .resolve(
                     &fixture.service_id,
                     "media_service",
-                    now + Duration::minutes(1),
+                    now + SignedDuration::from_mins(1),
                     &mut source
                 )
                 .is_err()
@@ -268,16 +273,19 @@ mod tests {
     #[test]
     fn did_web_endpoint_change_preserves_identity_and_uses_current_document() {
         let fixture = current_web_route_fixture("media.example", "media_service", 31);
-        let now = Utc::now();
+        let now = arkret_canonical::Timestamp::now();
         let mut evaluator = ServiceRouteEvaluator::new(
             MemoryServiceRouteStateStore::default(),
-            Duration::minutes(1),
+            SignedDuration::from_mins(1),
         )
         .unwrap();
         let mut document = fixture.document.clone();
         for (at, base) in [
             (now, "https://media.example/"),
-            (now + Duration::hours(1), "https://replacement.example/"),
+            (
+                now + SignedDuration::from_hours(1),
+                "https://replacement.example/",
+            ),
         ] {
             document.raw_properties.get_mut("service").unwrap()[0]["serviceEndpoint"] =
                 serde_json::json!(base);

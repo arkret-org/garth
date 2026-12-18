@@ -29,6 +29,7 @@ use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
 
+use arkret_canonical::Timestamp;
 use arkret_models_collaboration::actor_profile_resolution::{
     ConfirmedDisplayNameState, classify_confirmed_display_name, validate_resolved_actor_profile,
 };
@@ -39,7 +40,7 @@ use arkret_models_identity::actor_profile_operations::{
     ActorProfileResolveResponseBody, ResolvedActorProfile,
 };
 use arkret_wire::{ActorId, RealmId};
-use chrono::{DateTime, TimeDelta, Utc};
+use jiff::SignedDuration;
 
 use crate::{Error, MaybeSendSync, Result};
 
@@ -94,18 +95,18 @@ pub enum ActorProfileView<'a> {
     /// Validated evidence read inside the freshness window.
     Fresh {
         evidence: &'a ResolvedActorProfile,
-        resolved_at: DateTime<Utc>,
+        resolved_at: Timestamp,
     },
     /// Validated evidence older than the freshness window. Displayable as the
     /// peer's name; not a basis for a rename claim.
     Stale {
         evidence: &'a ResolvedActorProfile,
-        resolved_at: DateTime<Utc>,
+        resolved_at: Timestamp,
     },
     /// The last read produced no usable profile.
     Unavailable {
         cause: ActorProfileUnavailableCause,
-        observed_at: DateTime<Utc>,
+        observed_at: Timestamp,
     },
     /// Never resolved in this Realm.
     Unknown,
@@ -141,16 +142,16 @@ impl ActorProfileView<'_> {
 enum CacheEntry {
     Resolved {
         evidence: Box<ResolvedActorProfile>,
-        resolved_at: DateTime<Utc>,
+        resolved_at: Timestamp,
     },
     Unavailable {
         cause: ActorProfileUnavailableCause,
-        observed_at: DateTime<Utc>,
+        observed_at: Timestamp,
     },
 }
 
 impl CacheEntry {
-    fn observed_at(&self) -> DateTime<Utc> {
+    fn observed_at(&self) -> Timestamp {
         match self {
             Self::Resolved { resolved_at, .. } => *resolved_at,
             Self::Unavailable { observed_at, .. } => *observed_at,
@@ -166,7 +167,7 @@ impl CacheEntry {
 /// that did not authorize it.
 #[derive(Clone, Debug)]
 pub struct ActorProfileDirectory {
-    fresh_for: TimeDelta,
+    fresh_for: SignedDuration,
     entries: BTreeMap<(RealmId, ActorId), CacheEntry>,
 }
 
@@ -179,19 +180,21 @@ impl Default for ActorProfileDirectory {
 impl ActorProfileDirectory {
     pub fn new() -> Self {
         Self::with_fresh_for(
-            TimeDelta::try_seconds(DEFAULT_ACTOR_PROFILE_FRESH_FOR_SECONDS)
-                .expect("the default freshness window is a valid duration"),
+            Some(jiff::SignedDuration::from_secs(
+                DEFAULT_ACTOR_PROFILE_FRESH_FOR_SECONDS,
+            ))
+            .expect("the default freshness window is a valid duration"),
         )
     }
 
-    pub fn with_fresh_for(fresh_for: TimeDelta) -> Self {
+    pub fn with_fresh_for(fresh_for: SignedDuration) -> Self {
         Self {
             fresh_for,
             entries: BTreeMap::new(),
         }
     }
 
-    pub fn fresh_for(&self) -> TimeDelta {
+    pub fn fresh_for(&self) -> SignedDuration {
         self.fresh_for
     }
 
@@ -200,7 +203,7 @@ impl ActorProfileDirectory {
         &self,
         realm_id: &RealmId,
         actor_id: &ActorId,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> ActorProfileView<'_> {
         match self.entries.get(&(realm_id.clone(), actor_id.clone())) {
             None => ActorProfileView::Unknown,
@@ -237,7 +240,7 @@ impl ActorProfileDirectory {
         realm_id: &RealmId,
         actor_id: &ActorId,
         remark: Option<&ContactRemark>,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> ConfirmedDisplayNameState {
         let view = self.view(realm_id, actor_id, now);
         classify_confirmed_display_name(remark, view.current_evidence())
@@ -253,7 +256,7 @@ impl ActorProfileDirectory {
         &self,
         realm_id: &RealmId,
         actor_ids: &[ActorId],
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> Vec<ActorId> {
         let mut pending: Vec<ActorId> = Vec::new();
         for actor_id in actor_ids {
@@ -279,7 +282,7 @@ impl ActorProfileDirectory {
         transport: &T,
         realm_id: &RealmId,
         actor_ids: &[ActorId],
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> Result<Vec<ActorId>>
     where
         T: ActorProfileResolveTransport,
@@ -304,7 +307,7 @@ impl ActorProfileDirectory {
         realm_id: &RealmId,
         requested: &[ActorId],
         outcome: ActorProfileResolveResponseBody,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) {
         let mut accounted: Vec<ActorId> = Vec::new();
         for row in outcome.profiles {
@@ -356,11 +359,11 @@ impl ActorProfileDirectory {
         self.entries.retain(|(realm, _), _| realm != realm_id);
     }
 
-    fn is_within_window(&self, observed_at: DateTime<Utc>, now: DateTime<Utc>) -> bool {
+    fn is_within_window(&self, observed_at: Timestamp, now: Timestamp) -> bool {
         // The stamp is always this client's own read time, so a stamp ahead of
         // `now` means the host clock stepped backwards. That reads as fresh and
         // self-corrects once `now` passes the stamp again.
-        now.signed_duration_since(observed_at) < self.fresh_for
+        now.duration_since(observed_at) < self.fresh_for
     }
 }
 
@@ -382,9 +385,9 @@ mod tests {
     const SHARED_REALM: &str = "ak:realm:AfTcej7ZFNg8uTbkOiUJT0KN1F_c9l1fmtil65CUwncm";
     const PEER_PCR: &str = "ak:realm:ARmJMvTcKFyiF-V_8oL4mIoHfnlqERCrcgNBONtY4HQD";
 
-    fn instant(offset_seconds: i64) -> DateTime<Utc> {
-        let base: DateTime<Utc> = "2026-08-11T00:00:00Z".parse().unwrap();
-        base + TimeDelta::try_seconds(offset_seconds).unwrap()
+    fn instant(offset_seconds: i64) -> Timestamp {
+        let base: Timestamp = "2026-08-11T00:00:00Z".parse().unwrap();
+        base + Some(jiff::SignedDuration::from_secs(offset_seconds)).unwrap()
     }
 
     fn shared_realm() -> RealmId {

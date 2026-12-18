@@ -1,13 +1,13 @@
 //! Produce the immutable single-root packet after comparing home-Station inputs
 //! with the independently verified local MLS epoch and runtime leaf.
 
+use arkret_canonical::Timestamp;
 use arkret_crypto::content_history::{ContentRootBackupAuthor, ContentRootBackupDraft};
 use arkret_models_crypto::{
     ContentEndpoint, ContentRootBackupEntry, KeyBackup, KeyBackupDomainSeparation,
     SidecarBackupSeriesContextResponseBody,
 };
 use arkret_wire::{AccountId, EndpointId};
-use chrono::{DateTime, Utc};
 
 use super::{ContentRootVault, rejected};
 use crate::Result;
@@ -17,7 +17,7 @@ pub fn seal_sidecar_root(
     root: &ContentRootBackupEntry,
     producer: &ContentEndpoint,
     controller: &AccountId,
-    at: DateTime<Utc>,
+    at: Timestamp,
     sign: impl FnOnce(&[u8]) -> arkret_crypto::Result<Vec<u8>>,
 ) -> Result<KeyBackup> {
     let realm_id = root
@@ -61,7 +61,7 @@ pub fn seal_sidecar_capture_segment(
     segment: arkret_models_crypto::CallCaptureSegmentKey,
     producer: &ContentEndpoint,
     controller: &AccountId,
-    at: DateTime<Utc>,
+    at: Timestamp,
     sign: impl FnOnce(&[u8]) -> arkret_crypto::Result<Vec<u8>>,
 ) -> Result<KeyBackup> {
     prepared
@@ -96,7 +96,7 @@ fn deposit_draft(
     recipient: &arkret_models_crypto::RecoveryKeyAgreementEntry,
     producer: &ContentEndpoint,
     controller: &AccountId,
-    at: DateTime<Utc>,
+    at: Timestamp,
     series_id: arkret_wire::BackupSeriesId,
     series_sequence: u64,
     supersedes: Option<(arkret_wire::BackupId, arkret_wire::Hash)>,

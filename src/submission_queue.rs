@@ -76,9 +76,7 @@ where
         verify: G,
     ) -> Result<Option<QueuedSubmission>>
     where
-        G: FnOnce(
-            arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody,
-        ) -> F,
+        G: FnOnce(arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody) -> F,
         F: Future<
             Output = Result<
                 arkret_identity::VerifiedSubmission<
@@ -110,7 +108,6 @@ mod tests {
     use arkret_wire::{
         ActorId, AuthoredEvent, DidCoreId, Event, EventId, EventKind, RealmId, ScopeRef,
     };
-    use chrono::TimeZone;
     use ed25519_dalek::SigningKey;
 
     use super::*;
@@ -131,7 +128,8 @@ mod tests {
                 authorization_ref: None,
                 applet_id: None,
                 external_ref: None,
-                created_at: chrono::Utc.with_ymd_and_hms(2026, 9, 16, 0, 0, 0).unwrap(),
+                created_at: arkret_canonical::Timestamp::from_utc_calendar(2026, 9, 16, 0, 0, 0)
+                    .unwrap(),
                 semantic_refs: Vec::new(),
                 payload: serde_json::from_value(crate::test_fixtures::message_payload(seed))
                     .unwrap(),

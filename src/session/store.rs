@@ -153,7 +153,7 @@ where
 #[cfg(test)]
 mod tests {
     use arkret_wire::{AccountId, DeviceId, DidCoreId, SessionGrantId};
-    use chrono::{Duration, Utc};
+    use jiff::SignedDuration;
 
     use super::*;
     use crate::{MemorySecureKeyStore, SecureKeyStore};
@@ -183,7 +183,7 @@ mod tests {
                     .unwrap(),
             ),
             session_grant: arkret_wire::SessionGrantSecret::from_bytes([17; 32]),
-            expires_at: Utc::now() + Duration::hours(1),
+            expires_at: arkret_canonical::Timestamp::now() + SignedDuration::from_hours(1),
             audience_id: DidCoreId::new("ak:did_core:webvh:z6mkfixture:service.example").unwrap(),
             granted_scope: vec!["ak.self.committed_event.stream.subscribe.v1".to_owned()],
             session_public_key: Some(session_public_jwk().into_string()),
