@@ -294,7 +294,9 @@ fn native_client_materials_for_station(
     });
     let fingerprint =
         arkret_canonical::ed25519_pubkey_to_did_key_multibase(key.verifying_key().as_bytes());
-    let raw = arkret_http_client::ClientBuilder::new(base)
+    let raw = arkret_http_client::ClientBuilder::new(base.clone())
+        .loopback_service_discovery("127.0.0.1", base.port().expect("fixture port"))
+        .unwrap()
         .http_client(crate::test_fixtures::native_tls::client())
         .retry(arkret_http_client::RetryConfig::standard(0))
         .build()

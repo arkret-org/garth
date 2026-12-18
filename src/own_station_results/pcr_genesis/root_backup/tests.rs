@@ -600,11 +600,7 @@ async fn mnemonic_root_import_checks_original_signers_and_keeps_only_selected_hi
         carrier["encryption_context"]["key_commitment"] =
             json!(arkret_crypto::content_history::content_key_commitment(&context, &key).unwrap());
         let message = |carrier: &Value| {
-            let mut payload = if private {
-                json!({})
-            } else {
-                crate::test_fixtures::message_payload(1)
-            };
+            let mut payload = crate::test_fixtures::message_payload(1);
             payload.as_object_mut().unwrap().remove("content");
             payload["encrypted_content"] = carrier.clone();
             signed_scoped(&f, EventKind::MessageCreate, payload, scope.clone(), at(5))
