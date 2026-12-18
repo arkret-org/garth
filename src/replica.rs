@@ -819,7 +819,8 @@ pub(crate) fn validate_snapshot_coordinate_continuity(
                 ));
             }
         }
-        if let Some(realm_id) = &snapshot.realm_id {
+        {
+            let realm_id = &snapshot.realm_id;
             let stream = StreamRef::Realm {
                 realm_id: realm_id.clone(),
             };
@@ -868,10 +869,10 @@ fn compare_disclosed_rows(
                 previous.visible_stream_heads[index].stream_position < next.stream_position
             })
     });
-    let incoming_stream = incoming.realm_id.as_ref().map(|realm_id| StreamRef::Realm {
+    let incoming_stream = Some(&incoming.realm_id).map(|realm_id| StreamRef::Realm {
         realm_id: realm_id.clone(),
     });
-    let previous_stream = previous.realm_id.as_ref().map(|realm_id| StreamRef::Realm {
+    let previous_stream = Some(&previous.realm_id).map(|realm_id| StreamRef::Realm {
         realm_id: realm_id.clone(),
     });
     for row in &incoming.current_state_entries {
@@ -891,10 +892,7 @@ fn compare_disclosed_rows(
             if let arkret_wire::CurrentSelector::Pin { pin_scope } = selector
                 && crate::current_ingest::pin_home_visible(
                     pin_scope,
-                    previous
-                        .realm_id
-                        .as_ref()
-                        .ok_or_else(|| Error::Protocol("Pin requires a Realm".into()))?,
+                    &previous.realm_id,
                     &previous.current_state_entries,
                 )
                 && incoming_stream.as_ref().is_some_and(|stream| {
@@ -972,10 +970,7 @@ fn compare_disclosed_rows(
                 .any(|head| &head.stream_ref == stream)
         }) && crate::current_ingest::pin_home_visible(
             pin_scope,
-            incoming
-                .realm_id
-                .as_ref()
-                .ok_or_else(|| Error::Protocol("Pin requires a Realm".into()))?,
+            &incoming.realm_id,
             &incoming.current_state_entries,
         ) {
             return Err(Error::Protocol(
@@ -1018,7 +1013,7 @@ pub(crate) fn validate_stream_snapshot(
             }
         )
     });
-    if snapshot.realm_id.as_ref() != source.realm_id()
+    if Some(&snapshot.realm_id) != source.realm_id()
         || (is_sidecar
             && (snapshot.governance_generation != 0 || snapshot.visible_stream_heads.len() != 1))
         || snapshot.visible_stream_heads.is_empty()
@@ -1440,7 +1435,7 @@ mod tests {
             purpose: arkret_wire::RealmSnapshotPurpose::FullRecovery,
             history_basis: None,
             snapshot_id: RealmSnapshotId::from_digest([0; 32]),
-            realm_id: Some(realm_id.clone()),
+            realm_id: realm_id.clone(),
             governance_generation: 0,
             visible_stream_heads: vec![snapshot_head.clone()],
             current_state_entries: Vec::new(),
@@ -2286,12 +2281,16 @@ mod tests {
                 realm_id: request.stream_ref.require_realm_id().unwrap().clone(),
                 governance_generation: 0,
                 final_stream_heads_digest: arkret_wire::Hash::new(
-                    arkret_canonical::canonical_sha256(&handoff_snapshot.visible_stream_heads).unwrap(),
-                ).unwrap(),
+                    arkret_canonical::canonical_sha256(&handoff_snapshot.visible_stream_heads)
+                        .unwrap(),
+                )
+                .unwrap(),
                 nonce: arkret_canonical::base64url_encode([0x31; 32]),
                 state_digest: arkret_wire::Hash::new(
-                    arkret_canonical::canonical_sha256(&handoff_snapshot.current_state_entries).unwrap(),
-                ).unwrap(),
+                    arkret_canonical::canonical_sha256(&handoff_snapshot.current_state_entries)
+                        .unwrap(),
+                )
+                .unwrap(),
             };
         let mut handoff = arkret_wire::RealmAuthorityHandoff {
             private_state_digest: private_state.digest().unwrap().to_string(),

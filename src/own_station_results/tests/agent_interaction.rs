@@ -55,15 +55,11 @@ async fn advancing_mode_cut_repeats_the_complete_read_before_accepting_never_wri
         never_written(&after),
         wire(&after),
     ]);
-    let result = read_own_station_agent_interaction(
-        &client,
-        before.realm_id.as_ref().unwrap(),
-        &account("agent"),
-    )
-    .await
-    .unwrap()
-    .into_value()
-    .unwrap();
+    let result = read_own_station_agent_interaction(&client, &before.realm_id, &account("agent"))
+        .await
+        .unwrap()
+        .into_value()
+        .unwrap();
     assert!(
         matches!(result, ExactCurrentStateReadResponseBody::NeverWritten {
         governance_generation: 1, effective_stream_head, ..
@@ -112,15 +108,11 @@ async fn a_public_mode_written_during_the_read_replaces_the_discarded_private_de
         wire(&after),
         wire(&after),
     ]);
-    let result = read_own_station_agent_interaction(
-        &client,
-        before.realm_id.as_ref().unwrap(),
-        &account("agent"),
-    )
-    .await
-    .unwrap()
-    .into_value()
-    .unwrap();
+    let result = read_own_station_agent_interaction(&client, &before.realm_id, &account("agent"))
+        .await
+        .unwrap()
+        .into_value()
+        .unwrap();
     assert!(
         matches!(result, ExactCurrentStateReadResponseBody::Present {
         current_state: ExactCurrentState::AgentInteraction(entry), ..
@@ -139,12 +131,8 @@ async fn a_stable_mode_cut_mismatch_fails_without_retrying() {
         never_written(&current(0, 0)),
         wire(&stable),
     ]);
-    let result = read_own_station_agent_interaction(
-        &client,
-        stable.realm_id.as_ref().unwrap(),
-        &account("agent"),
-    )
-    .await;
+    let result =
+        read_own_station_agent_interaction(&client, &stable.realm_id, &account("agent")).await;
     assert!(
         matches!(result, Err(Error::Protocol(message)) if message.contains("crossed a current cut"))
     );
@@ -185,12 +173,8 @@ async fn mode_cut_rollback_or_same_position_fork_is_not_forward_progress() {
     for after in [current(0, 1), current(2, 0), seal(fork)] {
         let (client, server, requests) =
             observed_client(vec![wire(&before), never_written(&before), wire(&after)]);
-        let result = read_own_station_agent_interaction(
-            &client,
-            before.realm_id.as_ref().unwrap(),
-            &account("agent"),
-        )
-        .await;
+        let result =
+            read_own_station_agent_interaction(&client, &before.realm_id, &account("agent")).await;
         assert!(
             matches!(result, Err(Error::Protocol(message)) if message.contains("crossed a current cut"))
         );

@@ -348,7 +348,7 @@ impl MessageStreamProjection {
         };
         let exact_target = match (&event.scope_ref, &preview.target_ref) {
             (ScopeRef::Realm { .. }, SignalTargetRef::Strand { strand_id }) => {
-                Some(strand_id) == payload.strand_id.as_ref()
+                strand_id == &payload.strand_id
             }
             (ScopeRef::Realm { .. }, SignalTargetRef::SidecarContext { .. }) => {
                 private_target == Some(&preview.target_ref)

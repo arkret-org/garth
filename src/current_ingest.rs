@@ -276,12 +276,7 @@ pub fn validate_floor_product_rows(
                 } else {
                     let parsed: arkret_models_collaboration::events_payloads::MessageCreatePayload =
                         closed_current_value(value, "message_revision")?;
-                    messages.push((
-                        parsed
-                            .strand_id
-                            .ok_or_else(|| protocol("project Message requires its Strand"))?,
-                        revision.stream_position,
-                    ));
+                    messages.push((parsed.strand_id, revision.stream_position));
                 }
             }
             CurrentSelector::Pin { pin_scope } => {
@@ -826,7 +821,7 @@ pub(crate) fn validate_reaction_current_continuity(
     previous: Option<&arkret_wire::RealmStateSnapshot>,
 ) -> crate::Result<()> {
     use arkret_wire::{CurrentSelector, CurrentState};
-    let realm_stream = snapshot.realm_id.as_ref().map(|realm_id| StreamRef::Realm {
+    let realm_stream = Some(&snapshot.realm_id).map(|realm_id| StreamRef::Realm {
         realm_id: realm_id.clone(),
     });
     for row in &snapshot.current_state_entries {

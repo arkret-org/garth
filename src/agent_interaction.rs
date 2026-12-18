@@ -74,7 +74,7 @@ fn bind_to_snapshot(
     outcome: &ExactCurrentStateReadResponseBody,
 ) -> Result<()> {
     if !matches!(request.stream_ref, StreamRef::Realm { .. })
-        || snapshot.realm_id.as_ref() != request.stream_ref.realm_id()
+        || Some(&snapshot.realm_id) != request.stream_ref.realm_id()
     {
         return Err(Error::Protocol(
             "Agent mode snapshot belongs to another Realm".into(),
@@ -152,7 +152,7 @@ mod tests {
             purpose: arkret_wire::RealmSnapshotPurpose::FullRecovery,
             history_basis: None,
             snapshot_id: arkret_wire::RealmSnapshotId::from_digest([8; 32]),
-            realm_id: Some(realm.clone()),
+            realm_id: realm.clone(),
             governance_generation: 2,
             visible_stream_heads: vec![head.clone()],
             current_state_entries: Vec::new(),

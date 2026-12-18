@@ -95,7 +95,7 @@ impl<T: AuthorityTransport> AuthorityClient<T> {
                 ),
                 other => other,
             })?;
-        if snapshot.realm_id.as_ref() != Some(realm_id) || &snapshot.snapshot_id != snapshot_ref {
+        if &snapshot.realm_id != realm_id || &snapshot.snapshot_id != snapshot_ref {
             return Err(Error::Protocol(
                 "exact Realm snapshot answered for another Realm or reference".to_owned(),
             ));
@@ -188,7 +188,7 @@ mod tests {
             purpose: arkret_wire::RealmSnapshotPurpose::FullRecovery,
             history_basis: None,
             snapshot_id,
-            realm_id: Some(crate::test_fixtures::realm_id()),
+            realm_id: crate::test_fixtures::realm_id(),
             governance_generation: 0,
             visible_stream_heads: vec![CommitStreamHead {
                 stream_ref: stream_ref.clone(),

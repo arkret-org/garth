@@ -653,7 +653,7 @@ mod tests {
             purpose: arkret_wire::RealmSnapshotPurpose::FullRecovery,
             history_basis: None,
             snapshot_id: arkret_wire::RealmSnapshotId::from_digest([4; 32]),
-            realm_id: Some(crate::test_fixtures::realm_id()),
+            realm_id: crate::test_fixtures::realm_id(),
             governance_generation: 0,
             visible_stream_heads: vec![arkret_wire::CommitStreamHead {
                 stream_ref: stream_ref.clone(),

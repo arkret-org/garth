@@ -5487,7 +5487,8 @@ pub(crate) mod tests {
             snapshot_id: RealmSnapshotId::from_digest([1; 32]),
             realm_id: heads
                 .first()
-                .and_then(|head| head.stream_ref.realm_id().cloned()),
+                .and_then(|head| head.stream_ref.realm_id().cloned())
+                .expect("Realm fixture has a Realm head"),
             governance_generation,
             retention_and_history_floor: arkret_wire::RetentionAndHistoryFloor {
                 history_access: arkret_wire::HistoryAccess::SinceJoin,
@@ -5664,7 +5665,7 @@ pub(crate) mod tests {
             cut.current_state_entries.push(CurrentState::Value {
                 selector: arkret_wire::CurrentSelector::Pin {
                     pin_scope: arkret_wire::PinScope::Realm {
-                        id: cut.realm_id.clone().unwrap(),
+                        id: cut.realm_id.clone(),
                     },
                 },
                 revision: arkret_wire::CurrentRevision {
@@ -5838,7 +5839,7 @@ pub(crate) mod tests {
         };
         let mut hidden = initial.clone();
         let independent = StreamRef::RealmControl {
-            realm_id: initial.realm_id.clone().unwrap(),
+            realm_id: initial.realm_id.clone(),
         };
         hidden.visible_stream_heads = vec![CommitStreamHead {
             stream_ref: independent.clone(),
@@ -5946,7 +5947,7 @@ pub(crate) mod tests {
         let initial = signed(vec![head_at(8, 8)]);
         let advanced = signed(vec![head_at(9, 9)]);
         let independent = StreamRef::RealmControl {
-            realm_id: initial.realm_id.clone().unwrap(),
+            realm_id: initial.realm_id.clone(),
         };
         let other_head = CommitStreamHead {
             stream_ref: independent,
@@ -5974,7 +5975,7 @@ pub(crate) mod tests {
         );
         let mut replica =
             OwnStationReplica::for_stream(initial.visible_stream_heads[0].stream_ref.clone());
-        let mut staging = crate::RealmReplica::new(initial.realm_id.clone().unwrap());
+        let mut staging = crate::RealmReplica::new(initial.realm_id.clone());
         let mut projection = crate::RealmProjectionState::default();
         for (cut, accepted) in cases {
             let before = replica.clone();
