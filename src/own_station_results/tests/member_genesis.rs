@@ -261,7 +261,7 @@ fn native_client_materials_for_station(
     let base = url::Url::parse(base).unwrap();
     let binding = OwnStationDeviceBinding::from_description(&base, &description).unwrap();
     let key = SigningKey::from_bytes(&[123; 32]);
-    let metadata = arkret_models_integration::AppletManagedDeviceMetadata {
+    let metadata = arkret_models_applet::AppletManagedDeviceMetadata {
         actor_id: arkret_wire::ActorId::realm(arkret_wire::RealmActorId {
             realm_id: original.event.realm_id().unwrap(),
             principal_id: arkret_wire::DidCoreId::new("ak:did_core:webvh:zbot").unwrap(),

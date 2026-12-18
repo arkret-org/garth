@@ -3,12 +3,12 @@ use arkret_crypto::content_history::{ContentRootBackupAuthor, ContentRootBackupD
 use arkret_crypto::identity_root::{
     derive_identity_recovery_key_material_from_bip39, x25519_public_multikey,
 };
+use arkret_models_applet::KeysBackupsUnlockResponseBody;
 use arkret_models_crypto::{
     BackupActiveSeriesPointer, BackupActiveSeriesState, KeyBackupSummary, RecoveryBackupHpkeSuite,
     RecoveryKeyAgreementAlgorithm, RecoveryKeyAgreementEntry, RecoveryKeyAgreementUse,
     SidecarCaptureSeriesContextResponseBody,
 };
-use arkret_models_integration::KeysBackupsUnlockResponseBody;
 use arkret_signatures::PublicKeyMaterial;
 use arkret_wire::{BackupSeriesId, Event, StreamCommitId};
 use ed25519_dalek::{Signer, SigningKey};

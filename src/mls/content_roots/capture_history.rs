@@ -198,12 +198,12 @@ impl ContentRootVault<'_> {
         &self,
         summary: &arkret_models_crypto::KeyBackupSummary,
         active: &arkret_models_crypto::BackupActiveSeriesState,
-        response: &arkret_models_integration::KeysBackupsUnlockResponseBody,
+        response: &arkret_models_applet::KeysBackupsUnlockResponseBody,
         recipient: &arkret_wire::DidUrl,
         private_key: &[u8],
         resolve_device: impl FnOnce(&arkret_models_crypto::KeyBackup) -> Result<PublicKeyMaterial>,
     ) -> Result<CallCaptureSegmentCoordinates> {
-        use arkret_models_integration::KeysBackupsUnlockResponseBody;
+        use arkret_models_applet::KeysBackupsUnlockResponseBody;
 
         use crate::mls::backup_selection::active_series_id;
         let invalid = || rejected("capture unlock differs from the accepted private deposit");

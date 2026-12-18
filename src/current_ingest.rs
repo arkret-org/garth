@@ -104,10 +104,8 @@ pub fn validate_floor_product_rows(
     genesis_object: &serde_json::Value,
     genesis_actor: &arkret_wire::ActorId,
 ) -> crate::Result<()> {
-    arkret_models_collaboration::exact_current_state::validate_calendar_current_pairs(
-        realm_id, rows,
-    )
-    .map_err(protocol)?;
+    arkret_models_applet::exact_current_state::validate_calendar_current_pairs(realm_id, rows)
+        .map_err(protocol)?;
     use arkret_wire::CurrentSelector;
     let realm_stream = StreamRef::Realm {
         realm_id: realm_id.clone(),
@@ -319,7 +317,7 @@ pub fn validate_floor_product_rows(
                 service_id,
             } => {
                 let registration = closed_current_value::<
-                    arkret_models_integration::AppletRegistrationPayload,
+                    arkret_models_applet::AppletRegistrationPayload,
                 >(value, "applet_registration")?;
                 if &registration.applet_id != applet_id || &registration.service_id != service_id {
                     return Err(protocol(
@@ -1361,8 +1359,8 @@ mod tests {
 
     fn registration_for_service(
         service_did: &str,
-    ) -> arkret_models_integration::AppletRegistrationPayload {
-        use arkret_models_integration::{
+    ) -> arkret_models_applet::AppletRegistrationPayload {
+        use arkret_models_applet::{
             AppletDidMethodVersionEvidence, AppletEndpointAuth, AppletEndpointEntry,
             AppletEndpointMethod, AppletPackage, AppletRegistrationEpochEvidence,
             AppletWireNamespaces,

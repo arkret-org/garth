@@ -3,7 +3,7 @@
 
 use std::sync::atomic::AtomicUsize;
 
-use arkret_models_integration::{
+use arkret_models_applet::{
     RealmActorMaterial, RealmActorMaterialCurrentEntry, RealmActorMaterialPurpose,
     RealmActorMaterialRequestBody, RealmActorMaterialSignatureInput,
 };
@@ -53,7 +53,7 @@ fn signed_material(
     let mut series_source: arkret_wire::CommittedEventRef =
         serde_json::from_value(data["native_current_entry"]["source_ref"].clone()).unwrap();
     series_source.stream_ref = recovery_source.stream_ref.clone();
-    let recovery:arkret_models_integration::RealmActorRecoveryValue=serde_json::from_value(serde_json::json!({
+    let recovery:arkret_models_applet::RealmActorRecoveryValue=serde_json::from_value(serde_json::json!({
         "kind":"manager_native","enabled":false,"pending":null,"content_backup_recipient":prepared.content_backup_recipient,
         "content_backup_recipient_ref":prepared.authorization_binding.recipient_ref,
     })).unwrap();

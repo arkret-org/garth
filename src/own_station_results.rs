@@ -2473,7 +2473,7 @@ pub fn consume_bound_snapshot<Q>(
 /// Both production paths retain their genuine source until consumption; a
 /// snapshot Present row is not reconstructed into a synthetic SDK response.
 pub struct OwnStationAgentInteraction {
-    value: arkret_models_collaboration::exact_current_state::ExactCurrentStateReadResponseBody,
+    value: arkret_models_applet::exact_current_state::ExactCurrentStateReadResponseBody,
     source: OwnStationAgentInteractionSource,
 }
 
@@ -2481,10 +2481,15 @@ enum OwnStationAgentInteractionSource {
     Snapshot(Arc<BoundOwnStationResponse<StreamRef, RealmStateSnapshot>>),
     Exact {
         before: Arc<BoundOwnStationResponse<StreamRef, RealmStateSnapshot>>,
-        response: Box<BoundOwnStationResponse<
-            (arkret_models_collaboration::exact_current_state::ExactCurrentStateReadRequestBody, u64),
-            arkret_models_collaboration::exact_current_state::ExactCurrentStateReadResponseBody,
-        >>,
+        response: Box<
+            BoundOwnStationResponse<
+                (
+                    arkret_models_applet::exact_current_state::ExactCurrentStateReadRequestBody,
+                    u64,
+                ),
+                arkret_models_applet::exact_current_state::ExactCurrentStateReadResponseBody,
+            >,
+        >,
         after: Box<BoundOwnStationResponse<StreamRef, RealmStateSnapshot>>,
     },
 }
@@ -2493,7 +2498,7 @@ impl OwnStationAgentInteraction {
     pub fn value(
         &self,
     ) -> arkret_http_client::Result<
-        &arkret_models_collaboration::exact_current_state::ExactCurrentStateReadResponseBody,
+        &arkret_models_applet::exact_current_state::ExactCurrentStateReadResponseBody,
     > {
         match &self.source {
             OwnStationAgentInteractionSource::Snapshot(snapshot) => {
@@ -2515,7 +2520,7 @@ impl OwnStationAgentInteraction {
     pub fn into_value(
         self,
     ) -> arkret_http_client::Result<
-        arkret_models_collaboration::exact_current_state::ExactCurrentStateReadResponseBody,
+        arkret_models_applet::exact_current_state::ExactCurrentStateReadResponseBody,
     > {
         self.value()?;
         Ok(self.value)
@@ -2553,11 +2558,11 @@ pub async fn read_agent_interaction_at_cut(
     agent: &arkret_wire::AccountId,
     before: Arc<BoundOwnStationResponse<StreamRef, RealmStateSnapshot>>,
 ) -> Result<Option<OwnStationAgentInteraction>> {
-    use arkret_models_collaboration::agent_interaction::AgentInteractionExactCurrentSelector;
-    use arkret_models_collaboration::exact_current_state::{
+    use arkret_models_applet::exact_current_state::{
         ExactCurrentStateReadRequestBody, ExactCurrentStateReadResponseBody,
         ExactCurrentStateSelector,
     };
+    use arkret_models_collaboration::agent_interaction::AgentInteractionExactCurrentSelector;
     if before.session() != client.session()? {
         return Err(protocol(
             "Agent mode snapshot belongs to a different session",

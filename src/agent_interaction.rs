@@ -5,7 +5,7 @@
 //! is unknown, never the private default. DID method history remains a Station
 //! responsibility and this ordinary-client path performs no discovery.
 
-use arkret_models_collaboration::exact_current_state::{
+use arkret_models_applet::exact_current_state::{
     ExactCurrentState, ExactCurrentStateReadRequestBody, ExactCurrentStateReadResponseBody,
     ExactCurrentStateSelector,
 };
@@ -121,8 +121,8 @@ fn bind_to_snapshot(
 
 #[cfg(test)]
 mod tests {
+    use arkret_models_applet::exact_current_state::NeverWrittenExactCurrentSelector;
     use arkret_models_collaboration::agent_interaction::AgentInteractionExactCurrentSelector;
-    use arkret_models_collaboration::exact_current_state::NeverWrittenExactCurrentSelector;
     use arkret_wire::{AccountId, CommitStreamHead, StreamCommitId};
 
     use super::*;

@@ -1,8 +1,8 @@
+use arkret_models_applet::exact_current_state::{
+    ExactCurrentState, ExactCurrentStateReadResponseBody, NeverWrittenExactCurrentSelector,
+};
 use arkret_models_collaboration::agent_interaction::{
     AgentInteractionCurrentValue, AgentInteractionExactCurrentSelector, AgentInteractionMode,
-};
-use arkret_models_collaboration::exact_current_state::{
-    ExactCurrentState, ExactCurrentStateReadResponseBody, NeverWrittenExactCurrentSelector,
 };
 
 use super::*;
