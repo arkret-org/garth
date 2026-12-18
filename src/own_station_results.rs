@@ -46,6 +46,10 @@ pub use pcr_genesis::{
 
 #[derive(Default)]
 struct VerifiedSigners {
+    services: BTreeMap<
+        EventId,
+        arkret_models_collaboration::authority_commit::CallServiceHistoricalSignerFact,
+    >,
     messages: BTreeMap<u64, AccountDeviceHistoricalSignerFact>,
     captures: BTreeMap<EventId, arkret_signatures::PublicKeyMaterial>,
 }
@@ -74,6 +78,16 @@ impl OwnStationScanPage {
         self.response.value()?;
         Ok(self.verified_signers.captures.get(event_id))
     }
+    pub(crate) fn recording_service(
+        &self,
+        id: &EventId,
+    ) -> Result<
+        Option<&arkret_models_collaboration::authority_commit::CallServiceHistoricalSignerFact>,
+    > {
+        self.response.value()?;
+        Ok(self.verified_signers.services.get(id))
+    }
+
     pub fn rows(&self) -> Result<&[CommittedEventView]> {
         Ok(&self.response.value()?.committed_events)
     }
@@ -1238,7 +1252,9 @@ fn verify_original_signer(
 ) -> Result<(
     arkret_signatures::PublicKeyMaterial,
     Option<AccountDeviceHistoricalSignerFact>,
+    Option<arkret_models_collaboration::authority_commit::CallServiceHistoricalSignerFact>,
 )> {
+    let mut service_fact = None;
     let mut signer_fact = None;
     let full = original.full;
     let event = &full.event;
@@ -1346,6 +1362,7 @@ fn verify_original_signer(
                     };
                     fact.validate_commit_binding(full, suite)
                         .map_err(|error| protocol(&error.to_string()))?;
+                    service_fact = Some(fact);
                     key.public_key_base64url.as_str()
                 } else {
                     let SignerKeyResolution::HistoricalServiceResolved {
@@ -1496,7 +1513,7 @@ fn verify_original_signer(
         suite,
     )
     .map_err(|error| protocol(&error.to_string()))?;
-    Ok((material, signer_fact))
+    Ok((material, signer_fact, service_fact))
 }
 
 fn historical_signer_request(
@@ -1648,7 +1665,7 @@ async fn verify_row_from_source(
         original.full.commit.committed_at,
         &historical_pins(client, resolution, &outcome.endpoint_auth_bundles)?,
     )?;
-    let (material, _) = verify_original_signer(&original, resolution)?;
+    let (material, ..) = verify_original_signer(&original, resolution)?;
     client.check_read_source()?;
     Ok(Some(material))
 }
@@ -1717,7 +1734,7 @@ async fn verify_prepared_originals(
                 original.full.commit.committed_at,
                 &historical_pins(client, resolution, &outcome.endpoint_auth_bundles)?,
             )?;
-            let (material, fact) = verify_original_signer(original, resolution)?;
+            let (material, fact, service) = verify_original_signer(original, resolution)?;
             let event = &original.full.event;
             if matches!(event.scope_ref, arkret_wire::ScopeRef::Realm { .. })
                 && matches!(
@@ -1725,6 +1742,9 @@ async fn verify_prepared_originals(
                     arkret_wire::EventKind::CallRecordingStart | arkret_wire::EventKind::CallState
                 )
             {
+                if let Some(service) = service {
+                    signers.services.insert(event.event_id.clone(), service);
+                }
                 signers.captures.insert(event.event_id.clone(), material);
             }
             if let Some(fact) = fact {

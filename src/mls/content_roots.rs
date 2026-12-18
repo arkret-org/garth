@@ -17,7 +17,7 @@ const CAS_ATTEMPTS: usize = 8;
 mod capture_history;
 mod service_recording;
 pub use capture_history::AcceptedCaptureHistory;
-pub use service_recording::open_service_recording;
+pub use service_recording::{open_disclosed_service_recording, open_service_recording};
 pub mod capture_production;
 pub use capture_production::{
     ProducedEncryptedRecording, ProducedEncryptedTranscript, decrypt_authorized_recording_with_dek,

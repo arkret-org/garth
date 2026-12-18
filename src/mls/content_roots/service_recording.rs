@@ -10,6 +10,52 @@ use zeroize::Zeroizing;
 use super::{decrypt_authorized_recording_with_dek, rejected};
 use crate::Result;
 
+/// Use only originals disclosed together by this Device session. The caller
+/// holds the current disclosure cut and supplies the exact recovered segment.
+pub fn open_disclosed_service_recording(
+    pages: &[crate::own_station_results::OwnStationScanPage],
+    history: [&CommittedEventFullView; 3],
+    ciphertext: &[u8],
+    now: DateTime<Utc>,
+    authorize_key: impl FnOnce() -> Result<Zeroizing<[u8; 32]>>,
+) -> Result<Zeroizing<Vec<u8>>> {
+    let absent = || rejected("recording original or historical signer not disclosed");
+    let session = pages.first().ok_or_else(absent)?.session();
+    if pages.iter().any(|page| page.session() != session) {
+        return Err(absent());
+    }
+    let page_for = |row: &CommittedEventFullView| {
+        for page in pages {
+            if page.rows()?.iter().any(|item| {
+                matches!(item,
+                    arkret_wire::CommittedEventView::Full(full) if full == row
+                )
+            }) {
+                return Ok(page);
+            }
+        }
+        Err(absent())
+    };
+    open_service_recording(
+        history,
+        |ready| {
+            page_for(ready)?
+                .recording_service(&ready.event.event_id)?
+                .cloned()
+                .ok_or_else(absent)
+        },
+        ciphertext,
+        now,
+        |row| {
+            page_for(row)?
+                .capture_signer(&row.event.event_id)?
+                .cloned()
+                .ok_or_else(absent)
+        },
+        |_| authorize_key(),
+    )
+}
+
 /// The history reader must verify the winning Station commits and resolve each
 /// original producer at acceptance time, including the exact media assignment.
 /// Release the Start-epoch DEK only under current disclosure authorization for
