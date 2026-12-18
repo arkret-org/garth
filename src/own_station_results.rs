@@ -2463,6 +2463,22 @@ pub fn consume_bound_snapshot<Q>(
     validate_snapshot(response.value()?, stream)
 }
 
+/// Refresh the presenting session and require the exact selected artifact revision.
+pub async fn require_playback_current(
+    client: &OwnStationStateClient,
+    stream: &StreamRef,
+    selected: &CurrentState,
+) -> Result<()> {
+    client.check_session()?;
+    let snapshot = client.snapshot_head(stream).await?;
+    consume_bound_snapshot(&snapshot, stream)?;
+    if !snapshot.value()?.current_state_entries.contains(selected) {
+        return Err(Error::Protocol("playback authorization changed".into()));
+    }
+    client.check_session()?;
+    Ok(())
+}
+
 /// A typed mode result derived only from an actual authenticated response.
 /// Both production paths retain their genuine source until consumption; a
 /// snapshot Present row is not reconstructed into a synthetic SDK response.
