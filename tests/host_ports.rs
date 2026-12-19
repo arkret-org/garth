@@ -122,6 +122,9 @@ fn v1_checkpoint_bytes_and_error_categories_are_portable() {
         })
     ));
     let encoded = serde_json::to_string(&envelope).unwrap();
+    let persisted: serde_json::Value = serde_json::from_str(&encoded).unwrap();
+    assert_eq!(persisted["recorded_at"], "2026-09-21T14:13:20Z");
+    assert_eq!(persisted["epoch_started_at"], persisted["recorded_at"]);
     assert_eq!(
         serde_json::from_str::<MlsLocalCheckpointEnvelope>(&encoded).unwrap(),
         envelope

@@ -32,7 +32,7 @@ jobs:
         with:
           repository: ${{ github.repository_owner }}/arkret-rust-sdk
           path: arkret-rust-sdk
-          ref: 13760b97300d458e86a51e3ebbf6313dbd157ce9
+          ref: 813a041a224a4ed0bc39b0a071b9a587510384e9
           token: ${{ secrets.CI_REPO_TOKEN || github.token }}
 
       - name: Checkout Spec fixtures
@@ -81,7 +81,7 @@ jobs:
         with:
           repository: ${{ github.repository_owner }}/arkret-rust-sdk
           path: arkret-rust-sdk
-          ref: 13760b97300d458e86a51e3ebbf6313dbd157ce9
+          ref: 813a041a224a4ed0bc39b0a071b9a587510384e9
           token: ${{ secrets.CI_REPO_TOKEN || github.token }}
       - uses: dtolnay/rust-toolchain@master
         with:
@@ -102,7 +102,7 @@ jobs:
         with:
           repository: ${{ github.repository_owner }}/arkret-rust-sdk
           path: arkret-rust-sdk
-          ref: 13760b97300d458e86a51e3ebbf6313dbd157ce9
+          ref: 813a041a224a4ed0bc39b0a071b9a587510384e9
           token: ${{ secrets.CI_REPO_TOKEN || github.token }}
       - uses: dtolnay/rust-toolchain@master
         with:
@@ -136,7 +136,7 @@ jobs:
         with:
           repository: ${{ github.repository_owner }}/arkret-rust-sdk
           path: arkret-rust-sdk
-          ref: 13760b97300d458e86a51e3ebbf6313dbd157ce9
+          ref: 813a041a224a4ed0bc39b0a071b9a587510384e9
           token: ${{ secrets.CI_REPO_TOKEN || github.token }}
       - uses: dtolnay/rust-toolchain@master
         with:

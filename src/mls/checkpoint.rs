@@ -10,6 +10,28 @@ use hkdf::Hkdf;
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 
+// The local v1 envelope stores RFC 3339 at the original precision. It is
+// persisted across upgrades and is independent of the wire timestamp codec.
+mod checkpoint_time {
+    use super::*;
+
+    pub(super) fn serialize<S: serde::Serializer>(
+        value: &Timestamp,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(value)
+    }
+
+    pub(super) fn deserialize<'de, D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Timestamp, D::Error> {
+        String::deserialize(deserializer)?
+            .parse::<jiff::Timestamp>()
+            .map(Timestamp::from_jiff)
+            .map_err(serde::de::Error::custom)
+    }
+}
+
 /// Domain separator for checkpoint key derivation and authenticated envelope data.
 pub const MLS_ENVELOPE_MAGIC: &[u8] = b"garth-mls-checkpoint-v1";
 
@@ -49,6 +71,7 @@ pub struct MlsLocalCheckpointEnvelope {
     /// Timestamp at which the checkpoint was taken. Used by "newest envelope
     /// wins" tie-breaking, and bound into the AEAD AAD so a tampered envelope
     /// cannot fake a fresh recording time.
+    #[serde(with = "checkpoint_time")]
     pub recorded_at: Timestamp,
     /// Wall-clock time at which the device first held *this* MLS epoch. Unlike
     /// [`Self::recorded_at`] (refreshed on every re-checkpoint, including
@@ -56,6 +79,7 @@ pub struct MlsLocalCheckpointEnvelope {
     /// number changes, so it is a faithful epoch-age clock for the
     /// `minimal_metadata_realm` cap. Not bound into the AAD: it is a local
     /// scheduling hint, never a confidentiality boundary.
+    #[serde(with = "checkpoint_time")]
     pub epoch_started_at: Timestamp,
     /// Number of MLS application messages observed (sent or successfully
     /// decrypted) on this device within the current epoch. Drives the
