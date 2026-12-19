@@ -86,6 +86,8 @@ def check_host(host):
         "src/views/agents/admin/model.rs": "garth::agent_runtime::runtime_scope(",
         "src/views/agents/admin.rs": ("garth::agent_runtime::", "verify_imported_agent_claim("),
         "src/views/agents/admin/controller.rs": (
+            "garth::agent_runtime::controller_view(",
+            "garth::agent_runtime::refresh_reviewed_state(",
             "garth::agent_runtime::authorize_runtime_key(",
             "garth::agent_runtime::revoke_runtime_key(",
         ),

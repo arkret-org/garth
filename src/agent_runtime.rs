@@ -22,6 +22,54 @@ fn rejected(error: impl std::fmt::Display) -> Error {
     Error::Protocol(error.to_string())
 }
 
+/// Read the controller projection on the authenticated Station. The SDK
+/// checks the Agent and its signer evidence. The client also binds the full
+/// controller account, including its Station, before publishing the result.
+pub async fn controller_view(
+    http: &arkret_http_client::Client,
+    controller: &AccountId,
+    agent: &str,
+) -> Result<arkret_models_collaboration::agent_operations::AgentView> {
+    let view = http.agent_get(agent).await?;
+    let state = view
+        .key_state
+        .as_ref()
+        .ok_or_else(|| rejected("Missing Agent key state"))?;
+    if &state.controller_account_id != controller {
+        return Err(rejected("Agent belongs to a different controller account"));
+    }
+    Ok(view)
+}
+
+/// Re-read the reviewed control cut before performing a key action. This
+/// catches changes during a human confirmation or a runtime proof exchange.
+/// The Station still arbitrates concurrent submissions after this read.
+pub async fn refresh_reviewed_state(
+    http: &arkret_http_client::Client,
+    reviewed: &KeyState,
+) -> Result<KeyState> {
+    let view = controller_view(
+        http,
+        &reviewed.controller_account_id,
+        reviewed.agent_id.as_str(),
+    )
+    .await?;
+    let current = view
+        .key_state
+        .ok_or_else(|| rejected("Missing Agent key state"))?;
+    check_review(&canonical_sha256(reviewed)?, &current)?;
+    Ok(current)
+}
+
+fn check_review(expected: &str, current: &KeyState) -> Result<()> {
+    if canonical_sha256(current)? != expected {
+        return Err(rejected(
+            "Agent authorization changed. Refresh and review the current permissions.",
+        ));
+    }
+    Ok(())
+}
+
 /// Outcome of locally validating an imported [`AgentRuntimeKeyClaim`] against
 /// the selected Agent's `KeyState` and active controller account.
 #[derive(Clone, Debug, PartialEq)]
@@ -129,11 +177,7 @@ impl VerifiedAgentKeyClaim {
     }
 
     pub fn check_current(&self, state: &KeyState, now: Timestamp) -> Result<()> {
-        if canonical_sha256(state)? != self.state_digest {
-            return Err(rejected(
-                "Agent authorization changed since claim verification",
-            ));
-        }
+        check_review(&self.state_digest, state)?;
         arkret_signatures::agent::verify_agent_runtime_key_claim(&self.claim, now)
             .map_err(rejected)?;
         Ok(())
@@ -145,11 +189,7 @@ pub fn runtime_subject(
     state: &KeyState,
     key_id: &str,
 ) -> Result<arkret_wire::EndpointSubject> {
-    if canonical_sha256(state)? != verified.state_digest {
-        return Err(rejected(
-            "Agent authorization changed since claim verification",
-        ));
-    }
+    check_review(&verified.state_digest, state)?;
     let multibase = state
         .agent_id
         .as_str()
@@ -741,6 +781,26 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn review_rejects_another_station_or_replaced_authorization_even_for_the_same_key() {
+        let (_, _, state) = sample_key_state();
+        let reviewed = canonical_sha256(&state).unwrap();
+        assert!(check_review(&reviewed, &state).is_ok());
+        let mut changed = state.clone();
+        changed.controller_account_id.station_id = "ak:did_core:web:other.example".parse().unwrap();
+        assert!(check_review(&reviewed, &changed).is_err());
+        changed = state.clone();
+        changed.active_authorizations[0].authorized_event_ref =
+            EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [42; 32]);
+        assert!(check_review(&reviewed, &changed).is_err());
+        changed = state.clone();
+        changed.control_commit_id = StreamCommitId::from_digest([99; 32]);
+        assert!(check_review(&reviewed, &changed).is_err());
+        changed = state;
+        changed.active_authorizations.clear();
+        assert!(check_review(&reviewed, &changed).is_err());
     }
 
     #[test]
