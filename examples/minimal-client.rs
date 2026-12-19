@@ -1,15 +1,15 @@
 use arkret_http_client::ClientBuilder;
 use arkret_wire::{EventId, RealmId, StreamRef};
 use garth::{
-    ArkretClient, MemoryOutboundQueueStore, MemoryStore, OutboundEngine, RealmProjectionState,
-    RealmReplica, SystemClock,
+    AuthorityClient, MemoryOutboundQueueStore, OutboundEngine, RealmProjectionState, RealmReplica,
+    SystemClock,
 };
 use url::Url;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Discovery normally supplies this verified Station URL.
     let transport = ClientBuilder::new(Url::parse("https://station.example")?).build()?;
-    let client = ArkretClient::new(transport, MemoryStore::new());
+    let _authority = AuthorityClient::new(transport);
 
     // Every Realm and Sidecar is replicated as its own commit stream.
     let realm_id = RealmId::from_event_id(&EventId::from_digest(
@@ -32,7 +32,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Producer submissions are durable before they are ever forwarded.
     let outbound = OutboundEngine::new(MemoryOutboundQueueStore::new(), SystemClock);
     let _ = outbound.store();
-    let _authority = client.authority();
 
     println!("minimal garth client is ready for verified authority discovery");
     Ok(())

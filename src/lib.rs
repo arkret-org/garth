@@ -21,7 +21,6 @@ pub mod endpoint_auth;
 pub mod event_authoring;
 pub mod exact_snapshot;
 pub mod executor;
-pub mod facade;
 pub mod historical_agent_keys;
 pub mod historical_station_keys;
 pub mod history_recovery;
@@ -46,7 +45,6 @@ pub mod stamp;
 pub mod station_cas_projection;
 pub mod store;
 pub mod stream_discovery;
-pub mod submission_queue;
 pub mod subscription;
 pub mod websocket;
 
@@ -83,7 +81,6 @@ pub use executor::NativeExecutor;
 #[cfg(all(feature = "wasm", target_arch = "wasm32"))]
 pub use executor::WasmExecutor;
 pub use executor::{Executor, HostClock, SystemClock};
-pub use facade::ArkretClient;
 pub use historical_station_keys::{
     check_sidecar_audience_refresh, check_sidecar_audience_successor,
     fetch_historical_station_key_directory, fetch_historical_station_keys_for_commits,
@@ -178,7 +175,6 @@ pub use store::{
     account_id_storage_digest, device_storage_digest,
 };
 pub use stream_discovery::discover_realm_streams;
-pub use submission_queue::{MemorySubmissionQueueStore, SubmissionQueueStore, SubmissionWorker};
 pub use subscription::{
     AccountBatchProjector, AccountSubscribeTransport, AccountSubscription, SubscriptionControl,
     SubscriptionStopReason,

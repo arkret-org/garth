@@ -4,14 +4,14 @@ Garth provides a deliberately small boundary around the Arkret SDK. A host
 supplies an `AuthorityTransport` and storage, then owns application projection,
 credentials, cryptographic key material, and platform lifecycle.
 
-## 1. Construct the facade
+## 1. Construct the authority client
 
 `arkret_http_client::Client` already implements `AuthorityTransport`:
 
 ```rust
-use garth::{ArkretClient, MemoryStore};
+use garth::AuthorityClient;
 
-let client = ArkretClient::new(http_client, MemoryStore::new());
+let client = AuthorityClient::new(http_client);
 ```
 
 Alternative transports implement the same five operations: submit, scan,
@@ -22,7 +22,7 @@ install an authority handoff.
 
 Construct `QueuedSubmission` from an SDK `AuthoritySubmitRequestBody`. The
 constructor validates the producer Event or MLS commit submission and records
-its stable Event ID. Calling `client.authority().submit(...)` validates the
+its stable Event ID. Calling `client.submit(...)` validates the
 server outcome before changing the local state to `Committed` or `Rejected`.
 
 Only a returned `StreamCommit` establishes finality. A producer Event carries
