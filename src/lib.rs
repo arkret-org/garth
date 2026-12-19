@@ -12,6 +12,8 @@ pub mod account_handoff;
 pub mod account_sync;
 pub mod actor_profile_directory;
 pub mod agent_interaction;
+pub mod agent_runtime;
+pub mod agent_scope;
 pub mod authority;
 pub mod call_capture;
 pub mod call_invitation;

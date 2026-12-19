@@ -55,6 +55,14 @@ def check_host(host):
         "src/signal_receive_engine.rs": r"crate::views::",
         "src/mls/runtime/artifact_consumer.rs": r"enum MlsInstallOutcome",
     }
+    checks["src/views/agents/model.rs"] = r"\bfn\s+(?:requested_scope_for_presets|service_actions_for_presets|content_actions_for_presets)\b"
+    checks["src/views/agents/admin/model.rs"] = r"\bfn\s+requested_scope_matches_\w+|\.requested_scope\b"
+    for module in ("admin.rs", "admin/controller.rs", "admin/key_auth.rs"):
+        checks["src/views/agents/" + module] = (
+            r"\b(?:build_agent_key_(?:authorize|revoke)_intent|verify_agent_runtime_key_claim)\b"
+            r"|\b(?:AgentKeyAuthorizePayload|AgentKeyRevokePayload|EndpointAgentCandidate|AgentKeySupersession)\s*\{"
+            r"|\bagent_key_scope\s*:\s*\w+\.requested_scope\b"
+        )
     for relative, pattern in checks.items():
         if re.search(pattern, (host / relative).read_text(encoding="utf-8")):
             raise SystemExit(f"host layering regression: {relative}")
@@ -74,6 +82,14 @@ def check_host(host):
         "src/mls/runtime/artifact_consumer.rs": "garth::mls::checkpoint_port::install_checkpoint",
         "src/realm_events_engine.rs": "garth::current_ingest::",
         "src/state/realm_membership.rs": "garth::mls::membership::admission_joined_members",
+        "src/views/agents/model.rs": "garth::agent_scope::",
+        "src/views/agents/admin/model.rs": "garth::agent_runtime::runtime_scope(",
+        "src/views/agents/admin.rs": ("garth::agent_runtime::", "verify_imported_agent_claim("),
+        "src/views/agents/admin/controller.rs": (
+            "garth::agent_runtime::authorize_runtime_key(",
+            "garth::agent_runtime::revoke_runtime_key(",
+        ),
+        "src/views/agents/admin/key_auth.rs": "garth::agent_runtime::prepare_reconfirmation(",
     }
     for relative, needle in required.items():
         source = (host / relative).read_text(encoding="utf-8")

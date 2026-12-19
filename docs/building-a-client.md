@@ -222,6 +222,21 @@ key inventory. The host stores results only if the captured session is still
 current. `mls::membership` reconciles typed roster hints with accepted host
 facts; a roster hint does not authorize a membership-changing Commit.
 
+For owned Agent keys, collect an explicit set of permissions for each new
+key. Expand the selection with `agent_scope::requested_scope_for_presets`.
+Pass the selected scope, authenticated controller, current KeyState and time
+to `agent_runtime::verify_imported_agent_claim`. The host supplies the device
+proposal for `runtime_subject`. Export only the exchange returned by
+`VerifiedAgentKeyClaim::candidate`. After device issuance, submit the intent
+from `authorize_runtime_key` with the original claim through the durable
+authoring path. Recheck the active session before signing or publishing.
+
+Use `runtime_scope` for the current signed ceiling. Membership, grants and
+participation still govern actual access. The birth request cannot restore
+lost permissions. For the same key use `prepare_reconfirmation`, collect the
+proof for its subject and prior generation, then call `finish`. Use
+`revoke_runtime_key` to draft a revocation of a listed key.
+
 Run `python scripts/check_layering.py --inkson-root ../inkson` in a sibling
 workspace to check the dependency closure and concrete consumer wiring.
 `tests/host_ports.rs` runs the same checkpoint and Event-signing inputs on

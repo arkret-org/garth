@@ -61,6 +61,33 @@ class LayeringTests(unittest.TestCase):
                 with self.assertRaisesRegex(SystemExit, "host layering regression: src/views/call/" + name):
                     check_host(Path("inkson"))
 
+    def test_agent_panel_cannot_rebuild_runtime_authority(self):
+        for source in (
+            "arkret_signatures::agent::verify_agent_runtime_key_claim(&claim, now)",
+            "let payload = AgentKeyRevokePayload {",
+            "use arkret_event_draft::build_agent_key_authorize_intent;",
+            "agent_key_scope: state.requested_scope.clone(),",
+        ):
+            def read(path, **kwargs):
+                return source if path.as_posix().endswith("/agents/admin/controller.rs") else ""
+
+            with self.subTest(source=source), patch.object(Path, "read_text", new=read):
+                with self.assertRaisesRegex(SystemExit, "host layering regression: src/views/agents/"):
+                    check_host(Path("inkson"))
+
+    def test_agent_scope_cannot_be_inferred_from_birth_or_expanded_by_host(self):
+        for module, source in (
+            ("admin/model.rs", "let scope = &state.requested_scope;"),
+            ("model.rs", "fn requested_scope_for_presets() {}"),
+            ("admin.rs", "let exchange = EndpointAgentCandidate {"),
+        ):
+            def read(path, **kwargs):
+                return source if path.as_posix().endswith("/views/agents/" + module) else ""
+
+            with self.subTest(module=module), patch.object(Path, "read_text", new=read):
+                with self.assertRaisesRegex(SystemExit, "host layering regression: src/views/agents/"):
+                    check_host(Path("inkson"))
+
     def test_lease_adapter_cannot_retain_global_state_or_disconnect(self):
         for source in ("use garth::call_media_lease; static LIVE: Mutex<Vec<_>>;", "// garth::call_media_lease"):
             with self.subTest(source=source), patch.object(Path, "read_text", return_value=source):

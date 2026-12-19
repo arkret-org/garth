@@ -1,0 +1,498 @@
+//! Owned Agent scope selection and projection.
+
+use arkret_models_collaboration::events_payloads::agent::{
+    AgentKeyScope, AgentKeyScopeResource, AgentKeyScopeResourceKind,
+};
+use arkret_models_kernel::governance::grant_constraint::{
+    GrantApprovalRelation, GrantConstraint, GrantConstraintEffect, GrantConstraintKind,
+    GrantConstraintSubkind,
+};
+use arkret_wire::{CapabilityActionId, ServiceOperationId};
+
+// ─────────────────────────────────────────────────────────────────────
+// §4.7 — additive content grant presets. The five presets are
+// UI/SDK affordances only; the canonical content authorization is the
+// expanded `ak.capability.grant` object for each preset (actions +
+// resource selector + registered constraints + TTL). Runtime endpoint
+// access is selected separately through `AgentServiceScopePreset`; both
+// selections enter `requested_scope`, while effective content access still
+// requires the materialized grant, Realm membership, and participation.
+// ─────────────────────────────────────────────────────────────────────
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AgentGrantPreset {
+    /// `read` preset — agent subscribes/reads selected objects.
+    Read,
+    /// `draft` preset — agent proposes controller-private drafts.
+    Draft,
+    /// `reply_as_agent` — agent posts as itself.
+    ReplyAsAgent,
+    /// `acting_on_behalf_allowed` — controller is actor_id, agent is executed_by.
+    /// High risk: the expanded grant carries a controller-approval
+    /// constraint per §4.10.
+    ActOnBehalf,
+    /// `organizer` — agent creates/updates Strands and relations.
+    Organizer,
+}
+
+impl AgentGrantPreset {
+    pub const ALL: [AgentGrantPreset; 5] = [
+        Self::Read,
+        Self::Draft,
+        Self::ReplyAsAgent,
+        Self::ActOnBehalf,
+        Self::Organizer,
+    ];
+
+    /// The §4.7 preset name. Used only for UI labels and as a
+    /// `data-preset` attribute; never written to the canonical wire.
+    pub fn preset_name(self) -> &'static str {
+        match self {
+            Self::Read => "read",
+            Self::Draft => "draft",
+            Self::ReplyAsAgent => "reply_as_agent",
+            Self::ActOnBehalf => "acting_on_behalf_allowed",
+            Self::Organizer => "organizer",
+        }
+    }
+
+    /// Registered capability actions for this preset (agent spec §4.7 /
+    /// §4.9). Only actions present in `capability-action-registry.json`
+    /// are emitted so coland never fail-closes on an unknown action.
+    pub fn actions(self) -> &'static [&'static str] {
+        match self {
+            Self::Read => &[CapabilityActionId::EVENT_READ],
+            Self::Draft => &[CapabilityActionId::AGENT_ACTION_REQUEST],
+            Self::ReplyAsAgent => &[
+                CapabilityActionId::MESSAGE_CREATE,
+                CapabilityActionId::REACTION_ADD,
+            ],
+            Self::ActOnBehalf => &[CapabilityActionId::MESSAGE_CREATE],
+            Self::Organizer => &[
+                CapabilityActionId::STRAND_CREATE,
+                CapabilityActionId::STRAND_UPDATE,
+                CapabilityActionId::RELATION_CREATE,
+                CapabilityActionId::MESSAGE_CREATE,
+            ],
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AgentServiceScopePreset {
+    SubscribeEvents,
+    ScanCatchUp,
+    SubmitEvents,
+    SecureMessaging,
+    ResolveResources,
+}
+
+impl AgentServiceScopePreset {
+    pub const ALL: [AgentServiceScopePreset; 5] = [
+        Self::SubscribeEvents,
+        Self::ScanCatchUp,
+        Self::SubmitEvents,
+        Self::SecureMessaging,
+        Self::ResolveResources,
+    ];
+
+    pub const DEFAULTS: [AgentServiceScopePreset; 4] = [
+        Self::SubscribeEvents,
+        Self::ScanCatchUp,
+        Self::SubmitEvents,
+        Self::SecureMessaging,
+    ];
+
+    pub fn preset_name(self) -> &'static str {
+        match self {
+            Self::SubscribeEvents => "subscribe_events",
+            Self::ScanCatchUp => "scan_catch_up",
+            Self::SubmitEvents => "submit_events",
+            Self::SecureMessaging => "secure_messaging",
+            Self::ResolveResources => "resolve_resources",
+        }
+    }
+
+    pub fn actions(self) -> &'static [&'static str] {
+        match self {
+            // Each preset declares only the operation it directly authors.
+            // The canonical registry selects capabilities from this draft and
+            // `service_actions_for_presets` completes the atomic runtime floor.
+            Self::SubscribeEvents => &[
+                ServiceOperationId::SELF_DIRECT_CONVERSATION_READ_RESOLVE_V1,
+                ServiceOperationId::SELF_ACCOUNT_STREAM_SUBSCRIBE_V1,
+                ServiceOperationId::SELF_COMMITTED_EVENT_STREAM_SUBSCRIBE_V1,
+            ],
+            Self::ScanCatchUp => &[
+                ServiceOperationId::SELF_COMMITTED_EVENT_READ_SCAN_V1,
+                ServiceOperationId::SELF_SIGNER_KEYS_READ_RESOLVE_V1,
+            ],
+            Self::SubmitEvents => &[ServiceOperationId::SELF_EVENTS_COMMAND_SUBMIT_V1],
+            Self::SecureMessaging => &[
+                ServiceOperationId::SELF_SIGNER_KEYS_READ_RESOLVE_V1,
+                ServiceOperationId::SELF_COMMITTED_EVENT_RESOURCE_GET_V1,
+                ServiceOperationId::SELF_KEYS_KEYPACKAGES_COMMAND_CONSUME_V1,
+                ServiceOperationId::SELF_KEYS_KEYPACKAGE_CLAIM_READ_RESOLVE_V1,
+                ServiceOperationId::SELF_KEYS_KEYPACKAGE_DISPOSAL_READ_RESOLVE_V1,
+                ServiceOperationId::SELF_KEYS_BACKUPS_READ_LIST_V1,
+                ServiceOperationId::SELF_KEYS_BACKUPS_RESOURCE_REPLACE_V1,
+                ServiceOperationId::SELF_MLS_CONTENT_RECOVERY_RESOURCE_GET_V1,
+                ServiceOperationId::SELF_BLOB_RESOURCE_GET_V1,
+                ServiceOperationId::SELF_MLS_GROUP_STATE_MATERIAL_READ_RESOLVE_V1,
+                ServiceOperationId::SELF_MLS_ROSTER_AUTHORITY_READ_RESOLVE_V1,
+                ServiceOperationId::SELF_REALM_STATE_SNAPSHOT_HEAD_READ_RESOLVE_V1,
+                ServiceOperationId::SELF_DEVICE_MESSAGES_READ_LIST_V1,
+                ServiceOperationId::SELF_DEVICE_MESSAGES_COMMAND_ACK_V1,
+                ServiceOperationId::SELF_SIGNAL_COMMAND_SEND_V1,
+            ],
+            Self::ResolveResources => &[ServiceOperationId::SELF_COMMITTED_EVENT_RESOURCE_GET_V1],
+        }
+    }
+}
+
+fn push_unique_action(actions: &mut Vec<String>, action: &str) {
+    if !actions.iter().any(|existing| existing == action) {
+        actions.push(action.to_owned());
+    }
+}
+
+pub fn content_actions_for_presets(presets: &[AgentGrantPreset]) -> Vec<String> {
+    let mut actions = Vec::new();
+    for preset in presets {
+        for action in preset.actions() {
+            push_unique_action(&mut actions, action);
+        }
+    }
+    actions
+}
+
+pub fn service_actions_for_presets(
+    presets: &[AgentServiceScopePreset],
+) -> Result<Vec<String>, arkret_schema::agent_runtime_scope::AgentRuntimeScopeError> {
+    let mut actions = Vec::new();
+    for preset in presets {
+        for action in preset.actions() {
+            push_unique_action(&mut actions, action);
+        }
+    }
+    let mut completed = arkret_schema::agent_runtime_scope::complete_agent_runtime_scope(actions)?;
+    if completed
+        .iter()
+        .any(|operation| operation == ServiceOperationId::SELF_COMMITTED_EVENT_READ_SCAN_V1)
+    {
+        push_unique_action(
+            &mut completed,
+            ServiceOperationId::SELF_SIGNER_KEYS_READ_RESOLVE_V1,
+        );
+    }
+    Ok(completed)
+}
+
+/// Expand the explicit choices for one provision or key authorization.
+/// A new key never inherits the birth request or an older key's permissions.
+pub fn requested_scope_for_presets(
+    controller: &arkret_wire::DidCoreId,
+    content_presets: &[AgentGrantPreset],
+    service_presets: &[AgentServiceScopePreset],
+) -> Option<AgentKeyScope> {
+    let mut content_actions = content_actions_for_presets(content_presets);
+    // Snapshot/current bootstrap needs its own content action in the new
+    // initial key floor. Service operation selectors never imply this action.
+    if service_presets.contains(&AgentServiceScopePreset::SecureMessaging) {
+        push_unique_action(&mut content_actions, CapabilityActionId::OBJECT_READ);
+    }
+    let service_actions = service_actions_for_presets(service_presets).ok()?;
+    if service_actions.is_empty() {
+        return None;
+    }
+    let mut actions: Vec<String> = Vec::new();
+    for action in &content_actions {
+        push_unique_action(&mut actions, action);
+    }
+    for action in &service_actions {
+        push_unique_action(&mut actions, action);
+    }
+    if actions.is_empty() {
+        return None;
+    }
+
+    let resources = service_actions
+        .into_iter()
+        .map(|action| AgentKeyScopeResource {
+            kind: AgentKeyScopeResourceKind::Operation,
+            realm_id: None,
+            resource_ref: None,
+            schema_ref: None,
+            operation: Some(action),
+            service_id: None,
+        })
+        .collect();
+    let constraints = if content_presets.contains(&AgentGrantPreset::ActOnBehalf) {
+        let mut constraint = GrantConstraint::new(
+            GrantConstraintKind::ClaimBased,
+            GrantConstraintEffect::RequireReview,
+        );
+        constraint.constraint_subkind = Some(GrantConstraintSubkind::Approval);
+        constraint.applies_to_actions = vec![CapabilityActionId::MESSAGE_CREATE.to_owned()];
+        constraint.approval_required = Some(true);
+        constraint.approval_principal_ids = vec![controller.clone()];
+        constraint.approval_relation = Some(GrantApprovalRelation::Controller);
+        vec![constraint]
+    } else {
+        Vec::new()
+    };
+    Some(AgentKeyScope {
+        actions,
+        resources,
+        constraints,
+    })
+}
+
+pub fn requested_scope_matches_content_preset(
+    scope: Option<&AgentKeyScope>,
+    preset: AgentGrantPreset,
+) -> bool {
+    let Some(scope) = scope else {
+        return false;
+    };
+    if !preset
+        .actions()
+        .iter()
+        .all(|action| scope.actions.iter().any(|candidate| candidate == action))
+    {
+        return false;
+    }
+    if preset != AgentGrantPreset::ActOnBehalf {
+        return true;
+    }
+    scope.constraints.iter().any(|constraint| {
+        constraint.constraint_kind == GrantConstraintKind::ClaimBased
+            && constraint.constraint_subkind == Some(GrantConstraintSubkind::Approval)
+            && constraint.effect == GrantConstraintEffect::RequireReview
+            && constraint.approval_required == Some(true)
+            && !constraint.approval_principal_ids.is_empty()
+            && constraint.approval_relation == Some(GrantApprovalRelation::Controller)
+            && (constraint.applies_to_actions.is_empty()
+                || constraint
+                    .applies_to_actions
+                    .iter()
+                    .any(|action| action == CapabilityActionId::MESSAGE_CREATE))
+    })
+}
+
+pub fn requested_scope_matches_service_preset(
+    scope: Option<&AgentKeyScope>,
+    preset: AgentServiceScopePreset,
+) -> bool {
+    let Some(scope) = scope else {
+        return false;
+    };
+    preset
+        .actions()
+        .iter()
+        .all(|action| scope.actions.iter().any(|candidate| candidate == action))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn encrypted_runtime_candidate_requests_metadata_without_widening_read_preset() {
+        assert_eq!(AgentGrantPreset::Read.actions(), &["ak.event.read"]);
+        let encrypted = requested_scope_for_presets(
+            &"ak:did_core:web:alice.example".parse().unwrap(),
+            &[AgentGrantPreset::Read],
+            &[AgentServiceScopePreset::SecureMessaging],
+        )
+        .expect("encrypted runtime has an explicit metadata ceiling");
+        assert!(
+            encrypted
+                .actions
+                .iter()
+                .any(|action| action == "ak.object.read")
+        );
+        assert!(encrypted.resources.iter().all(|resource| {
+            resource.kind == AgentKeyScopeResourceKind::Operation
+                && resource.realm_id.is_none()
+                && resource.resource_ref.is_none()
+                && resource
+                    .operation
+                    .as_deref()
+                    .is_some_and(|operation| ServiceOperationId::from_wire(operation).is_some())
+        }));
+        let stream_only = requested_scope_for_presets(
+            &"ak:did_core:web:alice.example".parse().unwrap(),
+            &[AgentGrantPreset::Read],
+            &[AgentServiceScopePreset::SubscribeEvents],
+        )
+        .unwrap();
+        assert!(
+            !stream_only
+                .actions
+                .iter()
+                .any(|action| action == "ak.object.read")
+        );
+        assert!(encrypted.constraints.is_empty());
+        for operation in [
+            ServiceOperationId::SELF_MLS_CONTENT_RECOVERY_RESOURCE_GET_V1,
+            ServiceOperationId::SELF_BLOB_RESOURCE_GET_V1,
+        ] {
+            assert!(encrypted.actions.iter().any(|action| action == operation));
+            assert!(!stream_only.actions.iter().any(|action| action == operation));
+        }
+        assert!(
+            encrypted
+                .actions
+                .iter()
+                .any(|action| action == ServiceOperationId::SELF_COMMITTED_EVENT_RESOURCE_GET_V1)
+        );
+        assert!(
+            !stream_only
+                .actions
+                .iter()
+                .any(|action| action == ServiceOperationId::SELF_COMMITTED_EVENT_RESOURCE_GET_V1)
+        );
+    }
+
+    #[test]
+    fn initial_key_candidate_has_its_runtime_floor_without_realm_grants() {
+        assert!(
+            requested_scope_for_presets(
+                &"ak:did_core:web:alice.example".parse().unwrap(),
+                &[],
+                &[]
+            )
+            .is_none()
+        );
+        assert!(
+            requested_scope_for_presets(
+                &"ak:did_core:web:alice.example".parse().unwrap(),
+                &[AgentGrantPreset::Read],
+                &[]
+            )
+            .is_none()
+        );
+
+        let scope = requested_scope_for_presets(
+            &"ak:did_core:web:alice.example".parse().unwrap(),
+            &[AgentGrantPreset::Read, AgentGrantPreset::ReplyAsAgent],
+            &AgentServiceScopePreset::DEFAULTS,
+        )
+        .expect("selected presets produce an agent key scope");
+        assert_eq!(
+            scope.actions,
+            vec![
+                "ak.event.read",
+                "ak.message.create",
+                "ak.reaction.add",
+                "ak.object.read",
+                "ak.self.committed_event.read.scan.v1",
+                "ak.self.committed_event.stream.subscribe.v1",
+                "ak.self.events.command.submit.v1",
+                "ak.self.keys.keypackage_claim.read.resolve.v1",
+                "ak.self.keys.keypackage_disposal.read.resolve.v1",
+                "ak.self.keys.keypackages.command.consume.v1",
+                "ak.self.keys.keypackages.command.upload.v1",
+                "ak.self.direct_conversation.read.resolve.v1",
+                "ak.self.account.stream.subscribe.v1",
+                "ak.self.signer_keys.read.resolve.v1",
+                "ak.self.committed_event.resource.get.v1",
+                "ak.self.keys.backups.read.list.v1",
+                "ak.self.keys.backups.resource.replace.v1",
+                "ak.self.mls.content_recovery.resource.get.v1",
+                "ak.self.blob.resource.get.v1",
+                "ak.self.mls.group_state_material.read.resolve.v1",
+                "ak.self.mls.roster_authority.read.resolve.v1",
+                "ak.self.realm_state_snapshot.head.read.resolve.v1",
+                "ak.self.device_messages.read.list.v1",
+                "ak.self.device_messages.command.ack.v1",
+                "ak.self.signal.command.send.v1",
+            ]
+        );
+        let wire = serde_json::to_value(&scope).unwrap();
+        let expected_resources: Vec<_> = scope
+            .actions
+            .iter()
+            .filter(|action| action.starts_with("ak.self."))
+            .map(|action| serde_json::json!({"kind": "operation", "operation": action}))
+            .collect();
+        assert_eq!(
+            wire["resources"],
+            serde_json::Value::Array(expected_resources)
+        );
+        assert!(scope.constraints.is_empty());
+    }
+
+    #[test]
+    fn content_presets_expand_the_provision_scope() {
+        let scope = requested_scope_for_presets(
+            &"ak:did_core:web:alice.example".parse().unwrap(),
+            &[AgentGrantPreset::Read, AgentGrantPreset::Draft],
+            &[AgentServiceScopePreset::SubscribeEvents],
+        )
+        .expect("service scope is required for runtime reachability");
+
+        assert_eq!(
+            scope.actions,
+            vec![
+                "ak.event.read".to_owned(),
+                "ak.agent.action_request".to_owned(),
+                "ak.self.committed_event.read.scan.v1".to_owned(),
+                "ak.self.committed_event.stream.subscribe.v1".to_owned(),
+                "ak.self.events.command.submit.v1".to_owned(),
+                "ak.self.direct_conversation.read.resolve.v1".to_owned(),
+                "ak.self.account.stream.subscribe.v1".to_owned(),
+                "ak.self.signer_keys.read.resolve.v1".to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn requested_scope_can_include_service_surface_without_content_grant() {
+        let scope = requested_scope_for_presets(
+            &"ak:did_core:web:alice.example".parse().unwrap(),
+            &[],
+            &[
+                AgentServiceScopePreset::ScanCatchUp,
+                AgentServiceScopePreset::ResolveResources,
+            ],
+        )
+        .expect("service-only scope is still a valid agent key ceiling");
+
+        assert_eq!(
+            scope.actions,
+            vec![
+                "ak.self.committed_event.read.scan.v1",
+                "ak.self.committed_event.stream.subscribe.v1",
+                "ak.self.events.command.submit.v1",
+                "ak.self.signer_keys.read.resolve.v1",
+                "ak.self.committed_event.resource.get.v1",
+            ]
+        );
+    }
+
+    #[test]
+    fn act_on_behalf_scope_requires_controller_review_for_message_create() {
+        let scope = requested_scope_for_presets(
+            &"ak:did_core:web:alice.example".parse().unwrap(),
+            &[AgentGrantPreset::ActOnBehalf],
+            &[AgentServiceScopePreset::SubmitEvents],
+        )
+        .expect("act-on-behalf produces an explicit scope");
+
+        let wire = serde_json::to_value(scope).unwrap();
+        let constraint = &wire["constraints"][0];
+        assert_eq!(constraint["constraint_kind"], "claim_based");
+        assert_eq!(constraint["effect"], "require_review");
+        assert_eq!(constraint["constraint_subkind"], "approval");
+        assert_eq!(constraint["applies_to_actions"][0], "ak.message.create");
+        assert_eq!(constraint["approval_required"], true);
+        assert_eq!(
+            constraint["approval_principal_ids"],
+            serde_json::json!(["ak:did_core:web:alice.example"])
+        );
+        assert_eq!(constraint["approval_relation"], "controller");
+        assert!(constraint.get("controller_approval_required").is_none());
+    }
+}

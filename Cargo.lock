@@ -1401,6 +1401,7 @@ dependencies = [
  "arkret-models-identity",
  "arkret-models-kernel",
  "arkret-retry",
+ "arkret-schema",
  "arkret-schema-conformance",
  "arkret-signatures",
  "arkret-test-kit",
