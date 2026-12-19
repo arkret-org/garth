@@ -61,6 +61,23 @@ class LayeringTests(unittest.TestCase):
                 with self.assertRaisesRegex(SystemExit, "host layering regression: src/views/call/" + name):
                     check_host(Path("inkson"))
 
+    def test_private_exchange_cannot_move_back_to_the_host(self):
+        host = Path("inkson")
+        path = host / "src/extra.rs"
+        for source in (
+            "http.\n sidecar_get(id)",
+            "Client::sidecar_page(&http, None, query)",
+            "http.sidecar_ensure(&request)",
+            "struct PrivateSendAccess {}",
+            "fn accept_control() {}",
+            "struct Cached { completion_requested: bool }",
+            "fn interleave_private_timeline_rows() {}",
+        ):
+            with self.subTest(source=source), patch.object(Path, "rglob", return_value=[path]), \
+                    patch.object(Path, "read_text", return_value=source):
+                with self.assertRaisesRegex(SystemExit, "host bypasses shared Sidecar decisions"):
+                    check_host(host)
+
     def test_agent_directory_bypass_in_a_new_module(self):
         host = Path("inkson")
         path = host / "src/views/another_panel.rs"

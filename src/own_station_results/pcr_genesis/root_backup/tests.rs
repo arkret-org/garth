@@ -812,7 +812,13 @@ async fn mnemonic_root_import_checks_original_signers_and_keeps_only_selected_hi
                 .unwrap();
         }
         if refusal == "index" {
-            envelope.contents[1].root_ref = Some(root.root_ref.clone().try_into().unwrap());
+            let mut duplicate = envelope.clone();
+            duplicate.contents[1].root_ref = duplicate.contents[0].root_ref.clone();
+            assert!(duplicate.signing_payload_bytes().is_err());
+            // A distinct but misbound pair still passes structural signing.
+            // Import must reject the disagreement with the sealed originals.
+            let (first, rest) = envelope.contents.split_at_mut(1);
+            std::mem::swap(&mut first[0].root_ref, &mut rest[0].root_ref);
             envelope.signature_proof.signature =
                 arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(
                     backup_key

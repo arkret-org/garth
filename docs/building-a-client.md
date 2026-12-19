@@ -222,6 +222,41 @@ key inventory. The host stores results only if the captured session is still
 current. `mls::membership` reconciles typed roster hints with accepted host
 facts; a roster hint does not authorize a membership-changing Commit.
 
+### Private Sidecar creation and replay
+
+Use `sidecar_query::project_directory` to discover the controller's private
+Realm for a project. Pass the active account to `sidecar_query::get`. The
+view identifies the private Realm and main discussion. Access also requires
+current audience evidence and, for MLS, admission of this device.
+
+1. Sign `sidecar_founding::create_intent` and pass its final Event to
+   `main_intent`. Sign both members under the genesis suite. The private main
+   discussion has one primary discussion track. Localize its title in the UI.
+2. Run `check_frozen`, verify the device proofs and durably flush the two
+   originals and the idempotency key before `submit`. Supply a live session
+   predicate. On an uncertain result retain the entry. On
+   `FoundingOutcome::ReviewProtection` retire that entry and ask the
+   controller to review the existing protection mode.
+3. Submit `initial_context` only for an unattached source. Refresh the signed
+   head and the complete admitted private stream before preparing a request.
+   `sidecar_send` binds the source, recipients and audience to the original
+   request. Recheck the frozen selection before replaying any pending write.
+
+For reads, use `sidecar_exchange::history_prefix` on authenticated rows.
+`rebuild` requires the exact signed cut from genesis through its head.
+Implement `ExchangeEvidence` with historical sender verification and MLS
+state for one device. A missing historical key defers the fold. Submit
+controller closes returned by the fold through durable authoring. A response
+requesting completion alone cannot close the exchange.
+
+The runtime consumes `sidecar_exchange::runtime` after verifying its own
+admission and the original Event. Persist the canonical request mapping
+before dispatch. The controller uses `timeline::echoes` and `timeline::merge`
+only in the selected source discussion. Missing anchors withhold their
+groups. Private rows never authorize other anchors.
+
+### Owned Agent keys
+
 Load the controller's directory with `agent_runtime::owned_agents`. Apply a
 complete refresh with `replace_agent_directory` and fetch details through
 `controller_view`. For chat, calls and Sidecar, resolve the target with

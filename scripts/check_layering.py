@@ -43,8 +43,17 @@ def check_host(host):
         r"|\bfn\s+(?:agent_projection_runtime_state|key_state_runtime_state|"
         r"active_agents_only|current_owned_agent_endpoint|replace_agent_directory)\s*\("
     )
+    private_exchange = re.compile(
+        r"(?:\.|::)\s*sidecar_(?:get|list|page|ensure)\s*\("
+        r"|\bfn\s+(?:submit_frozen_sidecar_ensure|interleave_private_timeline_rows|"
+        r"after_parents|accept_control|accept_response|sidecar_plaintext_message_intent)\s*\("
+        r"|\bstruct\s+(?:PrivateSendAccess|PendingSidecarSubmission)\b"
+        r"|\bcompletion_requested\s*[:=]"
+    )
     for path in (host / "src").rglob("*.rs"):
         code = re.sub(r"//.*|/\*[\s\S]*?\*/", "", path.read_text(encoding="utf-8"))
+        if private_exchange.search(code):
+            raise SystemExit(f"host bypasses shared Sidecar decisions: {path.relative_to(host).as_posix()}")
         if agent_query.search(code):
             raise SystemExit(f"host bypasses the owned Agent query: {path.relative_to(host).as_posix()}")
     checks = {
@@ -92,6 +101,18 @@ def check_host(host):
         "src/mls/runtime/artifact_consumer.rs": "garth::mls::checkpoint_port::install_checkpoint",
         "src/realm_events_engine.rs": "garth::current_ingest::",
         "src/state/realm_membership.rs": "garth::mls::membership::admission_joined_members",
+        "src/sidecar_fold.rs": "garth::sidecar_exchange::rebuild(",
+        "src/state/sidecar_commits.rs": "garth::sidecar_exchange::history_prefix(",
+        "src/realm_events_engine/own_live.rs": "garth::sidecar_query::project_directory(",
+        "src/views/chat/model/operations.rs": "garth::sidecar_send::plaintext_intent(",
+        "src/views/chat/mod.rs": (
+            "garth::sidecar_founding::create_intent(",
+            "garth::sidecar_founding::main_intent(",
+            "garth::sidecar_founding::check_frozen(",
+            "garth::sidecar_founding::submit(",
+            "garth::sidecar_exchange::timeline::merge(",
+            "garth::sidecar_send::request_context(",
+        ),
         "src/views/agents/model.rs": "garth::agent_scope::",
         "src/views/agents/admin/model.rs": "garth::agent_runtime::runtime_scope(",
         "src/views/agents/admin.rs": ("garth::agent_runtime::", "verify_imported_agent_claim("),

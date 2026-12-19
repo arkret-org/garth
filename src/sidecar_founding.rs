@@ -1,0 +1,226 @@
+//! Founding a private Realm and its immutable main discussion.
+use arkret_canonical::Timestamp;
+use arkret_event_draft::{EventIntent, TypedEventDraft};
+use arkret_identity::submission::VerifiedSubmission;
+use arkret_models_collaboration::agent_operations::SidecarView;
+use arkret_models_collaboration::events_payloads::StrandCreatePayload;
+use arkret_models_collaboration::events_payloads::sidecar::SidecarContextAttachPayload;
+use arkret_models_collaboration::sidecar_operations::{
+    SidecarEnsureJournalEntry, SidecarEnsureResponseBody, main_strand,
+};
+use arkret_models_kernel::events_payloads::realm::{RealmCreatePayload, RealmGenesis};
+use arkret_models_kernel::sidecar_types::SidecarEncryptionMode;
+use arkret_wire::{
+    AccountId, ActorId, DidUrl, Event, GenesisSalt, RealmId, ScopeRef, SecurityClass,
+    SidecarContextRef, TrustDomainId, event_spec,
+};
+
+use crate::{Error, Result};
+
+fn rejected(reason: impl std::fmt::Display) -> Error {
+    Error::Protocol(reason.to_string())
+}
+
+/// The host signs the two drafts in order with its device key. The second
+/// draft cannot be prepared until the first Event has its final identity.
+pub fn create_intent(
+    owner: &AccountId,
+    source: RealmId,
+    trust: TrustDomainId,
+    mode: SidecarEncryptionMode,
+    at: Timestamp,
+) -> Result<EventIntent> {
+    let genesis = RealmGenesis::sidecar(
+        GenesisSalt::generate()?,
+        trust,
+        SecurityClass::Standard,
+        owner,
+        source,
+        mode,
+    )?;
+    TypedEventDraft::<event_spec::RealmCreate>::new(
+        ScopeRef::RealmGenesis,
+        ActorId::account(owner.clone()),
+        RealmCreatePayload::new(genesis),
+    )
+    .and_then(|draft| draft.into_intent(at))
+    .map_err(rejected)
+}
+
+pub fn main_intent(create: &Event, at: Timestamp) -> Result<EventIntent> {
+    if !create.is_sidecar_genesis()
+        || create.scope_ref != ScopeRef::RealmGenesis
+        || create.executed_by.is_some()
+        || create.applet_id.is_some()
+    {
+        return Err(rejected(
+            "Private main discussion requires its own Sidecar genesis",
+        ));
+    }
+    let realm_id = RealmId::from_event_id(&create.event_id);
+    let actor = create.actor_id.clone();
+    let object = main_strand(realm_id.clone(), actor.clone(), at);
+    TypedEventDraft::<event_spec::StrandCreate>::new(
+        ScopeRef::Realm { realm_id },
+        actor,
+        StrandCreatePayload {
+            object,
+            participant_authority_digest: None,
+            audience_revision: None,
+        },
+    )
+    .and_then(|draft| draft.into_intent(at))
+    .map_err(rejected)
+}
+
+pub fn initial_context(
+    owner: &AccountId,
+    realm_id: RealmId,
+    source_context_ref: SidecarContextRef,
+    at: Timestamp,
+) -> Result<EventIntent> {
+    TypedEventDraft::<event_spec::SidecarContextAttach>::new(
+        ScopeRef::Realm { realm_id },
+        ActorId::account(owner.clone()),
+        SidecarContextAttachPayload {
+            source_context_ref,
+            version: 1,
+            predecessor_event_ref: None,
+        },
+    )
+    .and_then(|draft| draft.into_intent(at))
+    .map_err(rejected)
+}
+
+/// Reject restored material before accessing the signing key or transport.
+pub fn check_frozen(
+    request: &SidecarEnsureJournalEntry,
+    owner: &AccountId,
+    method: &DidUrl,
+    source: &RealmId,
+    mode: SidecarEncryptionMode,
+) -> Result<()> {
+    request.validate_shape()?;
+    let create: RealmCreatePayload =
+        serde_json::from_value(serde_json::to_value(&request.create_event.payload)?)?;
+    if request.create_event.actor_id.as_account_id() != Some(owner)
+        || create.object.source_realm_id.as_ref() != Some(source)
+        || create.object.encryption_mode != Some(mode)
+        || [&request.create_event, &request.main_strand_event]
+            .iter()
+            .any(|event| {
+                event
+                    .producer_proof
+                    .as_ref()
+                    .is_none_or(|proof| &proof.verification_method != method)
+            })
+    {
+        return Err(rejected(
+            "Frozen Sidecar request belongs to a different author, source or protection mode",
+        ));
+    }
+    Ok(())
+}
+
+/// A different existing mode is terminal for this journal entry. The caller
+/// removes it durably and asks for a new explicit protection choice.
+pub enum FoundingOutcome {
+    Ready(Box<SidecarView>),
+    ReviewProtection,
+}
+
+/// Call after flushing the exact journal entry. Every retry sends the same
+/// verified originals and the same idempotency header.
+pub async fn submit(
+    http: &arkret_http_client::Client,
+    request: &VerifiedSubmission<SidecarEnsureJournalEntry>,
+    current: impl Fn() -> bool,
+) -> Result<FoundingOutcome> {
+    let outcome = replay(request, &current, |_| http.sidecar_ensure(request)).await?;
+    let genesis: RealmCreatePayload =
+        serde_json::from_value(serde_json::to_value(&request.create_event.payload)?)?;
+    let id = RealmId::from_event_id(&request.create_event.event_id);
+    let view = match outcome {
+        SidecarEnsureResponseBody::Existing { existing } => {
+            if Some(existing.sidecar.encryption_mode) != genesis.object.encryption_mode {
+                return Ok(FoundingOutcome::ReviewProtection);
+            }
+            existing
+        }
+        SidecarEnsureResponseBody::Committed { .. }
+        | SidecarEnsureResponseBody::Duplicate { .. } => {
+            let owner = request
+                .create_event
+                .actor_id
+                .as_account_id()
+                .ok_or_else(|| rejected("Private founding requires a controller account"))?;
+            let view = crate::sidecar_query::get(
+                http,
+                owner,
+                &id,
+                genesis.object.source_realm_id.as_ref().map(RealmId::as_str),
+            )
+            .await?;
+            check_session(&current)?;
+            if view.main_strand_id
+                != arkret_wire::StrandId::from_event_id(&request.main_strand_event.event_id)
+            {
+                return Err(rejected(
+                    "Private view does not name the committed main discussion",
+                ));
+            }
+            Box::new(view)
+        }
+    };
+    if genesis.object.encryption_mode != Some(view.sidecar.encryption_mode)
+        || (view.sidecar.encryption_mode == SidecarEncryptionMode::PlaintextAllowed
+            && view.mls_context.is_some())
+    {
+        return Err(rejected(
+            "Private stream differs from the accepted ownership or protection choice",
+        ));
+    }
+    Ok(FoundingOutcome::Ready(view))
+}
+
+fn check_session(current: &impl Fn() -> bool) -> Result<()> {
+    if current() {
+        Ok(())
+    } else {
+        Err(rejected("Sidecar authoring session changed"))
+    }
+}
+
+async fn replay<'a, F, Fut>(
+    request: &'a SidecarEnsureJournalEntry,
+    current: impl Fn() -> bool,
+    mut send: F,
+) -> Result<SidecarEnsureResponseBody>
+where
+    F: FnMut(&'a SidecarEnsureJournalEntry) -> Fut,
+    Fut: std::future::Future<Output = arkret_http_client::Result<SidecarEnsureResponseBody>>,
+{
+    request.validate_shape()?;
+    for attempt in 0..3 {
+        check_session(&current)?;
+        let result = send(request).await;
+        check_session(&current)?;
+        match result {
+            Ok(outcome) => {
+                outcome.validate_for_request(request)?;
+                return Ok(outcome);
+            }
+            Err(error) => {
+                let unconfirmed = matches!(error, arkret_http_client::Error::Http(_))
+                    || matches!(error,arkret_http_client::Error::Api{status:503,..} if error.error_code()==Some(arkret_wire::ErrorCode::TemporarilyUnavailable));
+                if !unconfirmed || attempt == 2 {
+                    return Err(error.into());
+                }
+            }
+        }
+    }
+    unreachable!("bounded Sidecar commit replay always returns its last result")
+}
+
+#[cfg(test)]
+mod tests;

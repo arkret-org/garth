@@ -1,0 +1,239 @@
+use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
+
+use super::*;
+
+fn signed(intent: EventIntent) -> Event {
+    let method =
+        DidUrl::new("did:web:alice.example#ak:device:01964137-0000-7000-8000-00000000cafe")
+            .unwrap();
+    let signer = arkret_test_kit::keys::seeded_signer(
+        arkret_wire::Did::new("did:web:alice.example").unwrap(),
+        method,
+    );
+    arkret_test_kit::signed_event::SignedEventFixtureBuilder::new(
+        intent.kind().as_str(),
+        intent.scope_ref().clone(),
+        intent.actor_id().clone(),
+        serde_json::to_value(intent.payload()).unwrap(),
+    )
+    .with_created_at(intent.created_at())
+    .sign_verifiable(&signer)
+    .unwrap()
+    .expect_verifiable()
+}
+
+fn attach_request() -> SidecarEnsureJournalEntry {
+    pair(SidecarEncryptionMode::MlsRequired)
+}
+fn pair(mode: SidecarEncryptionMode) -> SidecarEnsureJournalEntry {
+    let owner = AccountId::new(
+        arkret_wire::DidCoreId::new("ak:did_core:web:alice.example").unwrap(),
+        arkret_wire::DidCoreId::new("ak:did_core:web:station.example").unwrap(),
+    );
+    let source = RealmId::new("ak:realm:AS8XThowW7JnZc80U10gJh-_lqkA-iSQ-LAvBXj6_9O5").unwrap();
+    let at = "2026-07-08T01:44:38.000Z".parse().unwrap();
+    let create_event = signed(
+        create_intent(
+            &owner,
+            source,
+            TrustDomainId::new("ak:trust_domain:station.example").unwrap(),
+            mode,
+            at,
+        )
+        .unwrap(),
+    );
+    let main_strand_event = signed(main_intent(&create_event, at).unwrap());
+    SidecarEnsureJournalEntry {
+        idempotency_key: arkret_wire::IdempotencyKey::new("sidecar-frozen-fixture").unwrap(),
+        create_event,
+        main_strand_event,
+    }
+}
+
+#[test]
+fn both_modes_bind_one_minimal_main_to_the_final_realm_and_the_same_device() {
+    for mode in [
+        SidecarEncryptionMode::MlsRequired,
+        SidecarEncryptionMode::PlaintextAllowed,
+    ] {
+        let request = pair(mode);
+        let owner = request.create_event.actor_id.as_account_id().unwrap();
+        let method = &request
+            .create_event
+            .producer_proof
+            .as_ref()
+            .unwrap()
+            .verification_method;
+        let source = RealmId::new("ak:realm:AS8XThowW7JnZc80U10gJh-_lqkA-iSQ-LAvBXj6_9O5").unwrap();
+        check_frozen(&request, owner, method, &source, mode).unwrap();
+        let main = &request.main_strand_event;
+        assert_eq!(
+            main.payload["object"]["tracks"],
+            serde_json::json!({"discussion":{"primary":true}})
+        );
+        assert_eq!(main.payload["object"].as_object().unwrap().len(), 5);
+        assert_eq!(
+            main.payload["object"]["realm_id"],
+            serde_json::json!(RealmId::from_event_id(&request.create_event.event_id))
+        );
+        assert!(
+            check_frozen(
+                &request,
+                owner,
+                &DidUrl::new("did:web:alice.example#other").unwrap(),
+                &source,
+                mode
+            )
+            .is_err()
+        );
+        assert!(
+            check_frozen(
+                &request,
+                owner,
+                method,
+                &RealmId::from_event_id(&main.event_id),
+                mode
+            )
+            .is_err()
+        );
+        for (pointer, value) in [
+            ("/tracks/discussion/primary", serde_json::json!(false)),
+            ("/tracks", serde_json::json!({"synthesis":{"primary":true}})),
+            ("/created_at", serde_json::json!("2026-07-08T01:44:39.000Z")),
+            (
+                "/tracks/discussion",
+                serde_json::json!({"primary":true,"enabled":false}),
+            ),
+            (
+                "/tracks/discussion",
+                serde_json::json!({"primary":true,"profile":"discussion"}),
+            ),
+        ] {
+            let mut bad = request.clone();
+            *bad.main_strand_event
+                .payload
+                .get_mut("object")
+                .unwrap()
+                .pointer_mut(pointer)
+                .unwrap() = value;
+            assert!(bad.validate_shape().is_err(), "{pointer}");
+        }
+        let mut explicit = request.clone();
+        explicit
+            .main_strand_event
+            .payload
+            .get_mut("object")
+            .unwrap()["tracks"]["discussion"]["enabled"] = serde_json::json!(true);
+        explicit.validate_shape().unwrap();
+        explicit
+            .main_strand_event
+            .payload
+            .get_mut("object")
+            .unwrap()["metadata"] = serde_json::json!({"title":"Main"});
+        assert!(explicit.validate_shape().is_err());
+    }
+}
+
+fn accepted(
+    request: &arkret_models_collaboration::sidecar_operations::SidecarEnsureJournalEntry,
+) -> SidecarEnsureResponseBody {
+    let committed = |event: &arkret_wire::Event, position: u8| arkret_wire::CommittedEventRef {
+        event_id: event.event_id.clone(),
+        commit_id: arkret_wire::StreamCommitId::from_digest([position + 1; 32]),
+        stream_ref: event.stream_ref().unwrap(),
+        stream_position: u64::from(position),
+    };
+    SidecarEnsureResponseBody::Committed {
+        committed_event_refs: [
+            committed(&request.create_event, 0),
+            committed(&request.main_strand_event, 1),
+        ],
+    }
+}
+
+fn problem(status: u16, code: &str) -> arkret_http_client::Error {
+    arkret_http_client::Error::Api {
+        status,
+        error: Box::new(arkret_wire::Problem::new(code, status, "fixture")),
+        retry_after: None,
+    }
+}
+
+#[tokio::test]
+async fn sidecar_cut_conflict_and_lost_response_replay_the_original_proofs_and_keys() {
+    let request = attach_request();
+    let expected = serde_json::to_vec(&request).unwrap();
+    let calls = RefCell::new(Vec::new());
+    let responses = RefCell::new(VecDeque::from([
+        Err(problem(503, "temporarily_unavailable")),
+        Err(arkret_http_client::Error::Http(
+            "lost accepted response".into(),
+        )),
+        Ok(accepted(&request)),
+    ]));
+    let outcome = replay(
+        &request,
+        || true,
+        |request| {
+            calls
+                .borrow_mut()
+                .push(serde_json::to_vec(request).unwrap());
+            std::future::ready(responses.borrow_mut().pop_front().unwrap())
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        *calls.borrow(),
+        vec![expected.clone(), expected.clone(), expected]
+    );
+    outcome.validate_for_request(&request).unwrap();
+}
+
+#[tokio::test]
+async fn sidecar_replay_stops_on_terminal_problems_and_after_its_bounded_attempts() {
+    for (status, code, expected_calls) in [
+        (403, "forbidden", 1),
+        (409, "failed_precondition", 1),
+        (503, "internal_error", 1),
+        (503, "temporarily_unavailable", 3),
+    ] {
+        let request = attach_request();
+        let calls = Cell::new(0);
+        assert!(
+            replay(
+                &request,
+                || true,
+                |_| {
+                    calls.set(calls.get() + 1);
+                    std::future::ready(Err(problem(status, code)))
+                },
+            )
+            .await
+            .is_err()
+        );
+        assert_eq!(calls.get(), expected_calls);
+    }
+}
+
+#[tokio::test]
+async fn sidecar_replay_stops_before_sending_after_session_replacement() {
+    let request = attach_request();
+    let active = Cell::new(true);
+    let calls = Cell::new(0);
+    assert!(
+        replay(
+            &request,
+            || active.get(),
+            |_| {
+                calls.set(calls.get() + 1);
+                active.set(false);
+                std::future::ready(Err(problem(503, "temporarily_unavailable")))
+            },
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(calls.get(), 1);
+}
