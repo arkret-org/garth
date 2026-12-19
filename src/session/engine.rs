@@ -115,9 +115,9 @@ pub struct SessionGrantState {
     /// was issued/rotated. It is retained by secure persistence and restored
     /// with the grant, but is not consumed by the refresh decision itself.
     #[zeroize(skip)]
-    pub session_public_key: Option<String>,
+    pub session_public_key: String,
     #[zeroize(skip)]
-    pub dpop_jkt: Option<String>,
+    pub dpop_jkt: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[zeroize(skip)]
     pub pending_refresh: Option<PendingSessionGrantRefresh>,
@@ -188,8 +188,8 @@ impl SessionGrantState {
             expires_at: outcome.expires_at,
             audience_id: outcome.audience_id,
             granted_scope: outcome.granted_scope,
-            session_public_key: Some(outcome.session_public_key.into_string()),
-            dpop_jkt: Some(request.session_public_key.thumbprint_sha256()?),
+            session_public_key: outcome.session_public_key.into_string(),
+            dpop_jkt: request.session_public_key.thumbprint_sha256()?,
             pending_refresh: None,
         })
     }
@@ -666,9 +666,7 @@ fn refresh_request(
     if audience != Some(&current.audience_id) {
         return Err(protocol("session refresh audience changed"));
     }
-    if let Some(current_dpop_jkt) = current.dpop_jkt.as_deref()
-        && current_dpop_jkt != expected_dpop_jkt
-    {
+    if current.dpop_jkt != expected_dpop_jkt {
         return Err(protocol("session refresh DPoP key changed"));
     }
 
@@ -781,8 +779,8 @@ fn state_from_issue_outcome(
         expires_at: outcome.expires_at,
         audience_id: audience,
         granted_scope: outcome.granted_scope,
-        session_public_key: Some(session_public_key),
-        dpop_jkt: Some(dpop_jkt),
+        session_public_key,
+        dpop_jkt,
         pending_refresh: None,
     })
 }
@@ -864,8 +862,8 @@ fn state_from_refresh_outcome(
         expires_at: outcome.expires_at,
         audience_id: outcome.audience_id,
         granted_scope: outcome.granted_scope,
-        session_public_key: Some(outcome.session_public_key.into_string()),
-        dpop_jkt: Some(outcome_dpop_jkt),
+        session_public_key: outcome.session_public_key.into_string(),
+        dpop_jkt: outcome_dpop_jkt,
         pending_refresh: None,
     })
 }
@@ -1173,8 +1171,8 @@ pub(super) mod tests {
             expires_at: now() + SignedDuration::from_mins(20),
             audience_id: audience(),
             granted_scope: vec!["ak.self.committed_event.stream.subscribe.v1".to_owned()],
-            session_public_key: Some(session_public_jwk().into_string()),
-            dpop_jkt: Some(session_dpop_jkt()),
+            session_public_key: session_public_jwk().into_string(),
+            dpop_jkt: session_dpop_jkt(),
             pending_refresh: None,
         }
     }
@@ -1305,10 +1303,7 @@ pub(super) mod tests {
                 .login_request(request.clone(), FixedClock(now()))
                 .await
                 .unwrap();
-            assert_eq!(
-                engine.current_state().unwrap().dpop_jkt.as_deref(),
-                Some(session_dpop_jkt().as_str())
-            );
+            assert_eq!(engine.current_state().unwrap().dpop_jkt, session_dpop_jkt());
             let mut invalid = valid;
             invalid.session_public_key = wrong_holder.clone();
             let transport = MockSessionTransport::with_issue_responses(vec![Ok(invalid)]);
@@ -1724,7 +1719,7 @@ pub(super) mod tests {
         assert_eq!(request.audience_id.as_ref(), Some(&audience()));
         let state = engine.current_state().unwrap();
         assert_eq!(state.grant_ref, grant_ref(2));
-        assert_eq!(state.dpop_jkt, Some(session_dpop_jkt()));
+        assert_eq!(state.dpop_jkt, session_dpop_jkt());
     }
 
     #[tokio::test]

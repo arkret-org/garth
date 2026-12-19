@@ -405,15 +405,10 @@ where
             return Ok(());
         }
         if self.state_store.persistence_required() {
-            let mut durable = self
+            let durable = self
                 .state_store
                 .load()?
                 .ok_or(Error::OwnStationSessionChanged)?;
-            // Some host records persist the actual private holder and restore
-            // its JKT without duplicating the optional public-JWK display value.
-            if durable.session_public_key.is_none() {
-                durable.session_public_key = state.session_public_key.clone();
-            }
             if &durable != state {
                 return Err(Error::OwnStationSessionChanged);
             }
@@ -646,8 +641,8 @@ mod tests {
             expires_at: expires,
             audience_id: DidCoreId::new("ak:did_core:webvh:z6mkfixture:service.example").unwrap(),
             granted_scope: vec!["ak.self.committed_event.stream.subscribe.v1".to_owned()],
-            session_public_key: Some(session_public_jwk().into_string()),
-            dpop_jkt: Some(session_dpop_jkt()),
+            session_public_key: session_public_jwk().into_string(),
+            dpop_jkt: session_dpop_jkt(),
             pending_refresh: None,
         }
     }

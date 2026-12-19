@@ -174,7 +174,7 @@ pub async fn resolve_historical_agent_keys(
                 continue 'batches;
             };
             let entry = CachedHistoricalAgentSignerKey {
-                endpoint_auth_bundle: Some(bundle.clone()),
+                endpoint_auth_bundle: bundle.clone(),
                 recipient_account_id: recipient.clone(),
                 stream_ref: selected.stream_ref.clone(),
                 target_ref: selected.target_ref.clone(),
@@ -215,13 +215,8 @@ pub async fn resolve_historical_agent_keys(
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HistoricalAgentEventCandidate {
-    /// Older persisted candidates came from shape-only rows. Missing means
-    /// untrusted and is never used as a signer-key query target.
-    #[serde(default)]
     pub authority_chain_verified: bool,
-    /// Re-index older rows from their authenticated Commit before using them.
-    #[serde(default)]
-    pub committed_at: Option<arkret_canonical::Timestamp>,
+    pub committed_at: arkret_canonical::Timestamp,
     #[serde(default)]
     pub producer_signer_fact_digest: Option<arkret_wire::Hash>,
     pub recipient_account_id: arkret_wire::AccountId,
@@ -238,9 +233,7 @@ pub struct HistoricalAgentEventCandidate {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CachedHistoricalAgentSignerKey {
-    /// Legacy cache records must be re-resolved before use.
-    #[serde(default)]
-    pub endpoint_auth_bundle: Option<arkret_wire::EndpointAuthBundleEntry>,
+    pub endpoint_auth_bundle: arkret_wire::EndpointAuthBundleEntry,
     pub recipient_account_id: arkret_wire::AccountId,
     pub stream_ref: arkret_wire::StreamRef,
     pub target_ref: arkret_wire::CommittedEventRef,
@@ -330,7 +323,7 @@ pub fn historical_key(
     {
         return None;
     }
-    let bundle = entry.endpoint_auth_bundle.as_ref()?;
+    let bundle = &entry.endpoint_auth_bundle;
     let row = SignerKeyResolution::HistoricalResolved {
         selector: query_selector(selector),
         accepted_at: entry.accepted_at,
@@ -479,7 +472,7 @@ pub fn selector_from_candidate(
     }
     let selector = selector_from_committed_event(
         candidate.producer_signer_fact_digest.clone(),
-        candidate.committed_at?,
+        candidate.committed_at,
         event.clone(),
         candidate.target_ref.clone(),
         receiver_id,

@@ -67,9 +67,8 @@ pub struct SendQueueItem {
     pub local_operation_id: Option<String>,
     pub status: SendQueueStatus,
     pub attempts: u32,
-    /// None on old records, whose attempts did not distinguish the host gate from IO.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub transport_started: Option<bool>,
+    /// True once a submission may have reached the transport.
+    pub transport_started: bool,
     pub next_attempt_at_ms: i64,
     pub last_error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -217,7 +216,7 @@ impl SendQueue {
             local_operation_id,
             status: SendQueueStatus::Queued,
             attempts: 0,
-            transport_started: Some(false),
+            transport_started: false,
             next_attempt_at_ms: now.as_millisecond(),
             last_error: None,
             last_problem: None,
@@ -276,7 +275,7 @@ impl SendQueue {
         {
             return;
         }
-        if item.attempts == 0 || item.transport_started == Some(false) {
+        if item.attempts == 0 || !item.transport_started {
             item.status = SendQueueStatus::Withdrawn;
             item.settled_at = Some(now);
         } else {
@@ -628,7 +627,7 @@ where
                     for item in &mut queue.items {
                         if item.status == SendQueueStatus::Queued
                             && item.attempts > 0
-                            && item.transport_started != Some(false)
+                            && item.transport_started
                         {
                             item.status = SendQueueStatus::AwaitingConfirmation;
                         }
@@ -670,7 +669,7 @@ where
                 {
                     return Ok(false);
                 }
-                item.transport_started = Some(true);
+                item.transport_started = true;
                 if readback {
                     item.status = SendQueueStatus::AwaitingConfirmation;
                 }
@@ -1440,7 +1439,7 @@ mod tests {
             .iter_mut()
             .find(|i| i.event_id() == &first.event_id)
             .unwrap()
-            .transport_started = Some(true);
+            .transport_started = true;
         queue.stop_revoked(&first.event_id, now);
         queue.stop_revoked(&unsent.event_id, now);
         queue

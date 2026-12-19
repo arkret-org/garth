@@ -10,12 +10,8 @@ use hkdf::Hkdf;
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 
-/// Magic-bytes prefix burned into every v1 envelope.
-///
-/// The literal is at-rest data, not a name: it is the HKDF `info` string and
-/// the leading AEAD additional-data bytes of every envelope already written to
-/// disk. Renaming it would make every stored checkpoint undecryptable.
-pub const MLS_ENVELOPE_MAGIC: &[u8] = b"inkson-mls-snap-v1";
+/// Domain separator for checkpoint key derivation and authenticated envelope data.
+pub const MLS_ENVELOPE_MAGIC: &[u8] = b"garth-mls-checkpoint-v1";
 
 /// AEAD envelope version. `1` = ChaCha20-Poly1305 AEAD with
 /// `(magic, salt, epoch, recorded_at)` bound into the AAD.
@@ -49,7 +45,7 @@ pub struct MlsLocalCheckpointEnvelope {
     /// ChaCha20-Poly1305 AEAD output: ciphertext followed by the 16-byte tag.
     pub ciphertext_hex: String,
     /// 12-byte ChaCha20-Poly1305 nonce, freshly generated per envelope.
-    pub mac_hex: String,
+    pub nonce_hex: String,
     /// Timestamp at which the checkpoint was taken. Used by "newest envelope
     /// wins" tie-breaking, and bound into the AEAD AAD so a tampered envelope
     /// cannot fake a fresh recording time.
@@ -134,7 +130,7 @@ pub fn encrypt_state(
         group_state_event_id: None,
         salt_hex: hex_encode(salt),
         ciphertext_hex: hex_encode(&ciphertext),
-        mac_hex: hex_encode(nonce.as_slice()),
+        nonce_hex: hex_encode(nonce.as_slice()),
         recorded_at,
         // New-epoch baseline: a freshly minted envelope is assumed to start a
         // new epoch on this device. The reaction path re-checkpoints WITHOUT
@@ -169,7 +165,7 @@ fn decrypt_envelope_aead_v1(
         .ok_or_else(|| EnvelopeError::Malformed("salt is not hex".to_owned()))?;
     let ciphertext = hex_decode(&envelope.ciphertext_hex)
         .ok_or_else(|| EnvelopeError::Malformed("ciphertext is not hex".to_owned()))?;
-    let nonce_bytes = hex_decode(&envelope.mac_hex)
+    let nonce_bytes = hex_decode(&envelope.nonce_hex)
         .ok_or_else(|| EnvelopeError::Malformed("nonce is not hex".to_owned()))?;
     if nonce_bytes.len() != 12 {
         return Err(EnvelopeError::Malformed(format!(
@@ -284,7 +280,7 @@ mod tests {
     const REALM: &str = "ak:realm:A_UALC69_WeDbu3WQ3suidUfmxa1MAW5tIIxjRS1C9yE";
 
     fn fixed_salt() -> Vec<u8> {
-        b"round-28-mls-snapshot-salt-x".to_vec()
+        b"test-mls-checkpoint-salt-001".to_vec()
     }
 
     #[test]
