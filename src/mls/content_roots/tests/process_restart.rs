@@ -64,7 +64,7 @@ async fn salt_intent_survives_process_exit() {
         std::io::stdout().flush().unwrap();
         std::process::exit(73);
     }
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::mls::content_roots::private_key_store_directory();
     let name = std::thread::current().name().unwrap().to_owned();
     let invoke = |step| {
         let output = Command::new(std::env::current_exe().unwrap())

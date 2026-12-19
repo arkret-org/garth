@@ -129,7 +129,7 @@ impl SecureKeyStore for DurableStore {
 
 #[tokio::test]
 async fn frozen_native_packet_survives_real_encrypted_file_cold_reopen_without_fake_ack() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = crate::mls::content_roots::private_key_store_directory();
     let (root, packet, _) = fixture();
     let endpoint = endpoint(&packet);
     {
@@ -193,7 +193,7 @@ async fn frozen_native_packet_survives_real_encrypted_file_cold_reopen_without_f
 #[tokio::test]
 async fn failed_native_ack_commit_preserves_original_intent_then_retries_into_history_only_record()
 {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = crate::mls::content_roots::private_key_store_directory();
     let (root, packet, response) = fixture();
     let endpoint = endpoint(&packet);
     {
@@ -257,7 +257,7 @@ async fn failed_native_ack_commit_preserves_original_intent_then_retries_into_hi
 
 #[tokio::test]
 async fn native_ack_conflicts_leave_the_frozen_intent_and_durable_key_set_unchanged() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = crate::mls::content_roots::private_key_store_directory();
     let (root, packet, response) = fixture();
     let endpoint = endpoint(&packet);
     let store = DurableStore::open(directory.path());
@@ -315,7 +315,7 @@ async fn native_ack_conflicts_leave_the_frozen_intent_and_durable_key_set_unchan
 
 #[tokio::test]
 async fn historical_ack_is_bound_to_original_endpoint_and_is_not_rebound_to_a_new_requester() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = crate::mls::content_roots::private_key_store_directory();
     let (root, packet, response) = fixture();
     let endpoint = endpoint(&packet);
     let store = DurableStore::open(directory.path());
@@ -597,7 +597,7 @@ async fn native_unknown_result_cold_retries_real_https_put_before_any_new_prepar
     duplicate.status = arkret_models_crypto::KeyBackupPutStatus::Duplicate;
     let (server, trace) =
         serve_native_puts(listener, vec![fixture.response.clone(), duplicate], None);
-    let directory = tempfile::tempdir().unwrap();
+    let directory = crate::mls::content_roots::private_key_store_directory();
     let endpoint = endpoint(&fixture.packet);
     {
         let store = DurableStore::open(directory.path());
@@ -707,7 +707,7 @@ async fn native_real_https_late_context_or_signed_wrong_digest_cannot_write_ack_
             None
         };
         let (server, trace) = serve_native_puts(listener, vec![response], retire);
-        let directory = tempfile::tempdir().unwrap();
+        let directory = crate::mls::content_roots::private_key_store_directory();
         let store = DurableStore::open(directory.path());
         let endpoint = endpoint(&fixture.packet);
         let vault = ContentRootVault::new(&store, &fixture.packet.actor_id, &endpoint);

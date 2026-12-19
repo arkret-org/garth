@@ -485,7 +485,7 @@ async fn native_first_publication_uses_signed_current_input_real_https_and_sdk_h
         let resolution = fixture.resolution.clone();
         let keys = fixture.keys.clone();
         let (server, trace) = serve_flow(listener, fixture, bad_nonce);
-        let directory = tempfile::tempdir().unwrap();
+        let directory = crate::mls::content_roots::private_key_store_directory();
         let store = DurableStore::open(directory.path());
         let endpoint = endpoint(&packet);
         let vault = ContentRootVault::new(&store, &packet.actor_id, &endpoint);
@@ -610,7 +610,7 @@ async fn historical_ack_requires_current_cut(change: &str) {
     let authority = fixture.authority.clone();
     let resolution = fixture.resolution.clone();
     let keys = fixture.keys.clone();
-    let directory = tempfile::tempdir().unwrap();
+    let directory = crate::mls::content_roots::private_key_store_directory();
     let endpoint = endpoint(&packet);
     let operation = "stable-business-operation";
     let old_intent = "previous-selected-series-intent";

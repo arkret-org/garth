@@ -63,6 +63,17 @@ pub struct ContentSaltBinding<'a> {
     pub plaintext: &'a [u8],
 }
 
+#[cfg(all(test, not(target_arch = "wasm32")))]
+fn private_key_store_directory() -> tempfile::TempDir {
+    let mut builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        builder.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    builder.tempdir().unwrap()
+}
+
 #[cfg(test)]
 mod tests;
 
