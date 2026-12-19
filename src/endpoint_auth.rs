@@ -451,7 +451,7 @@ fn terminal_subject(entry: &EndpointAuthBundleEntry) -> Result<EndpointSubject> 
 /// replaces the SDK's original-record, historical signature and leaf checks.
 #[cfg(feature = "public-mls-history")]
 pub fn check_roster_prefixes(
-    pages: &[arkret_sdk::MlsSelfRosterAuthorityReadResponseBody],
+    pages: &[arkret_models_kernel::mls_roster_authority::MlsSelfRosterAuthorityReadResponseBody],
     mut read_pins: impl FnMut(&AccountId) -> Result<EndpointAuthPins>,
 ) -> Result<()> {
     let mut histories = std::collections::BTreeMap::new();
@@ -497,7 +497,7 @@ pub async fn verify_claim_endpoints(
         // RFC 9420 ProposalType::add followed by the original KeyPackage.
         let mut proposal = vec![0, 1];
         proposal.extend_from_slice(&bytes);
-        let leaf = arkret_sdk::mls::verify_add_proposal_leaf_at(&proposal, proof.claimed_at)
+        let leaf = arkret_mls::verify_add_proposal_leaf_at(&proposal, proof.claimed_at)
             .map_err(rejected)?;
         if leaf.actor_id != proof.actor_id
             || leaf.leaf_signature_key != proof.leaf_signature_key_base64url
@@ -509,7 +509,7 @@ pub async fn verify_claim_endpoints(
             if now < proof.claimed_at || now >= proof.expires_at {
                 return Err(rejected("MLS claim is not currently valid"));
             }
-            arkret_sdk::mls::verify_add_proposal_leaf_at(&proposal, now).map_err(rejected)?;
+            arkret_mls::verify_add_proposal_leaf_at(&proposal, now).map_err(rejected)?;
         }
         let Some(actor) = proof.actor_id.as_account_id() else {
             if leaf.endpoint_auth_bundle_id.is_some()

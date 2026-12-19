@@ -4,6 +4,7 @@
 import argparse
 import re
 import subprocess
+import tomllib
 from pathlib import Path
 
 
@@ -12,6 +13,11 @@ def main():
     parser.add_argument("--inkson-root", type=Path)
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
+    manifest = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))
+    dependencies = manifest.get("dependencies", {})
+    if any((spec.get("package", name) if isinstance(spec, dict) else name) == "arkret"
+           for name, spec in dependencies.items()):
+        raise SystemExit("Garth must not depend on the Arkret SDK umbrella crate")
     for target, features in [("x86_64-pc-windows-msvc" if __import__("os").name == "nt" else "all", "native"),
                              ("wasm32-unknown-unknown", "wasm")]:
         result = subprocess.run(
@@ -22,7 +28,18 @@ def main():
         forbidden = re.findall(r"^(?:openmls\S*|dioxus\S*|inkson)\s+v\S+", result.stdout, re.M)
         if forbidden:
             raise SystemExit(f"{target}: forbidden production dependencies: {forbidden}")
-        print(f"PASS {target}: production closure has no OpenMLS, Dioxus or Inkson")
+        print(f"PASS {target}: base production closure has no OpenMLS, Dioxus or Inkson")
+        # The explicit public history feature needs the official MLS verifier,
+        # but must not silently reintroduce the broad SDK or a host UI.
+        history = subprocess.run(
+            ["cargo", "tree", "--edges", "normal", "--prefix", "none", "--no-default-features",
+             "--features", f"{features},public-mls-history", "--target", target],
+            cwd=root, text=True, capture_output=True, timeout=1800, check=True,
+        ).stdout
+        unexpected = re.findall(r"^(?:arkret|dioxus\S*|inkson)\s+v\S+", history, re.M)
+        if unexpected or not re.search(r"^arkret-mls\s+v\S+", history, re.M):
+            raise SystemExit(f"{target}: wrong public MLS history closure: {unexpected}")
+        print(f"PASS {target}: public MLS history uses arkret-mls without the SDK umbrella")
     if args.inkson_root:
         host = args.inkson_root
         checks = {
