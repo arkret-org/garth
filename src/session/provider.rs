@@ -626,7 +626,8 @@ mod tests {
                 + SignedDuration::from_hours(2);
         SessionGrantState {
             account_id: AccountId::new(
-                DidCoreId::new("ak:did_core:webvh:z6mkfixture:alice.example").unwrap(),
+                DidCoreId::new("ak:did_core:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG")
+                    .unwrap(),
                 DidCoreId::new("ak:did_core:webvh:z6mkfixture:service.example").unwrap(),
             ),
             // The refresh options below exercise the Agent branch, whose
@@ -720,7 +721,8 @@ mod tests {
             issuer_id: grant_ref(2).issuer_id,
             session_grant_id: grant_ref(2).id,
             account_id: AccountId::new(
-                DidCoreId::new("ak:did_core:webvh:z6mkfixture:alice.example").unwrap(),
+                DidCoreId::new("ak:did_core:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG")
+                    .unwrap(),
                 DidCoreId::new("ak:did_core:webvh:z6mkfixture:service.example").unwrap(),
             ),
             device_id: None,
@@ -750,8 +752,10 @@ mod tests {
             audience_id: audience.clone(),
             issued_at,
             expires_at: issued_at + SignedDuration::from_mins(5),
-            verification_method: DidUrl::new("did:webvh:z6mkfixture:agent.example#runtime-key-1")
-                .unwrap(),
+            verification_method: DidUrl::new(
+                "did:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG#runtime-key-1",
+            )
+            .unwrap(),
         }
         .attach_signature(
             Base64UrlString::new(arkret_canonical::base64url_encode([0_u8; 64])).unwrap(),
@@ -761,8 +765,10 @@ mod tests {
             request: Some(SessionGrantRefreshRequestBody::Agent(
                 AgentSessionGrantRefreshRequestBody {
                     audience_id: Some(audience),
-                    principal_id: DidCoreId::new("ak:did_core:webvh:z6mkfixture:alice.example")
-                        .unwrap(),
+                    principal_id: DidCoreId::new(
+                        "ak:did_core:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG",
+                    )
+                    .unwrap(),
                     agent_key_authorization_ref: arkret_wire::EventId::from_digest(
                         arkret_canonical::DigestSuite::Sha256,
                         [2; 32],

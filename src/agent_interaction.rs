@@ -131,7 +131,10 @@ mod tests {
     fn exact_read_binds_complete_account_generation_and_independent_head() {
         let realm = crate::test_fixtures::realm_id();
         let agent = AccountId::new(
-            arkret_wire::DidCoreId::new("ak:did_core:web:agent.example").unwrap(),
+            arkret_wire::DidCoreId::new(
+                "ak:did_core:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG",
+            )
+            .unwrap(),
             arkret_wire::DidCoreId::new("ak:did_core:web:station.example").unwrap(),
         );
         let selector = AgentInteractionExactCurrentSelector::new(agent);

@@ -60,7 +60,7 @@ mod tests {
     use super::*;
 
     fn principal_id() -> DidCoreId {
-        DidCoreId::new("ak:did_core:webvh:z6mkfixture:alice.example").unwrap()
+        DidCoreId::new("ak:did_core:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG").unwrap()
     }
 
     fn expires_at() -> Timestamp {
@@ -90,8 +90,10 @@ mod tests {
                 canonical_target_uri:
                     "https://authority.example/_arkret/gate/account/session-grants".into(),
             },
-            verification_method: DidUrl::new("did:webvh:z6mkfixture:agent.example#runtime-key-1")
-                .unwrap(),
+            verification_method: DidUrl::new(
+                "did:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG#runtime-key-1",
+            )
+            .unwrap(),
             challenge: "AAECAwQFBgcICQoLDA0ODw".to_owned(),
             audience_id: DidCoreId::new("ak:did_core:webvh:z6mkfixture:service.example").unwrap(),
             issued_at: expires_at() - jiff::SignedDuration::from_mins(5),

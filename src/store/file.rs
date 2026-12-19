@@ -443,7 +443,9 @@ mod inbox_tests {
     use super::*;
 
     fn scope() -> CursorScope {
-        let principal = DidCoreId::new("ak:did_core:web:agent.example").unwrap();
+        let principal =
+            DidCoreId::new("ak:did_core:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG")
+                .unwrap();
         let station = DidCoreId::new("ak:did_core:web:station.example").unwrap();
         CursorScope::Account {
             service_id: Some(station.clone()),
@@ -680,13 +682,17 @@ mod inbox_tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("agent.json");
         let actor_id = ActorId::account(AccountId::new(
-            DidCoreId::new("ak:did_core:web:agent.example").unwrap(),
+            DidCoreId::new("ak:did_core:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG")
+                .unwrap(),
             DidCoreId::new("ak:did_core:web:station.example").unwrap(),
         ));
         let scope = CursorScope::AgentDeliveries {
             service_id: Some(DidCoreId::new("ak:did_core:web:station.example").unwrap()),
             actor_id,
-            verification_method: arkret_wire::DidUrl::new("did:web:agent.example#runtime").unwrap(),
+            verification_method: arkret_wire::DidUrl::new(
+                "did:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG#runtime",
+            )
+            .unwrap(),
             authorization_event_ref: EventId::from_digest(
                 arkret_canonical::DigestSuite::Sha256,
                 [1; 32],

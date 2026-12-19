@@ -1007,8 +1007,12 @@ pub(super) mod tests {
         arkret_wire::EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [2; 32])
     }
 
-    fn principal_id() -> DidCoreId {
+    fn human_principal_id() -> DidCoreId {
         DidCoreId::new("ak:did_core:webvh:z6mkfixture:alice.example").unwrap()
+    }
+
+    fn principal_id() -> DidCoreId {
+        DidCoreId::new("ak:did_core:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG").unwrap()
     }
 
     fn other_principal_id() -> DidCoreId {
@@ -1074,8 +1078,10 @@ pub(super) mod tests {
                 canonical_target_uri:
                     "https://authority.example/_arkret/gate/account/session-grants".into(),
             },
-            verification_method: DidUrl::new("did:webvh:z6mkfixture:agent.example#runtime-key-1")
-                .unwrap(),
+            verification_method: DidUrl::new(
+                "did:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG#runtime-key-1",
+            )
+            .unwrap(),
             challenge: "AAECAwQFBgcICQoLDA0ODw".to_owned(),
             audience_id: audience(),
             issued_at: now(),
@@ -1098,14 +1104,14 @@ pub(super) mod tests {
             request_id: request_id.clone(),
             account_subject: digest.clone(),
             account_handoff_grant_digest: digest,
-            account_id: AccountId::new(principal_id(), audience()),
+            account_id: AccountId::new(human_principal_id(), audience()),
             device_id: device_id(),
             audience_id: audience(),
             holder_jkt: session_dpop_jkt(),
             session_intent_digest:
                 arkret_models_kernel::session_grants::human_session_grant_intent_digest(
                     &request_id,
-                    &principal_id(),
+                    &human_principal_id(),
                     &device_id(),
                     &audience(),
                     &session_dpop_jkt(),
@@ -1201,14 +1207,19 @@ pub(super) mod tests {
                     &principal_id(),
                     &agent_key_authorization_ref(),
                     &audience(),
-                    &DidUrl::new("did:webvh:z6mkfixture:agent.example#runtime-key-1").unwrap(),
+                    &DidUrl::new(
+                        "did:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG#runtime-key-1",
+                    )
+                    .unwrap(),
                 )
                 .unwrap(),
             audience_id: audience(),
             issued_at: now(),
             expires_at: now() + SignedDuration::from_mins(5),
-            verification_method: DidUrl::new("did:webvh:z6mkfixture:agent.example#runtime-key-1")
-                .unwrap(),
+            verification_method: DidUrl::new(
+                "did:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG#runtime-key-1",
+            )
+            .unwrap(),
         }
         .attach_signature(
             Base64UrlString::new(arkret_canonical::base64url_encode([0_u8; 64])).unwrap(),
@@ -1294,11 +1305,15 @@ pub(super) mod tests {
             .unwrap(),
         )
         .unwrap();
-        for (request, device) in [
-            (agent.clone(), None),
-            (human_issue_request(), Some(device_id())),
+        for (request, principal, device) in [
+            (agent.clone(), principal_id(), None),
+            (
+                human_issue_request(),
+                human_principal_id(),
+                Some(device_id()),
+            ),
         ] {
-            let valid = issue_outcome("bound-holder", grant_ref(91), principal_id(), device);
+            let valid = issue_outcome("bound-holder", grant_ref(91), principal, device);
             let transport = MockSessionTransport::with_issue_responses(vec![Ok(valid.clone())]);
             let engine = SessionEngine::new(transport);
             engine
@@ -1555,7 +1570,7 @@ pub(super) mod tests {
         let wire = serde_json::json!({
             "credential_class": "recovery_session",
             "request_id": "ak:request:01970000-0000-7000-8000-000000000021",
-            "principal_id": principal_id(),
+            "principal_id": human_principal_id(),
             "device_id": device_id(),
             "audience_id": audience(),
         });
@@ -1566,7 +1581,7 @@ pub(super) mod tests {
             issue_outcome(
                 "grant-recovery",
                 grant_ref(11),
-                principal_id(),
+                human_principal_id(),
                 Some(device_id()),
             ),
             now(),

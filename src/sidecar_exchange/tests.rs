@@ -47,7 +47,7 @@ fn exchange() -> Exchange {
                 "realm_id":arkret_wire::RealmId::from_event_id(&id(9)),"exchange_id":"fold-exchange-0000000001",
                 "source_track_ref":{"realm_id":arkret_wire::RealmId::from_event_id(&id(8)),"strand_id":arkret_wire::StrandId::from_event_id(&id(10)),"track_name":"discussion"},
                 "source_hlc":"0198ff000000-0001-0a0b0c0d","client_order_key":"order-1",
-                "addressed_agent_ids":["ak:did_core:web:agent.example"],"coordinator_agent_id":"ak:did_core:web:agent.example",
+                "addressed_agent_ids":["ak:did_core:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG"],"coordinator_agent_id":"ak:did_core:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG",
                 "coordinator_assignment_event_id":id(1),"participating_agent_ids":[],"private_request_event_id":id(1),
                 "user_facing_response_event_ids":[],"status":"delivered",
                 "folded_checkpoint":{"event_ids":[id(1)],"event_set_digest":format!("sha256:{}","0".repeat(64)),"max_hlc":"0198ff000000-0001-0a0b0c0d"},
@@ -89,7 +89,7 @@ fn close(exchange: &Exchange) -> SidecarExchangeControl {
 #[test]
 fn response_completion_waits_for_a_durable_controller_close() {
     let mut exchange = exchange();
-    let actor = account_actor("did:web:agent.example");
+    let actor = account_actor("did:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG");
     let mut response = binding(SidecarExchangeRole::UserFacingResponse);
     response.completes_exchange = Some(true);
     response.coordinator_assignment_event_id = Some(id(1));
@@ -126,7 +126,7 @@ fn response_completion_waits_for_a_durable_controller_close() {
 #[test]
 fn internal_and_uncovered_response_never_become_user_facing_echoes() {
     let mut exchange = exchange();
-    let actor = account_actor("did:web:agent.example");
+    let actor = account_actor("did:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG");
     accept_response(
         &mut exchange,
         &event(2, actor.clone(), &[]),
@@ -186,7 +186,11 @@ fn invalid_basis_and_stale_assignment_have_no_projection_effect() {
     response.coordinator_assignment_event_id = Some(id(7));
     accept_response(
         &mut exchange,
-        &event(2, account_actor("did:web:agent.example"), &[id(1)]),
+        &event(
+            2,
+            account_actor("did:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG"),
+            &[id(1)],
+        ),
         &response,
     )
     .unwrap();
@@ -279,7 +283,7 @@ fn controller_request_and_runtime_reply_share_one_binding_and_assignment() {
     let gate = |event: &str, actor: &arkret_wire::ActorId, recipient: &str| {
         gate_inbound_request_binding(&inbound, event, actor, owner, recipient)
     };
-    let agent = account_actor("did:web:agent.example");
+    let agent = account_actor("did:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG");
     assert_eq!(
         gate("not-an-event", &controller, principal),
         SidecarRequestGate::NotARequest

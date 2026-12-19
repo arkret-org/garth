@@ -3988,7 +3988,10 @@ pub(crate) mod tests {
             realm_id: realm_id.clone(),
         };
         let agent = arkret_wire::AccountId::new(
-            arkret_wire::DidCoreId::new("ak:did_core:web:agent.example").unwrap(),
+            arkret_wire::DidCoreId::new(
+                "ak:did_core:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG",
+            )
+            .unwrap(),
             event.actor_id.as_account_id().unwrap().station_id.clone(),
         );
         for failure in [
