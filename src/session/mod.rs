@@ -1,3 +1,4 @@
+mod coordinator;
 pub mod dpop;
 pub mod engine;
 pub mod login;
@@ -5,6 +6,9 @@ mod provider;
 pub mod refresh;
 mod store;
 
+pub use coordinator::{
+    CurrentSessionRefresh, LocalRefreshFuture, SessionCoordinator, SessionTransition,
+};
 pub use engine::{
     BoxSessionFuture, PendingSessionGrantRefresh, REFRESH_SUCCESS_COOLDOWN_SECS, SessionEngine,
     SessionGrantState, SessionGrantTransport, SessionRefreshOptions,

@@ -8,63 +8,89 @@ import tomllib
 from pathlib import Path
 
 
+def forbidden(name):
+    return name == "arkret" or name.startswith(("glory", "sapid", "dioxus", "inkson"))
+
+
+def check_manifest(manifest):
+    # Check optional and platform-specific declarations even when inactive.
+    shared = manifest.get("workspace", {}).get("dependencies", {})
+    for table in [manifest, *manifest.get("target", {}).values()]:
+        for alias, spec in table.get("dependencies", {}).items():
+            if isinstance(spec, dict) and spec.get("workspace"):
+                spec = shared[alias]
+            name = spec.get("package", alias) if isinstance(spec, dict) else alias
+            if forbidden(name):
+                raise SystemExit(f"Forbidden Garth dependency: {alias} ({name})")
+
+
+def check_tree(output, target, history):
+    packages = set(re.findall(r"^([\w-]+) v\S+", output, re.M))
+    if "garth" not in packages:
+        raise SystemExit(f"{target}: missing Garth root in Cargo tree")
+    unexpected = sorted(name for name in packages if forbidden(name)
+                        or (not history and name.startswith("openmls")))
+    if unexpected:
+        raise SystemExit(f"{target}: forbidden production dependencies: {unexpected}")
+    if history and "arkret-mls" not in packages:
+        raise SystemExit(f"{target}: missing public MLS history verifier")
+
+
+def check_host(host):
+    checks = {
+        "src/call_media_lease.rs": r"\bstatic\s+(?:mut\s+)?LIVE\b|\bstruct\s+LiveLease\b",
+        "src/runtime/session.rs": r"\bstruct\s+SessionCoordinatorState\b|\bfn\s+(?:invalidate_if_generation|refresh)\s*\(",
+        "src/transport/media.rs": r"\bfn\s+(?:capture_key|active_capture_segments|capture_segment_is_stopped|call_capture_source)\s*\(",
+        "src/views/call/projection.rs": r"\b(?:CallRecordingArtifactCurrentValue|CallTranscriptArtifactCurrentValue)\b",
+        "src/views/call/media.rs": r"call_media_lease::current\s*\(",
+        "src/event_submit.rs": r"(?:dioxus|glory|sapid)::|crate::app::|fn from_current_session|fn event_submission",
+        "src/event_submit/metadata.rs": r"crate::views::",
+        "src/identity/metadata.rs": r"crate::views::",
+        "src/state/projection/sync.rs": r"crate::views::",
+        "src/signal_receive_engine.rs": r"crate::views::",
+        "src/mls/runtime/artifact_consumer.rs": r"enum MlsInstallOutcome",
+    }
+    for relative, pattern in checks.items():
+        if re.search(pattern, (host / relative).read_text(encoding="utf-8")):
+            raise SystemExit(f"host layering regression: {relative}")
+    required = {
+        "src/call_media_lease.rs": "garth::call_media_lease",
+        "src/runtime/session.rs": "garth::session::SessionCoordinator",
+        "src/transport/media.rs": "garth::call_capture",
+        "src/views/call/projection.rs": "garth::call_capture::artifact_status",
+        "src/views/call/media.rs": "call_media_lease::current_bound",
+        "src/event_submit.rs": "garth::event_authoring::EventAuthoringSession",
+        "src/mls/runtime/artifact_consumer.rs": "garth::mls::checkpoint_port::install_checkpoint",
+        "src/realm_events_engine.rs": "garth::current_ingest::",
+        "src/state/realm_membership.rs": "garth::mls::membership::admission_joined_members",
+    }
+    for relative, needle in required.items():
+        source = (host / relative).read_text(encoding="utf-8")
+        if needle not in re.sub(r"//.*", "", source):
+            raise SystemExit(f"shared engine is disconnected: {relative}")
+    if (host / "src/mls/accepted_artifact.rs").exists():
+        raise SystemExit("host retains a second accepted-artifact parser")
+    print("PASS Inkson: shared engines are connected and host/UI reverse dependencies are absent")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--inkson-root", type=Path)
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
-    manifest = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))
-    dependencies = manifest.get("dependencies", {})
-    if any((spec.get("package", name) if isinstance(spec, dict) else name) == "arkret"
-           for name, spec in dependencies.items()):
-        raise SystemExit("Garth must not depend on the Arkret SDK umbrella crate")
-    for target, features in [("x86_64-pc-windows-msvc" if __import__("os").name == "nt" else "all", "native"),
-                             ("wasm32-unknown-unknown", "wasm")]:
-        result = subprocess.run(
-            ["cargo", "tree", "--edges", "normal", "--prefix", "none", "--no-default-features",
-             "--features", features, "--target", target],
-            cwd=root, text=True, capture_output=True, timeout=1800, check=True,
-        )
-        forbidden = re.findall(r"^(?:openmls\S*|dioxus\S*|inkson)\s+v\S+", result.stdout, re.M)
-        if forbidden:
-            raise SystemExit(f"{target}: forbidden production dependencies: {forbidden}")
-        print(f"PASS {target}: base production closure has no OpenMLS, Dioxus or Inkson")
-        # The explicit public history feature needs the official MLS verifier,
-        # but must not silently reintroduce the broad SDK or a host UI.
-        history = subprocess.run(
-            ["cargo", "tree", "--edges", "normal", "--prefix", "none", "--no-default-features",
-             "--features", f"{features},public-mls-history", "--target", target],
-            cwd=root, text=True, capture_output=True, timeout=1800, check=True,
-        ).stdout
-        unexpected = re.findall(r"^(?:arkret|dioxus\S*|inkson)\s+v\S+", history, re.M)
-        if unexpected or not re.search(r"^arkret-mls\s+v\S+", history, re.M):
-            raise SystemExit(f"{target}: wrong public MLS history closure: {unexpected}")
-        print(f"PASS {target}: public MLS history uses arkret-mls without the SDK umbrella")
+    check_manifest(tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8")))
     if args.inkson_root:
-        host = args.inkson_root
-        checks = {
-            "src/event_submit.rs": r"dioxus::|crate::app::|fn from_current_session|fn event_submission",
-            "src/event_submit/metadata.rs": r"crate::views::",
-            "src/identity/metadata.rs": r"crate::views::",
-            "src/state/projection/sync.rs": r"crate::views::",
-            "src/signal_receive_engine.rs": r"crate::views::",
-            "src/mls/runtime/artifact_consumer.rs": r"enum MlsInstallOutcome",
-        }
-        for relative, pattern in checks.items():
-            if re.search(pattern, (host / relative).read_text(encoding="utf-8")):
-                raise SystemExit(f"host layering regression: {relative}")
-        required = {
-            "src/event_submit.rs": "garth::event_authoring::EventAuthoringSession",
-            "src/mls/runtime/artifact_consumer.rs": "garth::mls::checkpoint_port::install_checkpoint",
-            "src/realm_events_engine.rs": "garth::current_ingest::",
-            "src/state/realm_membership.rs": "garth::mls::membership::admission_joined_members",
-        }
-        for relative, needle in required.items():
-            if needle not in (host / relative).read_text(encoding="utf-8"):
-                raise SystemExit(f"shared engine is disconnected: {relative}")
-        if (host / "src/mls/accepted_artifact.rs").exists():
-            raise SystemExit("host retains a second accepted-artifact parser")
-        print("PASS Inkson: shared engines are connected and host/UI reverse dependencies are absent")
+        check_host(args.inkson_root)
+    for target, feature in [("all", "native"), ("wasm32-unknown-unknown", "wasm")]:
+        for history in (False, True):
+            features = f"{feature},public-mls-history" if history else feature
+            tree = subprocess.run(
+                ["cargo", "tree", "--color", "never", "--edges", "normal", "--prefix", "none",
+                 "--no-default-features", "--features", features, "--target", target],
+                cwd=root, text=True, stdout=subprocess.PIPE, timeout=1800, check=True,
+            )
+            check_tree(tree.stdout, target, history)
+            print(f"PASS Garth production dependencies: {target} / {features}")
 
 
 if __name__ == "__main__":

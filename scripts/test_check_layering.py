@@ -1,0 +1,56 @@
+"""Negative cases for production layering, independent of Cargo and the host checkout."""
+
+import tomllib
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from check_layering import check_host, check_manifest, check_tree
+
+
+class LayeringTests(unittest.TestCase):
+    def test_optional_and_inherited_target_aliases(self):
+        for package in ("arkret", "glory-web", "sapid", "dioxus", "inkson"):
+            with self.subTest(package=package):
+                manifest = tomllib.loads(f"""
+                    [workspace.dependencies]
+                    ui = {{ package = "{package}", version = "1" }}
+                    [target.'cfg(windows)'.dependencies]
+                    ui = {{ workspace = true, optional = true }}
+                """)
+                with self.assertRaisesRegex(SystemExit, package):
+                    check_manifest(manifest)
+
+    def test_development_dependencies_are_outside_production(self):
+        check_manifest({"dev-dependencies": {"arkret": "1"}, "dependencies": {"arkret-wire": "1"}})
+
+    def test_normal_closure_rejects_transitive_host_or_umbrella(self):
+        for history in (False, True):
+            for package in ("arkret", "glory", "sapid", "dioxus-core", "inkson"):
+                with self.subTest(history=history, package=package):
+                    tree = f"garth v1\narkret-mls v1\n{package} v1 (vendor) (*)"
+                    with self.assertRaisesRegex(SystemExit, package):
+                        check_tree(tree, "all", history)
+
+    def test_verifier_only_in_history_profile(self):
+        tree = "garth v1\narkret-wire v1"
+        check_tree(tree, "all", False)
+        with self.assertRaisesRegex(SystemExit, "missing public"):
+            check_tree(tree, "all", True)
+        with self.assertRaisesRegex(SystemExit, "openmls"):
+            check_tree(tree + "\nopenmls v1", "all", False)
+        check_tree(tree + "\narkret-mls v1\nopenmls v1", "all", True)
+
+    def test_invalid_tree_cannot_pass_silently(self):
+        with self.assertRaisesRegex(SystemExit, "missing Garth"):
+            check_tree("", "all", False)
+
+    def test_lease_adapter_cannot_retain_global_state_or_disconnect(self):
+        for source in ("use garth::call_media_lease; static LIVE: Mutex<Vec<_>>;", "// garth::call_media_lease"):
+            with self.subTest(source=source), patch.object(Path, "read_text", return_value=source):
+                with self.assertRaisesRegex(SystemExit, "call_media_lease.rs"):
+                    check_host(Path("inkson"))
+
+
+if __name__ == "__main__":
+    unittest.main()
