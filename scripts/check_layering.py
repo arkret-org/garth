@@ -57,9 +57,9 @@ def check_host(host):
     }
     checks["src/views/agents/model.rs"] = r"\bfn\s+(?:requested_scope_for_presets|service_actions_for_presets|content_actions_for_presets)\b"
     checks["src/views/agents/admin/model.rs"] = r"\bfn\s+requested_scope_matches_\w+|\.requested_scope\b"
-    for module in ("admin.rs", "admin/controller.rs", "admin/key_auth.rs"):
+    for module in ("admin.rs", "admin/controller.rs", "admin/key_auth.rs", "admin/confirmation.rs"):
         checks["src/views/agents/" + module] = (
-            r"\b(?:build_agent_key_(?:authorize|revoke)_intent|verify_agent_runtime_key_claim)\b"
+            r"\b(?:build_agent_key_(?:authorize|revoke)_intent|verify_agent_runtime_key_claim|EndpointCapabilityCandidateProof|issuer_signing_input)\b"
             r"|\b(?:AgentKeyAuthorizePayload|AgentKeyRevokePayload|EndpointAgentCandidate|AgentKeySupersession)\s*\{"
             r"|\bagent_key_scope\s*:\s*\w+\.requested_scope\b"
         )
@@ -88,8 +88,15 @@ def check_host(host):
         "src/views/agents/admin/controller.rs": (
             "garth::agent_runtime::controller_view(",
             "garth::agent_runtime::refresh_reviewed_state(",
-            "garth::agent_runtime::authorize_runtime_key(",
+            "garth::agent_runtime::ReviewedRuntimeKey",
+            ".proof_for_issuance(",
+            "reviewed.finish(",
             "garth::agent_runtime::revoke_runtime_key(",
+        ),
+        "src/views/agents/admin/confirmation.rs": (
+            "garth::agent_runtime::",
+            "pending.request(",
+            ".review_response(",
         ),
         "src/views/agents/admin/key_auth.rs": "garth::agent_runtime::prepare_reconfirmation(",
     }

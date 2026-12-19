@@ -226,10 +226,16 @@ For owned Agent keys, collect an explicit set of permissions for each new
 key. Expand the selection with `agent_scope::requested_scope_for_presets`.
 Pass the selected scope, authenticated controller, current KeyState and time
 to `agent_runtime::verify_imported_agent_claim`. The host supplies the device
-proposal for `runtime_subject`. Export only the exchange returned by
-`VerifiedAgentKeyClaim::candidate`. After device issuance, submit the intent
-from `authorize_runtime_key` with the original claim through the durable
-authoring path. Recheck the active session before signing or publishing.
+proposal for `runtime_subject`. Retain the `PendingRuntimeKey` returned by
+`VerifiedAgentKeyClaim::candidate` and export only its `request()`. Discard
+the pending exchange and its response whenever the selection or session changes.
+
+Enable confirmation only after `PendingRuntimeKey::review_response` succeeds.
+On confirmation, refresh the reviewed Station state with `refresh_reviewed_state`
+and call `ReviewedRuntimeKey::proof_for_issuance` before asking the device
+to countersign. Recheck the active session before signing or publishing.
+Pass the issued certificate to `ReviewedRuntimeKey::finish` and submit the
+resulting intent with the original claim through the durable authoring path.
 
 Use `runtime_scope` for the current signed ceiling. Membership, grants and
 participation still govern actual access. The birth request cannot restore

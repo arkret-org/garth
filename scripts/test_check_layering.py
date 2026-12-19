@@ -80,6 +80,8 @@ class LayeringTests(unittest.TestCase):
             ("admin/model.rs", "let scope = &state.requested_scope;"),
             ("model.rs", "fn requested_scope_for_presets() {}"),
             ("admin.rs", "let exchange = EndpointAgentCandidate {"),
+            ("admin/confirmation.rs", "let proof: EndpointCapabilityCandidateProof = parse(raw);"),
+            ("admin/controller.rs", "proof.issuer_signing_input(&proposal, now)?;"),
         ):
             def read(path, **kwargs):
                 return source if path.as_posix().endswith("/views/agents/" + module) else ""
