@@ -1,18 +1,41 @@
-//! Playback of an independent media Service recording from accepted history.
+//! Playback of independent media Service captures from accepted history.
 use arkret_canonical::Timestamp;
 use arkret_event_draft::EventPayloadExt;
 use arkret_models_collaboration::events_payloads::call::CaptureProducer;
+use arkret_models_crypto::RecordingCaptureKind;
 use arkret_models_kernel::authority_commit::CallServiceHistoricalSignerFact;
 use arkret_signatures::{EventProofBuilder, PublicKeyMaterial};
 use arkret_wire::{ActorId, CommittedEventFullView};
 use zeroize::Zeroizing;
 
-use super::{decrypt_authorized_recording_with_dek, rejected};
+use super::{
+    decrypt_authorized_recording_with_dek, decrypt_authorized_transcript_with_dek, rejected,
+};
 use crate::Result;
 
 /// Use only originals disclosed together by this Device session. The caller
 /// holds the current disclosure cut and supplies the exact recovered segment.
 pub fn open_disclosed_service_recording(
+    pages: &[crate::own_station_results::OwnStationScanPage],
+    history: [&CommittedEventFullView; 3],
+    ciphertext: &[u8],
+    now: Timestamp,
+    authorize_key: impl FnOnce() -> Result<Zeroizing<[u8; 32]>>,
+) -> Result<Zeroizing<Vec<u8>>> {
+    open_disclosed_service_capture(
+        RecordingCaptureKind::Recording,
+        pages,
+        history,
+        ciphertext,
+        now,
+        authorize_key,
+    )
+}
+
+/// Open only the specified accepted capture purpose from the same Device's
+/// disclosed source chain. Recording and transcript use independent DEKs.
+pub fn open_disclosed_service_capture(
+    kind: RecordingCaptureKind,
     pages: &[crate::own_station_results::OwnStationScanPage],
     history: [&CommittedEventFullView; 3],
     ciphertext: &[u8],
@@ -36,7 +59,8 @@ pub fn open_disclosed_service_recording(
         }
         Err(absent())
     };
-    open_service_recording(
+    open_service_capture(
+        kind,
         history,
         |ready| {
             page_for(ready)?
@@ -65,12 +89,35 @@ pub fn open_service_recording(
     resolve_fact: impl FnOnce(&CommittedEventFullView) -> Result<CallServiceHistoricalSignerFact>,
     ciphertext: &[u8],
     now: Timestamp,
+    verify_accepted: impl FnMut(&CommittedEventFullView) -> Result<PublicKeyMaterial>,
+    authorize_key: impl FnOnce([&CommittedEventFullView; 3]) -> Result<Zeroizing<[u8; 32]>>,
+) -> Result<Zeroizing<Vec<u8>>> {
+    open_service_capture(
+        RecordingCaptureKind::Recording,
+        history,
+        resolve_fact,
+        ciphertext,
+        now,
+        verify_accepted,
+        authorize_key,
+    )
+}
+
+fn open_service_capture(
+    kind: RecordingCaptureKind,
+    history: [&CommittedEventFullView; 3],
+    resolve_fact: impl FnOnce(&CommittedEventFullView) -> Result<CallServiceHistoricalSignerFact>,
+    ciphertext: &[u8],
+    now: Timestamp,
     mut verify_accepted: impl FnMut(&CommittedEventFullView) -> Result<PublicKeyMaterial>,
     authorize_key: impl FnOnce([&CommittedEventFullView; 3]) -> Result<Zeroizing<[u8; 32]>>,
 ) -> Result<Zeroizing<Vec<u8>>> {
     let [start, stop, ready] = history;
     let invalid = || rejected("service recording history or signature mismatch");
     let opening = start.event.as_call_recording_start().map_err(rejected)?;
+    if opening.capture_kind != kind {
+        return Err(invalid());
+    }
     let CaptureProducer::MediaService { service_id } = &opening.capture_producer else {
         return Err(invalid());
     };
@@ -148,14 +195,24 @@ pub fn open_service_recording(
         .map_err(rejected)?;
     }
     let key = authorize_key(history)?;
-    decrypt_authorized_recording_with_dek(
-        &key,
-        &start.event,
-        &stop.event,
-        &ready.event,
-        ciphertext,
-        now,
-    )
+    match kind {
+        RecordingCaptureKind::Recording => decrypt_authorized_recording_with_dek(
+            &key,
+            &start.event,
+            &stop.event,
+            &ready.event,
+            ciphertext,
+            now,
+        ),
+        RecordingCaptureKind::Transcript => decrypt_authorized_transcript_with_dek(
+            &key,
+            &start.event,
+            &stop.event,
+            &ready.event,
+            ciphertext,
+            now,
+        ),
+    }
 }
 
 #[cfg(test)]
