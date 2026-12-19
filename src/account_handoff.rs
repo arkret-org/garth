@@ -597,12 +597,6 @@ pub fn identity_creation_register_request(
     let validated =
         arkret_identity::validate_principal_registration_anchor(principal_registration_anchor)
             .map_err(|error| protocol(error.to_string()))?;
-    let did_operation = match principal_registration_anchor {
-        PrincipalRegistrationAnchor::WebvhRegistration {
-            registration_did_operation,
-            ..
-        } => registration_did_operation.as_ref(),
-    };
     if initial_session.audience_id != context.audience_id
         || initial_session.session_public_key.thumbprint_sha256()? != context.dpop_jkt
     {
@@ -611,8 +605,8 @@ pub fn identity_creation_register_request(
         ));
     }
     let registration_did_evidence_draft =
-        arkret_signatures::webvh::sign_registration_did_evidence_draft(
-            did_operation,
+        arkret_signatures::webvh::sign_verified_registration_did_evidence_draft(
+            &validated,
             context.evidence_created_at,
             root_seed,
         )
@@ -711,6 +705,12 @@ mod tests {
     use super::*;
 
     fn webvh_anchor() -> PrincipalRegistrationAnchor {
+        anchor_with_policy(None)
+    }
+
+    fn anchor_with_policy(
+        witness_policy: Option<&arkret_models_identity::DidWebvhWitnessPolicy>,
+    ) -> PrincipalRegistrationAnchor {
         let next_root_public_key_multibase = arkret_canonical::ed25519_pubkey_to_did_key_multibase(
             ed25519_dalek::SigningKey::from_bytes(&[8; 32])
                 .verifying_key()
@@ -728,7 +728,7 @@ mod tests {
                 ),
                 root_seed: &[7; 32],
                 next_root_public_key_multibase: &next_root_public_key_multibase,
-                witness_policy: None,
+                witness_policy,
             },
         )
         .unwrap();
@@ -743,6 +743,53 @@ mod tests {
             .try_into()
             .unwrap(),
         }
+    }
+
+    #[test]
+    fn registration_draft_pins_the_actual_inception_approver_and_records() {
+        let witness = |seed: u8| {
+            format!(
+                "did:key:{}",
+                arkret_canonical::ed25519_pubkey_to_did_key_multibase(
+                    ed25519_dalek::SigningKey::from_bytes(&[seed; 32])
+                        .verifying_key()
+                        .as_bytes()
+                )
+            )
+        };
+        let policy = arkret_models_identity::DidWebvhWitnessPolicy {
+            threshold: 1,
+            witnesses: vec![witness(9), witness(10)],
+        };
+        let mut anchor = anchor_with_policy(Some(&policy));
+        assert!(arkret_identity::validate_principal_registration_anchor(&anchor).is_err());
+        let PrincipalRegistrationAnchor::WebvhRegistration {
+            log_entries,
+            witness_records,
+            ..
+        } = &mut anchor
+        else {
+            unreachable!()
+        };
+        let entry = serde_json::to_value(&log_entries[0]).unwrap();
+        let version = entry["versionId"].as_str().unwrap();
+        let proof = arkret_signatures::webvh::sign_did_webvh_witness_proof(version, &[10; 32]);
+        witness_records.push(
+            serde_json::from_value(serde_json::json!({"versionId": version, "proof": [proof]}))
+                .unwrap(),
+        );
+        let digest = arkret_canonical::canonical::canonical_sha256(&witness_records).unwrap();
+        let validated = arkret_identity::validate_principal_registration_anchor(&anchor).unwrap();
+        let draft = arkret_signatures::webvh::sign_verified_registration_did_evidence_draft(
+            &validated,
+            arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now()),
+            &[7; 32],
+        )
+        .unwrap();
+        let method = &draft.method_evidence.method_proofs[0];
+        assert_eq!(method.witness_proofs_digest.as_str(), digest);
+        assert_eq!(method.witnesses.len(), 1);
+        assert_eq!(method.witnesses[0].witness_did.as_str(), witness(10));
     }
 
     fn lease(state: IdentityCreationLeaseState) -> IdentityCreationLease {
