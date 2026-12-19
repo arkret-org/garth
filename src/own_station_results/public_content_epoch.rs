@@ -69,11 +69,11 @@ pub async fn read_public_content_epoch(
             _ => return Err(rejected("historical roster pagination is incomplete")),
         }
     }
-    let peer =
-        arkret_mls::roster_authority::verify_mls_member_roster_authority_pages(&pages, &request)
-            .map_err(rejected)?;
+    let verified = arkret_mls::roster_authority::VerifiedMlsMemberRoster::verify(&pages, &request)
+        .map_err(rejected)?;
+    let peer = verified.peer_request();
     let genesis_request = arkret_mls::roster_authority::mls_roster_genesis_material_request(
-        &peer,
+        peer,
         &pages[0].roster.manifest,
     );
     let genesis_material = source
@@ -125,7 +125,7 @@ pub async fn read_public_content_epoch(
                 continue;
             }
             let request =
-                arkret_mls::roster_authority::mls_roster_recovery_material_request(record, &peer)
+                arkret_mls::roster_authority::mls_roster_recovery_material_request(record, peer)
                     .map_err(rejected)?;
             let material = source
                 .self_mls_group_state_material(&request)
@@ -142,22 +142,24 @@ pub async fn read_public_content_epoch(
     crate::endpoint_auth::check_roster_prefixes(&pages, |owner| {
         Ok(source.endpoint_auth_pins(owner)?)
     })?;
-    let roster = arkret_mls::roster_authority::verify_mls_self_historical_content_roster(
-        arkret_mls::roster_authority::MlsHistoricalContentRosterMaterials {
-            request: &request,
-            pages: &pages,
-            genesis_original: None,
-            genesis_material: genesis_material.value()?,
-            content_original: content_original
-                .as_ref()
-                .map(|original| original.full())
-                .transpose()?,
-            content_material: &content_material,
-            recovery_material: &recovery_material,
-            root_context: context,
-        },
-    )
-    .map_err(rejected)?;
+    let roster =
+        arkret_mls::roster_authority::verify_mls_self_historical_content_roster_with_verified(
+            arkret_mls::roster_authority::MlsHistoricalContentRosterMaterials {
+                request: &request,
+                pages: &pages,
+                genesis_original: None,
+                genesis_material: genesis_material.value()?,
+                content_original: content_original
+                    .as_ref()
+                    .map(|original| original.full())
+                    .transpose()?,
+                content_material: &content_material,
+                recovery_material: &recovery_material,
+                root_context: context,
+            },
+            verified,
+        )
+        .map_err(rejected)?;
     source.check_session()?;
     Ok(roster)
 }

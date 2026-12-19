@@ -37,9 +37,8 @@ impl DirectStructureView {
                     .flatten()
                     .is_some_and(|(name, _)| name == "discussion")
                     {
-                        let bytes = arkret_wire::canonical::canonical_json_bytes(value)
-                            .map_err(|e| e.to_string())?;
-                        let digest = Hash::new(arkret_wire::canonical::sha256_digest(bytes))
+                        let digest = selector
+                            .state_digest(realm, value)
                             .map_err(|e| e.to_string())?;
                         view.chat_state_digests.insert(strand_id.clone(), digest);
                         view.chats.insert(strand_id.clone(), strand);
@@ -129,10 +128,12 @@ mod tests {
         )];
         let view = DirectStructureView::from_current(&realm, &rows).unwrap();
         assert_eq!(view.chats[&chat].topic.as_ref().unwrap().space_id, topic);
-        let expected = Hash::new(arkret_wire::canonical::sha256_digest(
-            arkret_wire::canonical::canonical_json_bytes(&value).unwrap(),
-        ))
-        .unwrap();
+        let mut compact = value.clone();
+        for key in ["schema", "id", "realm_id"] {
+            compact.as_object_mut().unwrap().remove(key);
+        }
+        let expected =
+            Hash::new(arkret_wire::canonical::canonical_sha256(&compact).unwrap()).unwrap();
         assert_eq!(view.chat_state_digests[&chat], expected);
         let mut unclassified = value;
         unclassified.as_object_mut().unwrap().remove("topic");
