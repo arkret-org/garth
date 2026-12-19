@@ -9,7 +9,7 @@ use arkret_models_collaboration::events_payloads::agent::{
     AgentKeyRuntimeAttestationKind, AgentKeyScope, AgentKeySupersession,
 };
 use arkret_signatures::endpoint_auth::candidate::{
-    EndpointAgentCandidate, EndpointCapabilityProposal,
+    EndpointAgentCandidate, EndpointCapabilityCandidateProof, EndpointCapabilityProposal,
 };
 use arkret_wire::{
     AccountId, ActorId, AgentRuntimeAttestationKind, AgentRuntimeKeyClaim, AuditReasonText, DidUrl,
@@ -154,7 +154,7 @@ impl VerifiedAgentKeyClaim {
         state: &KeyState,
         proposal: EndpointCapabilityProposal,
         now: Timestamp,
-    ) -> Result<EndpointAgentCandidate> {
+    ) -> Result<PendingRuntimeKey> {
         self.check_current(state, now)?;
         let EndpointSubject::OwnedAgentRuntime { key_id, .. } = &proposal.endpoint_subject else {
             return Err(rejected("Expected an Agent runtime candidate"));
@@ -173,10 +173,13 @@ impl VerifiedAgentKeyClaim {
         exchange
             .validate_exchange(now, exchange.candidate.device_generation)
             .map_err(rejected)?;
-        Ok(exchange)
+        Ok(PendingRuntimeKey {
+            verified: self.clone(),
+            exchange,
+        })
     }
 
-    pub fn check_current(&self, state: &KeyState, now: Timestamp) -> Result<()> {
+    fn check_current(&self, state: &KeyState, now: Timestamp) -> Result<()> {
         check_review(&self.state_digest, state)?;
         arkret_signatures::agent::verify_agent_runtime_key_claim(&self.claim, now)
             .map_err(rejected)?;
@@ -469,15 +472,95 @@ fn authorize_intent(state: &KeyState, payload: &AgentKeyAuthorizePayload) -> Res
     .map_err(rejected)
 }
 
-pub fn authorize_runtime_key(
-    verified: &VerifiedAgentKeyClaim,
-    state: &KeyState,
-    key_id: NonEmptyString,
-    certificate: EndpointCapabilityCert,
-    now: Timestamp,
-) -> Result<EventIntent> {
-    let payload = build_direct_authorize_payload(verified, state, key_id, certificate, now)?;
-    authorize_intent(state, &payload)
+/// The exact request displayed to the runtime. Neither its scope nor its
+/// issuer can be replaced by the response sent back by the runtime.
+#[derive(Clone, Debug)]
+pub struct PendingRuntimeKey {
+    verified: VerifiedAgentKeyClaim,
+    exchange: EndpointAgentCandidate,
+}
+
+impl PendingRuntimeKey {
+    pub fn verified(&self) -> &VerifiedAgentKeyClaim {
+        &self.verified
+    }
+
+    pub fn request(&self) -> &EndpointAgentCandidate {
+        &self.exchange
+    }
+
+    pub fn review_response(&self, response: &str, now: Timestamp) -> Result<ReviewedRuntimeKey> {
+        let proof: EndpointCapabilityCandidateProof =
+            serde_json::from_str(response).map_err(rejected)?;
+        proof
+            .issuer_signing_input(&self.exchange.candidate, now)
+            .map_err(rejected)?;
+        arkret_signatures::agent::verify_agent_runtime_key_claim(self.verified.claim(), now)
+            .map_err(rejected)?;
+        Ok(ReviewedRuntimeKey {
+            verified: self.verified.clone(),
+            proof,
+        })
+    }
+}
+
+/// A candidate proof bound to a verified claim, selected scope and control cut.
+/// Hosts can countersign this proof but cannot substitute another proposal.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReviewedRuntimeKey {
+    verified: VerifiedAgentKeyClaim,
+    proof: EndpointCapabilityCandidateProof,
+}
+
+impl ReviewedRuntimeKey {
+    pub fn verified(&self) -> &VerifiedAgentKeyClaim {
+        &self.verified
+    }
+
+    /// Recheck the live Station cut and both time windows after user confirmation.
+    pub fn proof_for_issuance(
+        &self,
+        current: &KeyState,
+        now: Timestamp,
+    ) -> Result<&EndpointCapabilityCandidateProof> {
+        self.verified.check_current(current, now)?;
+        self.proof
+            .issuer_signing_input(&self.proof.proposal, now)
+            .map_err(rejected)?;
+        Ok(&self.proof)
+    }
+
+    pub fn finish(
+        self,
+        state: &KeyState,
+        certificate: EndpointCapabilityCert,
+        now: Timestamp,
+    ) -> Result<EventIntent> {
+        let proposal = &self.proof.proposal;
+        let expected = self
+            .proof
+            .issuer_signing_input(proposal, now)
+            .map_err(rejected)?;
+        let actual =
+            arkret_signatures::endpoint_auth::endpoint_capability_certificate_input(&certificate)
+                .map_err(rejected)?;
+        if actual != expected {
+            return Err(rejected(
+                "Issued certificate differs from the reviewed response",
+            ));
+        }
+        let EndpointSubject::OwnedAgentRuntime { key_id, .. } = &proposal.endpoint_subject else {
+            return Err(rejected("Expected an Agent runtime candidate"));
+        };
+        let payload = build_direct_authorize_payload(
+            &self.verified,
+            state,
+            NonEmptyString::new(key_id.as_str()).map_err(rejected)?,
+            certificate,
+            now,
+        )?;
+        authorize_intent(state, &payload)
+    }
 }
 
 pub fn revoke_runtime_key(
@@ -551,7 +634,7 @@ mod tests {
 
     fn issued_fixture() -> (
         KeyState,
-        VerifiedAgentKeyClaim,
+        ReviewedRuntimeKey,
         NonEmptyString,
         EndpointCapabilityCert,
         Timestamp,
@@ -596,7 +679,7 @@ mod tests {
         let exchange = verified
             .candidate(&key_state, proposal.clone(), now)
             .unwrap();
-        assert_eq!(exchange.agent_key_scope, *verified.scope());
+        assert_eq!(exchange.request().agent_key_scope, *verified.scope());
         let mut wrong = proposal.clone();
         wrong.account_id = verified.claim.agent_account_id.clone();
         assert!(verified.candidate(&key_state, wrong, now).is_err());
@@ -606,6 +689,8 @@ mod tests {
                 sign_endpoint_input(&proposal.signing_input().unwrap(), &[7; 32]).unwrap(),
             )
             .unwrap();
+        let response = serde_json::to_string(&proof).unwrap();
+        let reviewed = exchange.review_response(&response, now).unwrap();
         let issuer = SigningKey::from_bytes(&[9; 32]);
         let issuer_key = arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(
             issuer.verifying_key().to_bytes(),
@@ -617,12 +702,13 @@ mod tests {
         )
         .unwrap();
         let cert = proof.finish(&proposal, now, &issuer_key, sig).unwrap();
-        (key_state, verified, key_id, cert, now)
+        (key_state, reviewed, key_id, cert, now)
     }
 
     #[test]
     fn renewal_is_bound_to_the_accepted_scope_and_exact_authorization() {
-        let (mut state, verified, key_id, cert, now) = issued_fixture();
+        let (mut state, reviewed, key_id, cert, now) = issued_fixture();
+        let verified = reviewed.verified;
         let payload =
             build_direct_authorize_payload(&verified, &state, key_id.clone(), cert.clone(), now)
                 .unwrap();
@@ -655,29 +741,66 @@ mod tests {
     }
 
     #[test]
+    fn review_requires_the_runtime_signature_for_the_exact_displayed_request() {
+        let (state, reviewed, _, _, now) = issued_fixture();
+        let verified = reviewed.verified();
+        let proof = reviewed.proof_for_issuance(&state, now).unwrap();
+        let frozen = &proof.proposal;
+        let pending = verified.candidate(&state, frozen.clone(), now).unwrap();
+        let mut corrupt = proof.clone();
+        corrupt.candidate_pop_signature =
+            arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode([0; 64])).unwrap();
+        for response in ["", "{}", &serde_json::to_string(&corrupt).unwrap()] {
+            assert!(pending.review_response(response, now).is_err());
+        }
+        let response = serde_json::to_string(proof).unwrap();
+        let mut replaced = frozen.clone();
+        replaced.device_generation += 1;
+        let other = verified.candidate(&state, replaced, now).unwrap();
+        assert!(other.review_response(&response, now).is_err());
+        let mut other_scope = verified.clone();
+        other_scope.scope.actions.push("object.read".into());
+        assert!(other_scope.candidate(&state, frozen.clone(), now).is_err());
+        assert!(
+            pending
+                .review_response(&response, now + SignedDuration::from_secs(301))
+                .is_err()
+        );
+    }
+
+    #[test]
     fn valid_claim_verifies_and_builds_authorize_payload_with_supersedes() {
-        let (key_state, verified, key_id, cert, now) = issued_fixture();
+        let (key_state, reviewed, key_id, cert, now) = issued_fixture();
+        let verified = reviewed.verified.clone();
         let mut changed = key_state.clone();
         changed.control_commit_id = StreamCommitId::from_digest([4; 32]);
         assert!(runtime_subject(&verified, &changed, key_id.as_str()).is_err());
+        assert!(reviewed.proof_for_issuance(&changed, now).is_err());
         changed = key_state.clone();
         changed.active_authorizations = Default::default();
         assert!(
-            authorize_runtime_key(&verified, &changed, key_id.clone(), cert.clone(), now).is_err()
+            reviewed
+                .clone()
+                .finish(&changed, cert.clone(), now)
+                .is_err()
         );
+        let expired = now + SignedDuration::from_secs(600);
+        assert!(reviewed.proof_for_issuance(&key_state, expired).is_err());
         assert!(
-            authorize_runtime_key(
-                &verified,
-                &key_state,
-                key_id.clone(),
-                cert.clone(),
-                now + SignedDuration::from_secs(600)
-            )
-            .is_err()
+            reviewed
+                .clone()
+                .finish(&key_state, cert.clone(), expired)
+                .is_err()
         );
+        let mut substituted = cert.clone();
+        substituted.device_generation += 1;
         assert!(
-            authorize_runtime_key(&verified, &key_state, key_id.clone(), cert.clone(), now).is_ok()
+            reviewed
+                .clone()
+                .finish(&key_state, substituted, now)
+                .is_err()
         );
+        assert!(reviewed.finish(&key_state, cert.clone(), now).is_ok());
         let payload =
             build_direct_authorize_payload(&verified, &key_state, key_id, cert, now).unwrap();
         assert_eq!(
