@@ -286,15 +286,8 @@ impl<'a> ContentRootVault<'a> {
             }
             candidate.verify_event_id_matches_content_with_digest_suite(suite)?;
             candidate.verify_producer_proof_self_consistency(suite)?;
-            arkret_signatures::verify_ed25519_detached_jws_proof_with_digest_suite(
-                candidate
-                    .producer_proof
-                    .as_ref()
-                    .ok_or_else(|| rejected("missing replacement signature"))?,
-                &arkret_signatures::EventProofBuilder::new()
-                    .envelope_bytes(candidate)
-                    .map_err(rejected)?,
-                self.subject,
+            arkret_signatures::verify_event_producer_proof(
+                candidate,
                 &arkret_signatures::PublicKeyMaterial::Ed25519Raw {
                     bytes: arkret_canonical::base64url_decode(
                         &checkpoint.replacement.signature_key_base64url,

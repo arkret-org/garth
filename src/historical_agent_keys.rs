@@ -365,22 +365,11 @@ pub fn verify_event_producer(selector: &EventAgentSelector, key: &[u8; 32]) -> b
     {
         return false;
     }
-    let Ok(envelope) = serde_json::to_value(event) else {
-        return false;
-    };
-    let Ok(preimage) = arkret_wire::event_digest_preimage(&envelope) else {
-        return false;
-    };
     let Ok(suite) = event.event_id.event_digest().digest_suite() else {
         return false;
     };
-    let Ok(bytes) = arkret_canonical::canonical_json_bytes(&preimage) else {
-        return false;
-    };
-    arkret_signatures::verify_ed25519_detached_jws_proof_with_digest_suite(
-        proof,
-        &bytes,
-        &event.actor_id,
+    arkret_signatures::verify_event_producer_proof(
+        event,
         &PublicKeyMaterial::Ed25519Raw {
             bytes: key.to_vec(),
         },

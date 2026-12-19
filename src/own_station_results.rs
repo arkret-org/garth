@@ -1499,17 +1499,8 @@ fn verify_original_signer(
         bytes: arkret_canonical::base64url_decode(encoded_key)
             .map_err(|error| protocol(&error.to_string()))?,
     };
-    let bytes = arkret_signatures::EventProofBuilder::new()
-        .envelope_bytes(event)
+    arkret_signatures::verify_event_producer_proof(event, &material, suite)
         .map_err(|error| protocol(&error.to_string()))?;
-    arkret_signatures::verify_ed25519_detached_jws_proof_with_digest_suite(
-        proof,
-        &bytes,
-        &event.actor_id,
-        &material,
-        suite,
-    )
-    .map_err(|error| protocol(&error.to_string()))?;
     Ok((material, signer_fact, service_fact))
 }
 

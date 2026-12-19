@@ -4,7 +4,7 @@ use arkret_event_draft::EventPayloadExt;
 use arkret_models_collaboration::events_payloads::call::CaptureProducer;
 use arkret_models_crypto::RecordingCaptureKind;
 use arkret_models_kernel::authority_commit::CallServiceHistoricalSignerFact;
-use arkret_signatures::{EventProofBuilder, PublicKeyMaterial};
+use arkret_signatures::PublicKeyMaterial;
 use arkret_wire::{ActorId, CommittedEventFullView};
 use zeroize::Zeroizing;
 
@@ -183,16 +183,7 @@ fn open_service_capture(
                 return Err(invalid());
             }
         }
-        arkret_signatures::verify_ed25519_detached_jws_proof_with_digest_suite(
-            event.producer_proof.as_ref().ok_or_else(invalid)?,
-            &EventProofBuilder::new()
-                .envelope_bytes(event)
-                .map_err(rejected)?,
-            event.actual_signer(),
-            &key,
-            suite,
-        )
-        .map_err(rejected)?;
+        arkret_signatures::verify_event_producer_proof(event, &key, suite).map_err(rejected)?;
     }
     let key = authorize_key(history)?;
     match kind {

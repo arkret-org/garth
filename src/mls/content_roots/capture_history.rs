@@ -5,7 +5,7 @@ use arkret_models_collaboration::events_payloads::call::{
     CallRecordingState, CallTranscriptState, CaptureOrigin, CaptureProducer,
 };
 use arkret_models_crypto::{CallCaptureSegmentCoordinates, RecordingCaptureKind};
-use arkret_signatures::{EventProofBuilder, PublicKeyMaterial};
+use arkret_signatures::PublicKeyMaterial;
 use arkret_wire::{EndpointId, Event, EventId, ScopeRef};
 use zeroize::Zeroizing;
 
@@ -91,17 +91,7 @@ impl ContentRootVault<'_> {
                 .verify_producer_proof_self_consistency(suite)
                 .map_err(rejected)?;
             let key = resolve_original(event)?;
-            let bytes = EventProofBuilder::new()
-                .envelope_bytes(event)
-                .map_err(rejected)?;
-            arkret_signatures::verify_ed25519_detached_jws_proof_with_digest_suite(
-                proof,
-                &bytes,
-                event.actual_signer(),
-                &key,
-                suite,
-            )
-            .map_err(rejected)?;
+            arkret_signatures::verify_event_producer_proof(event, &key, suite).map_err(rejected)?;
         }
         let coords = CallCaptureSegmentCoordinates {
             realm_id: realm_id.clone(),
