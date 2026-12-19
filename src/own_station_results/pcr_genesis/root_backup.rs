@@ -327,7 +327,6 @@ impl OwnStationContentHistoryEvent<'_> {
             || backup.created_at < device.not_before
             || device
                 .expires_at
-                .flatten()
                 .is_some_and(|expiry| backup.created_at >= expiry)
         {
             return Err(protocol(

@@ -507,6 +507,8 @@ pub enum OutboundEngineOutcome {
         /// so the interactive caller classifies it by registered code rather
         /// than by the rendered text kept on the durable item.
         problem: Option<Box<Problem>>,
+        /// Preserve the transport's terminal hint in memory, never serialize raw headers.
+        retry_after: Option<arkret_http_client::RetryAfterHint>,
     },
 }
 
@@ -759,9 +761,11 @@ where
                         .await;
                 }
                 let recorded = message.clone();
-                let problem = match error {
-                    Error::Api { error, .. } => Some(error),
-                    _ => None,
+                let (problem, retry_after) = match error {
+                    Error::Api {
+                        error, retry_after, ..
+                    } => (Some(error), retry_after),
+                    _ => (None, None),
                 };
                 let durable_problem = problem.clone();
                 let item = self
@@ -794,6 +798,7 @@ where
                     item: Box::new(item),
                     error: message,
                     problem,
+                    retry_after,
                 })
             }
         }

@@ -348,7 +348,7 @@ async fn mnemonic_root_import_checks_original_signers_and_keeps_only_selected_hi
         let input = proof
             .issuer_signing_input(&proposal, proposal.not_before)
             .unwrap();
-        authorize.expires_at = Some(Some(proposal.expires_at));
+        authorize.expires_at = Some(proposal.expires_at);
         authorize.endpoint_capability_cert = Some(
             proof
                 .finish(
@@ -673,7 +673,7 @@ async fn mnemonic_root_import_checks_original_signers_and_keeps_only_selected_hi
             supersedes_digest: envelope.supersedes_digest.clone(),
             created_at: envelope.created_at,
             updated_at: None,
-            expires_at: envelope.expires_at.flatten(),
+            expires_at: envelope.expires_at,
             retention: envelope.retention.as_ref().map(|value| {
                 serde_json::to_value(value)
                     .unwrap()

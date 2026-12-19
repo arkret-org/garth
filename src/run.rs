@@ -122,11 +122,7 @@ impl Error {
     pub fn reconnect_hint(&self) -> Option<Duration> {
         let millis = match self {
             Self::RetryBudgetExhausted { retry_after_ms, .. } => Some(*retry_after_ms),
-            Self::Api {
-                retry_after: Some(hint),
-                ..
-            } => hint.delay_ms(),
-            Self::Api { error, .. } => error.retry_after_ms(),
+            Self::Api { .. } => self.retry_hint().delay_ms(),
             _ => None,
         };
         millis.map(Duration::from_millis)
@@ -216,6 +212,11 @@ pub fn classify_error(error: &Error) -> RunErrorClass {
             RunErrorClass::RetryableTransport
         }
         Error::RetryBudgetExhausted { .. } => RunErrorClass::RetryBudgetExhausted,
+        Error::Api { .. }
+            if error.retry_hint() == arkret_http_client::RetryHint::MalformedOrOverflow =>
+        {
+            RunErrorClass::ProtocolViolation
+        }
         Error::Api { status: 429, .. } => RunErrorClass::RateLimited,
         Error::Api { status: 401, .. } | Error::SessionRefreshProofRejected(_) => {
             RunErrorClass::Unauthorized
@@ -862,6 +863,17 @@ mod tests {
         assert!(
             matches!(transition(Err(Error::AccountStreamInterrupt(resync)), None), Ok(Step::Reset(_, Some(delay))) if delay == Duration::from_secs(90))
         );
+    }
+
+    #[test]
+    fn unauthenticated_rate_limit_body_is_terminal_at_the_queue_boundary() {
+        let failure = Error::Api {
+            status: 429,
+            error: Box::new(Problem::new("internal_error", 429, "no valid body")),
+            retry_after: None,
+        };
+        assert_eq!(classify_error(&failure), RunErrorClass::ProtocolViolation);
+        assert!(!is_retryable(&failure));
     }
 
     #[test]

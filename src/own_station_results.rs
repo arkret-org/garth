@@ -1383,9 +1383,15 @@ fn verify_original_signer(
                     key.public_key_base64url.as_str()
                 }
             }
-            SignerKeyQuerySelector::HistoricalRealmDevice { .. } => {
+            SignerKeyQuerySelector::HistoricalRealmDevice { device_id, .. } => {
                 let SignerKeyResolution::HistoricalRealmDeviceResolved {
-                    key, accepted_at, ..
+                    key,
+                    accepted_at,
+                    authorization_event_id,
+                    authorized_device_generation,
+                    applet_admission,
+                    ghost_binding,
+                    ..
                 } = resolution
                 else {
                     return Err(protocol("exact historical Realm Device key is unavailable"));
@@ -1395,7 +1401,21 @@ fn verify_original_signer(
                         "Realm Device key belongs to a different acceptance coordinate",
                     ));
                 }
-                // The bound query verifies the private fact at this exact Commit.
+                let fact = arkret_models_kernel::authority_commit::RealmDeviceHistoricalSignerFact {
+                    kind: arkret_models_kernel::authority_commit::RealmDeviceHistoricalSignerFactKind::RealmDevice,
+                    event_id: event.event_id.clone(),
+                    actor_id: event.actual_signer().clone(),
+                    verification_method: proof.verification_method.clone(),
+                    public_key_base64url: key.public_key_base64url.clone(),
+                    accepted_at: *accepted_at,
+                    device_id: device_id.clone(),
+                    authorization_event_id: authorization_event_id.clone(),
+                    authorized_generation_ref: *authorized_device_generation,
+                    applet_admission: applet_admission.as_deref().cloned(),
+                    ghost_binding: ghost_binding.as_deref().cloned(),
+                };
+                fact.validate_commit_binding(full, suite)
+                    .map_err(|error| protocol(&error.to_string()))?;
                 key.public_key_base64url.as_str()
             }
             SignerKeyQuerySelector::HistoricalEvent { .. } => {
@@ -3071,6 +3091,13 @@ pub(crate) mod tests {
                         SignerKeyResolution::Unavailable { selector }
                     } else {
                         SignerKeyResolution::HistoricalRealmDeviceResolved {
+                            authorization_event_id: arkret_wire::EventId::from_digest(
+                                arkret_canonical::DigestSuite::Sha256,
+                                [78; 32],
+                            ),
+                            authorized_device_generation: 1,
+                            applet_admission: None,
+                            ghost_binding: None,
                             selector,
                             key: serde_json::from_value(key.clone()).unwrap(),
                             accepted_at: if body["__wrong_time"] == true {
@@ -4536,6 +4563,7 @@ pub(crate) mod tests {
             crate::test_fixtures::commit(79, &event, crate::test_fixtures::realm_stream(), 2);
         commit.committed_at = crate::test_fixtures::at(3);
         let fact = arkret_models_kernel::authority_commit::RealmDeviceHistoricalSignerFact {
+            applet_admission: None, ghost_binding: None,
             kind: arkret_models_kernel::authority_commit::RealmDeviceHistoricalSignerFactKind::RealmDevice,
             event_id: event.event_id.clone(), actor_id: event.actor_id.clone(),
             verification_method: method,
