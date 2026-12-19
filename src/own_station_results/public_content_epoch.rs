@@ -68,10 +68,10 @@ pub async fn read_public_content_epoch(
             _ => return Err(rejected("historical roster pagination is incomplete")),
         }
     }
-    let peer =
-        arkret_sdk::verify_mls_member_roster_authority_pages(&pages, &request).map_err(rejected)?;
+    let verified = arkret_sdk::VerifiedMlsMemberRoster::verify(&pages, &request).map_err(rejected)?;
+    let peer = verified.peer_request();
     let genesis_request =
-        arkret_sdk::mls_roster_genesis_material_request(&peer, &pages[0].roster.manifest);
+        arkret_sdk::mls_roster_genesis_material_request(peer, &pages[0].roster.manifest);
     let genesis_material = source
         .self_mls_group_state_material(&genesis_request)
         .await?;
@@ -116,7 +116,7 @@ pub async fn read_public_content_epoch(
             if payload.next_epoch() > context.epoch {
                 continue;
             }
-            let request = arkret_sdk::mls_roster_recovery_material_request(record, &peer)
+            let request = arkret_sdk::mls_roster_recovery_material_request(record, peer)
                 .map_err(rejected)?;
             let material = source
                 .self_mls_group_state_material(&request)
@@ -133,7 +133,7 @@ pub async fn read_public_content_epoch(
     crate::endpoint_auth::check_roster_prefixes(&pages, |owner| {
         Ok(source.endpoint_auth_pins(owner)?)
     })?;
-    let roster = arkret_sdk::verify_mls_self_historical_content_roster(
+    let roster = arkret_sdk::verify_mls_self_historical_content_roster_with_verified(
         arkret_sdk::MlsHistoricalContentRosterMaterials {
             request: &request,
             pages: &pages,
@@ -147,6 +147,7 @@ pub async fn read_public_content_epoch(
             recovery_material: &recovery_material,
             root_context: context,
         },
+        verified,
     )
     .map_err(rejected)?;
     source.check_session()?;
