@@ -37,6 +37,16 @@ def check_tree(output, target, history):
 
 
 def check_host(host):
+    # Check new modules too, so moving an SDK call to a helper cannot bypass the gate.
+    agent_query = re.compile(
+        r"(?:\.|::)\s*agent_(?:get|list|page|page_after)\s*\("
+        r"|\bfn\s+(?:agent_projection_runtime_state|key_state_runtime_state|"
+        r"active_agents_only|current_owned_agent_endpoint|replace_agent_directory)\s*\("
+    )
+    for path in (host / "src").rglob("*.rs"):
+        code = re.sub(r"//.*|/\*[\s\S]*?\*/", "", path.read_text(encoding="utf-8"))
+        if agent_query.search(code):
+            raise SystemExit(f"host bypasses the owned Agent query: {path.relative_to(host).as_posix()}")
     checks = {
         "src/call_media_lease.rs": r"\bstatic\s+(?:mut\s+)?LIVE\b|\bstruct\s+LiveLease\b",
         "src/runtime/session.rs": r"\bstruct\s+SessionCoordinatorState\b|\bfn\s+(?:invalidate_if_generation|refresh)\s*\(",
@@ -86,6 +96,7 @@ def check_host(host):
         "src/views/agents/admin/model.rs": "garth::agent_runtime::runtime_scope(",
         "src/views/agents/admin.rs": ("garth::agent_runtime::", "verify_imported_agent_claim("),
         "src/views/agents/admin/controller.rs": (
+            "garth::agent_runtime::owned_agents(",
             "garth::agent_runtime::controller_view(",
             "garth::agent_runtime::refresh_reviewed_state(",
             "garth::agent_runtime::ReviewedRuntimeKey",
@@ -93,6 +104,9 @@ def check_host(host):
             "reviewed.finish(",
             "garth::agent_runtime::revoke_runtime_key(",
         ),
+        "src/mls/sidecar_bootstrap.rs": "garth::agent_runtime::current_owned_agent_endpoint(",
+        "src/mls/admission_reconcile.rs": "garth::agent_runtime::current_owned_agent_endpoint(",
+        "src/mls/call.rs": "garth::agent_runtime::current_owned_agent_endpoint(",
         "src/views/agents/admin/confirmation.rs": (
             "garth::agent_runtime::",
             "pending.request(",

@@ -61,6 +61,21 @@ class LayeringTests(unittest.TestCase):
                 with self.assertRaisesRegex(SystemExit, "host layering regression: src/views/call/" + name):
                     check_host(Path("inkson"))
 
+    def test_agent_directory_bypass_in_a_new_module(self):
+        host = Path("inkson")
+        path = host / "src/views/another_panel.rs"
+        for source in (
+            "http.\n agent_get(id).await",
+            "http.agent_list().await",
+            "Client::agent_page_after(&http, None, None)",
+            "fn current_owned_agent_endpoint() {}",
+            "fn key_state_runtime_state() {}",
+        ):
+            with self.subTest(source=source), patch.object(Path, "rglob", return_value=[path]), \
+                    patch.object(Path, "read_text", return_value=source):
+                with self.assertRaisesRegex(SystemExit, "host bypasses the owned Agent query"):
+                    check_host(host)
+
     def test_agent_panel_cannot_rebuild_runtime_authority(self):
         for source in (
             "arkret_signatures::agent::verify_agent_runtime_key_claim(&claim, now)",

@@ -18,6 +18,12 @@ use arkret_wire::{
 
 use crate::{Error, Result};
 
+mod directory;
+pub use directory::{
+    active_agents_only, agent_projection_runtime_state, current_owned_agent_endpoint, owned_agents,
+    replace_agent_directory,
+};
+
 fn rejected(error: impl std::fmt::Display) -> Error {
     Error::Protocol(error.to_string())
 }
@@ -37,6 +43,15 @@ pub async fn controller_view(
         .ok_or_else(|| rejected("Missing Agent key state"))?;
     if &state.controller_account_id != controller {
         return Err(rejected("Agent belongs to a different controller account"));
+    }
+    directory::validate_projection(&view.agent)?;
+    if state.active_authorizations.is_empty()
+        != (view.agent.readiness.state
+            == arkret_models_collaboration::agent_operations::AgentReadinessState::NotReady)
+    {
+        return Err(rejected(
+            "Agent readiness differs from the current authorization",
+        ));
     }
     Ok(view)
 }
@@ -339,10 +354,14 @@ pub fn runtime_scope(state: &KeyState, now: Timestamp) -> Result<Option<AgentKey
         return Ok(None);
     }
     let (payload, _) = current_authorization(state)?;
-    if payload.issued_at > now || payload.expires_at.is_some_and(|until| now >= until) {
+    if !authorization_is_current(&payload, now) {
         return Ok(None);
     }
     Ok(Some(payload.agent_key_scope))
+}
+
+fn authorization_is_current(payload: &AgentKeyAuthorizePayload, now: Timestamp) -> bool {
+    payload.issued_at <= now && payload.expires_at.is_none_or(|until| now < until)
 }
 
 fn bind_reconfirmation<'a>(

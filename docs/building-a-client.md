@@ -222,6 +222,13 @@ key inventory. The host stores results only if the captured session is still
 current. `mls::membership` reconciles typed roster hints with accepted host
 facts; a roster hint does not authorize a membership-changing Commit.
 
+Load the controller's directory with `agent_runtime::owned_agents`. Apply a
+complete refresh with `replace_agent_directory` and fetch details through
+`controller_view`. For chat, calls and Sidecar, resolve the target with
+`current_owned_agent_endpoint`. Only a missing Agent can fall back to
+ordinary device routing. Propagate authorization and transport failures.
+Never select a runtime by its position in the authorization list.
+
 For owned Agent keys, collect an explicit set of permissions for each new
 key. Expand the selection with `agent_scope::requested_scope_for_presets`.
 Pass the selected scope, authenticated controller, current KeyState and time
