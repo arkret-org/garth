@@ -46,7 +46,8 @@ def check_host(host):
     private_exchange = re.compile(
         r"(?:\.|::)\s*sidecar_(?:get|list|page|ensure)\s*\("
         r"|\bfn\s+(?:submit_frozen_sidecar_ensure|interleave_private_timeline_rows|"
-        r"after_parents|accept_control|accept_response|sidecar_plaintext_message_intent)\s*\("
+        r"build_solo_begin_operation|sidecar_repair_plan|solo_history|after_parents|accept_control|accept_response|sidecar_plaintext_message_intent)\s*\("
+        r"|\b(?:SidecarSoloBeginPayload|event_spec\s*::\s*SidecarSoloBegin|enum\s+SidecarRepairPlan)\b"
         r"|\bstruct\s+(?:PrivateSendAccess|PendingSidecarSubmission)\b"
         r"|\bcompletion_requested\s*[:=]"
     )
@@ -130,7 +131,17 @@ def check_host(host):
             "reviewed.finish(",
             "garth::agent_runtime::revoke_runtime_key(",
         ),
-        "src/mls/sidecar_bootstrap.rs": "garth::agent_runtime::current_owned_agent_endpoint(",
+        "src/mls/sidecar_bootstrap.rs": (
+            "garth::agent_runtime::current_owned_agent_endpoint(",
+            "garth::sidecar_roster::",
+            "garth::sidecar_solo::confirmation(",
+        ),
+        "src/views/chat/right_panel/solo_notes.rs": "garth::sidecar_send::solo_history(",
+        "src/views/chat/right_panel/project_resume.rs": (
+            "garth::sidecar_solo::begin(",
+            "garth::sidecar_resume::",
+            "proposal.confirm(",
+        ),
         "src/mls/admission_reconcile.rs": "garth::agent_runtime::current_owned_agent_endpoint(",
         "src/mls/call.rs": "garth::agent_runtime::current_owned_agent_endpoint(",
         "src/views/agents/admin/confirmation.rs": (

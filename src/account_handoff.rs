@@ -767,10 +767,7 @@ mod tests {
             log_entries,
             witness_records,
             ..
-        } = &mut anchor
-        else {
-            unreachable!()
-        };
+        } = &mut anchor;
         let entry = serde_json::to_value(&log_entries[0]).unwrap();
         let version = entry["versionId"].as_str().unwrap();
         let proof = arkret_signatures::webvh::sign_did_webvh_witness_proof(version, &[10; 32]);

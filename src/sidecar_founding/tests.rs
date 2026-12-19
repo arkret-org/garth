@@ -237,3 +237,141 @@ async fn sidecar_replay_stops_before_sending_after_session_replacement() {
     );
     assert_eq!(calls.get(), 1);
 }
+
+#[test]
+fn solo_history_requires_current_confirmed_begin_and_native_owner_main_discussion() {
+    use arkret_models_collaboration::events_payloads::sidecar::SidecarAudienceConfirmPayload;
+    use arkret_models_collaboration::sidecar::{
+        SIDECAR_PARTICIPANT_AUTHORITY_DOMAIN, SidecarAudienceMode, SidecarAudienceState,
+        SidecarParticipantAuthorityPreimage,
+    };
+    use arkret_wire::{EventId, EventKind, StrandId};
+    // Existing plaintext private Realms rotate to MLS on entering solo.
+    let pair = pair(SidecarEncryptionMode::PlaintextAllowed);
+    let genesis = &pair.create_event;
+    let main = &pair.main_strand_event;
+    let owner = genesis.actor_id.as_account_id().unwrap();
+    let realm = RealmId::from_event_id(&genesis.event_id);
+    let create: RealmCreatePayload =
+        serde_json::from_value(serde_json::to_value(&genesis.payload).unwrap()).unwrap();
+    let id = |n| EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [n; 32]);
+    let authority = SidecarParticipantAuthorityPreimage {
+        domain: SIDECAR_PARTICIPANT_AUTHORITY_DOMAIN.into(),
+        realm_id: realm.clone(),
+        source_realm_id: create.object.source_realm_id.unwrap(),
+        controller_account_id: owner.clone(),
+        controller_join_event_ref: None,
+        desired_agents: None,
+        mode: SidecarAudienceMode::Solo,
+        solo_intent_event_ref: Some(id(1)),
+    };
+    let live = SidecarAudienceState {
+        realm_id: realm.clone(),
+        participant_authority_digest: authority.digest().unwrap(),
+        audience_revision: 9,
+        encryption_mode: SidecarEncryptionMode::MlsRequired,
+        confirmation_pending: false,
+    };
+    // The selector consumes already verified originals. Vary only the fields
+    // it projects, without requiring a key store or a running MLS device.
+    let mut begin = main.clone();
+    begin.event_id = id(1);
+    begin.kind = EventKind::SidecarSoloBegin;
+    let mut confirm = main.clone();
+    confirm.event_id = id(2);
+    confirm.kind = EventKind::SidecarAudienceConfirm;
+    confirm.payload = serde_json::from_value(
+        serde_json::to_value(SidecarAudienceConfirmPayload {
+            expected_audience_revision: 8,
+            participant_authority: authority.clone(),
+            encryption_mode: live.encryption_mode,
+            genesis_event_ref: Some(id(5)),
+            epoch: Some(3),
+        })
+        .unwrap(),
+    )
+    .unwrap();
+    let mut note = main.clone();
+    note.kind = EventKind::MessageCreate;
+    note.event_id = id(3);
+    note.payload = serde_json::from_value(serde_json::json!({
+        "strand_id": StrandId::from_event_id(&main.event_id), "track_name":"discussion",
+        "encrypted_content": {}
+    }))
+    .unwrap();
+    let mut redact = note.clone();
+    redact.kind = EventKind::MessageRedact;
+    redact.event_id = id(4);
+    redact.payload.clear();
+    redact.payload.insert(
+        "message_id".into(),
+        serde_json::json!(arkret_wire::MessageId::from_event_id(&note.event_id)),
+    );
+    let mut unrelated = redact.clone();
+    unrelated.payload.insert(
+        "message_id".into(),
+        serde_json::json!(arkret_wire::MessageId::from_event_id(&id(99))),
+    );
+    let mut foreign = note.clone();
+    foreign.actor_id = ActorId::account(AccountId::new(
+        owner.principal_id.clone(),
+        arkret_wire::DidCoreId::new("ak:did_core:web:foreign.example").unwrap(),
+    ));
+    let mut other = note.clone();
+    other.scope_ref = ScopeRef::Realm {
+        realm_id: authority.source_realm_id.clone(),
+    };
+    let mut delegated = note.clone();
+    delegated.executed_by = Some(main.actor_id.clone());
+    let mut wrong_main = note.clone();
+    wrong_main.payload.insert(
+        "strand_id".into(),
+        serde_json::json!(StrandId::from_event_id(&id(8))),
+    );
+    let mut wrong_track = note.clone();
+    wrong_track
+        .payload
+        .insert("track_name".into(), serde_json::json!("board"));
+    let select = |rows: Vec<&Event>, state: &SidecarAudienceState| {
+        crate::sidecar_send::solo_history(owner, &realm, &authority, 9, state, rows).map(|events| {
+            events
+                .into_iter()
+                .map(|event| event.event_id.clone())
+                .collect::<Vec<_>>()
+        })
+    };
+    let valid = vec![
+        genesis,
+        main,
+        &note,
+        &begin,
+        &note,
+        &confirm,
+        &foreign,
+        &other,
+        &delegated,
+        &wrong_main,
+        &wrong_track,
+        &note,
+        &unrelated,
+        &redact,
+    ];
+    assert_eq!(select(valid.clone(), &live).unwrap(), vec![id(3), id(4)]);
+    for invalid in [
+        vec![genesis, main, &confirm, &note],
+        vec![genesis, main, &begin, &note],
+        vec![genesis, main, &begin, &confirm, &note, &begin],
+        vec![genesis, &wrong_main, &begin, &confirm, &note],
+    ] {
+        assert!(select(invalid, &live).is_err());
+    }
+    let mut stale = live.clone();
+    stale.audience_revision += 1;
+    assert!(select(valid.clone(), &stale).is_err());
+    let mut pending = live.clone();
+    pending.confirmation_pending = true;
+    assert!(select(valid.clone(), &pending).is_err());
+    let mut wrong_realm = live.clone();
+    wrong_realm.realm_id = authority.source_realm_id.clone();
+    assert!(select(valid, &wrong_realm).is_err());
+}

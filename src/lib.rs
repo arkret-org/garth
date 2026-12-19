@@ -48,7 +48,11 @@ pub mod session;
 pub mod sidecar_exchange;
 pub mod sidecar_founding;
 pub mod sidecar_query;
+pub mod sidecar_resume;
+#[cfg(feature = "public-mls-history")]
+pub mod sidecar_roster;
 pub mod sidecar_send;
+pub mod sidecar_solo;
 pub mod signal;
 pub mod signal_message_stream;
 pub mod stamp;

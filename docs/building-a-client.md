@@ -255,6 +255,28 @@ before dispatch. The controller uses `timeline::echoes` and `timeline::merge`
 only in the selected source discussion. Missing anchors withhold their
 groups. Private rows never authorize other anchors.
 
+### Switching a private group to solo and back
+
+On an explicit owner action, pass a fresh controller view to
+`sidecar_solo::begin` and persist the signed operation before sending it.
+Keep the accepted audience revision as a lower bound for later reads.
+On restart, drain outstanding originals and read the current view again.
+
+Use `sidecar_roster::sidecar_repair_plan` with the `public-mls-history`
+feature and the verified private checkpoint at the signed MLS head. In solo
+mode, supply only verified active owner devices. Remove obsolete leaves or
+refresh the binding with an UpdatePath. Skip additions even if an owner
+device has yet to join. Reopen the durable checkpoint and verify the head
+after acceptance. Pass its accepted binding to `sidecar_solo::confirmation`.
+Keep writes frozen until the confirmed view, private history and checkpoint
+agree. Use `matches_confirmation` to exclude earlier solo cycles.
+
+For an explicit return to the project, load a `sidecar_resume::Review`.
+Display its full participant list and protection mode. On owner approval
+call `confirm` with the same review. A changed proposal requires a fresh
+review. Use `status` after acceptance and verify the local checkpoint and
+recipient readiness before allowing collaboration.
+
 ### Owned Agent keys
 
 Load the controller's directory with `agent_runtime::owned_agents`. Apply a
