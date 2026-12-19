@@ -149,7 +149,7 @@ where
         clock: E,
     ) -> Result<Self> {
         let node_id = derive_node_id(
-            arkret_wire::hlc_generator::HlcScope::Realm(scope.realm_id.as_str()),
+            arkret_wire::hlc_generator::HlcScope::Realm(&scope.realm_id),
             local_node_secret,
         )?;
         Ok(Self {
@@ -207,7 +207,7 @@ pub struct RemoteStamp {
 ///   responses: wait for a larger `unix_ms`, or abort the write with a local transient error for
 ///   the caller to retry; it explicitly forbids faking a larger wall clock to escape the overflow.
 ///   A wasm host cannot block, so this takes the error path (the same one the SDK's non-blocking
-///   `HlcGenerator::try_generate` takes).
+///   `HlcGenerator::generate` takes).
 fn advance_hlc(floor_physical: u64, floor_logical: u32, now_ms: u64) -> Result<(u64, u32)> {
     if now_ms > MAX_PHYSICAL {
         return Err(Error::Protocol(
@@ -265,7 +265,7 @@ pub fn hlc_from_floor(
     floor: StampFloor,
 ) -> Result<Hlc> {
     hlc_from_scoped_floor(
-        arkret_wire::hlc_generator::HlcScope::Realm(scope.realm_id.as_str()),
+        arkret_wire::hlc_generator::HlcScope::Realm(&scope.realm_id),
         local_node_secret,
         floor,
     )

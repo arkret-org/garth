@@ -18,15 +18,8 @@ pub(crate) fn server_config() -> Arc<rustls::ServerConfig> {
     TLS.get_or_init(NativeTls::new).server.clone()
 }
 
-pub(crate) fn client() -> reqwest::Client {
-    reqwest::Client::builder()
-        .tls_backend_rustls()
-        .tls_certs_only(TLS.get_or_init(NativeTls::new).roots.clone())
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(std::time::Duration::from_secs(20))
-        .build()
-        .expect("build the explicit-CA native HTTPS test client")
+pub(crate) fn roots() -> Vec<reqwest::Certificate> {
+    TLS.get_or_init(NativeTls::new).roots.clone()
 }
 
 impl NativeTls {

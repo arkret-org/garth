@@ -174,7 +174,6 @@ dependencies = [
  "arkret-models-identity",
  "arkret-models-kernel",
  "arkret-wire",
- "jiff",
  "serde",
  "serde_json",
  "thiserror",
@@ -265,6 +264,7 @@ dependencies = [
  "chacha20poly1305",
  "getrandom 0.4.3",
  "hkdf",
+ "libc",
  "sha2",
  "thiserror",
  "zeroize",
@@ -295,8 +295,6 @@ dependencies = [
  "arkret-signatures",
  "arkret-wire",
  "ed25519-dalek",
- "hkdf",
- "hmac",
  "jiff",
  "openmls",
  "openmls_basic_credential",
@@ -304,10 +302,8 @@ dependencies = [
  "openmls_traits",
  "serde",
  "serde_json",
- "sha2",
  "thiserror",
  "tls_codec",
- "unicode-normalization",
  "uuid",
  "zeroize",
 ]
@@ -348,8 +344,6 @@ dependencies = [
  "sha2",
  "thiserror",
  "unicode-normalization",
- "uuid",
- "zeroize",
 ]
 
 [[package]]
@@ -488,7 +482,6 @@ dependencies = [
  "arkret-models-crypto",
  "arkret-models-identity",
  "arkret-models-kernel",
- "arkret-schema",
  "arkret-wire",
  "base64 0.23.1",
  "ed25519-dalek",
@@ -553,6 +546,7 @@ dependencies = [
  "url",
  "uuid",
  "web-time",
+ "zeroize",
 ]
 
 [[package]]
@@ -4554,6 +4548,7 @@ version = "1.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e13084392c5e4bc371903e2935a5eaeed24905a7511356b883835e18a78f6879"
 dependencies = [
+ "serde",
  "zeroize_derive",
 ]
 

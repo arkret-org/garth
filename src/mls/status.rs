@@ -160,7 +160,7 @@ mod tests {
             )),
             endpoint: MlsEndpointIdentity::human_device(principal_id, device_id()),
             epoch,
-            serialized_state: vec![1, 2, 3],
+            serialized_state: vec![1, 2, 3].into(),
             updated_at: at(0),
         }
     }

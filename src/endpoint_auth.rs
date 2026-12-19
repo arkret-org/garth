@@ -89,9 +89,12 @@ pub async fn record_revocation(
     store: &dyn SecureKeyStore,
     account: &AccountId,
     device: &DeviceId,
+    effective_at: Timestamp,
 ) -> Result<()> {
     modify(store, account, |state| {
-        state.pins.record_device_revocation(device.clone());
+        state
+            .pins
+            .record_device_revocation(device.clone(), effective_at);
         state.live.remove(device);
         state.reconfirmations.remove(device);
         Ok(())
@@ -897,7 +900,7 @@ mod tests {
             .unwrap();
         assert_eq!(&first.certificate, previous);
         assert_eq!(highest_generation(&store, account).await.unwrap(), 1);
-        record_revocation(&store, account, &fixture.device_id)
+        record_revocation(&store, account, &fixture.device_id, previous.issued_at)
             .await
             .unwrap();
         assert!(
