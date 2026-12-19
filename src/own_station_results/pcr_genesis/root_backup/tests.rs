@@ -276,7 +276,7 @@ async fn mnemonic_root_import_checks_original_signers_and_keeps_only_selected_hi
         .unwrap();
         let pair = founding(&f);
         let mut policy: RecoveryPolicy = serde_json::from_value(json!({
-            "schema":"ak.schema.recovery_policy.v1","policy_id":"ak:policy:0196419b-0000-7000-8000-000000000003","account_id":f.account,"policy_revision":1,
+            "schema":"ak.schema.recovery_policy.v1","policy_id":"ak:policy:0196419b-0000-7000-8000-000000000003","account_id":f.account,"policy_revision":1,"supersedes_id":null,
             "trust_domain":"ak:trust_domain:holder.example","issued_at":at(1).utc_datetime().strftime("%Y-%m-%dT%H:%M:%S%.3fZ").to_string(),
             "signature_proof":{"verification_method":f.device_verification_method,"signature_algorithm":"Ed25519","signature":arkret_canonical::base64url_encode([0;64])},
             "methods":[{"kind":"recovery_unlock","keys":[{

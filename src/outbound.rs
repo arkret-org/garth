@@ -1942,16 +1942,13 @@ mod tests {
         let event_id = queued.event_id.clone();
         engine.enqueue(queued).await.unwrap();
         engine.cancel(event_id).await.unwrap();
+        let settled = engine.snapshot().await.unwrap().items[0]
+            .settled_at
+            .unwrap();
+        assert_eq!(engine.compact_terminal_before(settled).await.unwrap(), 0);
         assert_eq!(
             engine
-                .compact_terminal_before(crate::test_fixtures::at(0))
-                .await
-                .unwrap(),
-            0
-        );
-        assert_eq!(
-            engine
-                .compact_terminal_before(arkret_canonical::Timestamp::now())
+                .compact_terminal_before(settled + jiff::SignedDuration::from_millis(1))
                 .await
                 .unwrap(),
             1
