@@ -1521,7 +1521,7 @@ fn historical_signer_request(
     let recipient = client.recipient_actor()?;
     Ok(SignerKeysQueryRequestBody {
         known_endpoint_bundle_ids: Vec::new(),
-        request_id: request_id()?,
+        request_id: request_id(),
         stream_ref,
         recipient_account_id: recipient.as_account_id().cloned(),
         recipient_actor_id: recipient.as_realm_actor_id().map(|_| recipient.clone()),
@@ -1601,7 +1601,7 @@ pub async fn verify_pairing_original(
     }
     let request = SignerKeysQueryRequestBody {
         known_endpoint_bundle_ids: Vec::new(),
-        request_id: request_id()?,
+        request_id: request_id(),
         stream_ref: stream,
         recipient_account_id: Some(account.clone()),
         recipient_actor_id: None,
@@ -1894,26 +1894,8 @@ pub async fn consume_own_station_device_event(
     })
 }
 
-fn request_id() -> Result<RequestId> {
-    let mut bytes = [0u8; 16];
-    getrandom::fill(&mut bytes).map_err(|error| protocol(&error.to_string()))?;
-    let millis = arkret_canonical::Timestamp::now().as_millisecond().max(0) as u64;
-    bytes[..6].copy_from_slice(&millis.to_be_bytes()[2..]);
-    bytes[6] = (bytes[6] & 15) | 0x70;
-    bytes[8] = (bytes[8] & 63) | 0x80;
-    let hex = bytes
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect::<String>();
-    RequestId::new(format!(
-        "ak:request:{}-{}-{}-{}-{}",
-        &hex[..8],
-        &hex[8..12],
-        &hex[12..16],
-        &hex[16..20],
-        &hex[20..]
-    ))
-    .map_err(|error| protocol(&error.to_string()))
+fn request_id() -> RequestId {
+    RequestId::new_v7_at(arkret_canonical::Timestamp::now().as_millisecond().max(0) as u64)
 }
 
 fn protocol(message: &str) -> Error {

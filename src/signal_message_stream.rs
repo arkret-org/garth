@@ -367,7 +367,7 @@ impl MessageStreamProjection {
         let mut changed = 0;
         for preview in self.previews.values_mut() {
             if preview.status == MessageStreamPreviewStatus::Active
-                && now - preview.last_valid_at >= threshold
+                && (now < preview.last_valid_at || now - preview.last_valid_at >= threshold)
             {
                 preview.status = MessageStreamPreviewStatus::Stalled;
                 changed += 1;
@@ -380,7 +380,7 @@ impl MessageStreamProjection {
         let before = self.previews.len();
         let lifetime = SignedDuration::from_secs(MAX_MESSAGE_STREAM_LIFETIME_SECONDS as i64);
         self.previews
-            .retain(|_, preview| now - preview.started_at < lifetime);
+            .retain(|_, preview| now >= preview.started_at && now - preview.started_at < lifetime);
         before - self.previews.len()
     }
 }

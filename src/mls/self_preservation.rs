@@ -24,12 +24,16 @@ pub fn idle_self_update_jitter_passed(
     epoch_started_at: arkret_canonical::Timestamp,
     now: arkret_canonical::Timestamp,
 ) -> bool {
-    use std::hash::{Hash as _, Hasher as _};
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    group_id.hash(&mut hasher);
-    base_epoch.hash(&mut hasher);
-    own_principal_did.hash(&mut hasher);
-    let slot = hasher.finish() % SELF_PRESERVATION_JITTER_SLOTS;
+    use sha2::{Digest, Sha256};
+
+    let mut hash = Sha256::new();
+    hash.update((group_id.len() as u64).to_be_bytes());
+    hash.update(group_id.as_bytes());
+    hash.update(base_epoch.to_be_bytes());
+    hash.update(own_principal_did.as_bytes());
+    let digest = hash.finalize();
+    let slot =
+        u64::from(u16::from_be_bytes([digest[0], digest[1]])) % SELF_PRESERVATION_JITTER_SLOTS;
     now.duration_since(epoch_started_at) >= jiff::SignedDuration::from_hours(slot as i64)
 }
 

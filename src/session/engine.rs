@@ -288,7 +288,9 @@ where
 
     fn within_refresh_cooldown(&self, now: Timestamp) -> bool {
         match self.gate_lock().last_success_at {
-            Some(at) => now.duration_since(at).as_secs() < REFRESH_SUCCESS_COOLDOWN_SECS,
+            Some(at) => {
+                now >= at && now.duration_since(at).as_secs() < REFRESH_SUCCESS_COOLDOWN_SECS
+            }
             None => false,
         }
     }

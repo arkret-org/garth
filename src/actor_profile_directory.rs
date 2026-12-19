@@ -360,10 +360,7 @@ impl ActorProfileDirectory {
     }
 
     fn is_within_window(&self, observed_at: Timestamp, now: Timestamp) -> bool {
-        // The stamp is always this client's own read time, so a stamp ahead of
-        // `now` means the host clock stepped backwards. That reads as fresh and
-        // self-corrects once `now` passes the stamp again.
-        now.duration_since(observed_at) < self.fresh_for
+        now >= observed_at && now.duration_since(observed_at) < self.fresh_for
     }
 }
 
