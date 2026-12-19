@@ -1194,7 +1194,7 @@ mod tests {
             sidecar_windows: None,
             sidecar_admissions: None,
             kind: AccountSubscribeFrameKind::Delta,
-            cursor: Some("ak:cursor:one".to_owned()),
+            cursor: Some("ak:cursor:b25l".to_owned()),
             realms: Some(AccountSubscribeRealms {
                 entries: BTreeMap::from([(
                     realm_id().to_string(),

@@ -453,7 +453,7 @@ pub fn reconcile_identity_creation(
     use IdentityCreationCommandKind::{ConfirmAbandonment, SubmitRegistration};
     use IdentityCreationGoal::{AbandonProvisionalIdentity, CompleteIdentity};
     use IdentityCreationLeaseState::{
-        AccountBound, Active, Completed, DidPublished, PcrAccepted, Reserved,
+        AccountBound, Active, Completed, DidPublished, DidValidated, PcrAccepted, Reserved,
     };
     use IdentityCreationLocalArtifactKind::{
         FreshAccountHandoff, PreparedRegistrationRequest, RegistrationCheckpoint,
@@ -478,14 +478,13 @@ pub fn reconcile_identity_creation(
                 IdentityCreationNextStep::Collect(RegistrationCheckpoint)
             } else {
                 match lease.state {
-                    DidPublished | PcrAccepted | AccountBound
+                    DidPublished | DidValidated | PcrAccepted | AccountBound
                         if !keep_set.contains(&PreparedRegistrationRequest) =>
                     {
                         IdentityCreationNextStep::Collect(PreparedRegistrationRequest)
                     }
-                    Active | Reserved | DidPublished | PcrAccepted | AccountBound => {
-                        IdentityCreationNextStep::Execute(SubmitRegistration)
-                    }
+                    Active | Reserved | DidPublished | DidValidated | PcrAccepted
+                    | AccountBound => IdentityCreationNextStep::Execute(SubmitRegistration),
                     Completed => unreachable!("completed state was handled before artifacts"),
                 }
             }

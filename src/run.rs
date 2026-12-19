@@ -845,7 +845,7 @@ mod tests {
     #[test]
     fn reconnect_account_control_keeps_the_hint_on_both_transports() {
         let control = AccountStreamInterrupt::Dropped {
-            cursor: "ak:cursor:resume".into(),
+            cursor: "ak:cursor:cmVzdW1l".into(),
             reconnect_after_ms: Some(120_000),
         };
         for result in [
@@ -1088,7 +1088,7 @@ mod tests {
     async fn local_non_send_projector_is_checkpointed_after_projection() {
         let store = MemoryStore::new();
         let runner = AccountRunner::new(ImmediateExecutor, store.clone());
-        let provider = Provider::new(runner.control(), vec![batch("ak:cursor:local")]);
+        let provider = Provider::new(runner.control(), vec![batch("ak:cursor:bG9jYWw")]);
         let calls = Rc::new(Cell::new(0));
         let projector = LocalProjector {
             calls: calls.clone(),
@@ -1104,7 +1104,7 @@ mod tests {
         assert_eq!(calls.get(), 1);
         assert_eq!(
             store.load(scope()).await.unwrap().as_deref(),
-            Some("ak:cursor:local")
+            Some("ak:cursor:bG9jYWw")
         );
     }
 
@@ -1251,7 +1251,7 @@ mod tests {
     async fn a_failing_projector_never_advances_the_cursor() {
         let store = MemoryStore::new();
         store
-            .save(scope(), "ak:cursor:old".to_owned())
+            .save(scope(), "ak:cursor:b2xk".to_owned())
             .await
             .unwrap();
         let runner = AccountRunner::new(ImmediateExecutor, store.clone());
@@ -1268,7 +1268,7 @@ mod tests {
         assert_eq!(error.class, RunErrorClass::ProjectorFailure);
         assert_eq!(
             store.load(scope()).await.unwrap().as_deref(),
-            Some("ak:cursor:old")
+            Some("ak:cursor:b2xk")
         );
         assert!(!provider.events().contains(&RunEvent::Checkpointed));
     }
@@ -1277,7 +1277,7 @@ mod tests {
     async fn a_resync_demand_clears_the_durable_cursor() {
         let store = MemoryStore::new();
         store
-            .save(scope(), "ak:cursor:old".to_owned())
+            .save(scope(), "ak:cursor:b2xk".to_owned())
             .await
             .unwrap();
         let runner = AccountRunner::new(ImmediateExecutor, store.clone());
@@ -1312,7 +1312,7 @@ mod tests {
             vec![
                 Ok(AccountSubscribeReadAction::ReconnectAfter {
                     reconnect_after_ms: 1,
-                    reconnect_cursor: Some("ak:cursor:resume".to_owned()),
+                    reconnect_cursor: Some("ak:cursor:cmVzdW1l".to_owned()),
                     reason: None,
                     reset_cursor: false,
                 }),
@@ -1342,7 +1342,7 @@ mod tests {
             .save_account_checkpoint(
                 scope(),
                 AccountCursorCheckpoint {
-                    cursor: "ak:cursor:durable".into(),
+                    cursor: "ak:cursor:ZHVyYWJsZQ".into(),
                     station_cas: Default::default(),
                 },
             )
@@ -1354,11 +1354,11 @@ mod tests {
             vec![
                 Err(Error::AccountStreamInterrupt(
                     AccountStreamInterrupt::Dropped {
-                        cursor: "ak:cursor:skipped".into(),
+                        cursor: "ak:cursor:c2tpcHBlZA".into(),
                         reconnect_after_ms: Some(1),
                     },
                 )),
-                batch("ak:cursor:caught-up"),
+                batch("ak:cursor:Y2F1Z2h0LXVw"),
             ],
         );
         runner
@@ -1373,12 +1373,12 @@ mod tests {
         {
             let requests = provider.requests.lock().unwrap();
             assert_eq!(requests.len(), 2);
-            assert_eq!(requests[0].after.as_deref(), Some("ak:cursor:durable"));
-            assert_eq!(requests[1].after.as_deref(), Some("ak:cursor:durable"));
+            assert_eq!(requests[0].after.as_deref(), Some("ak:cursor:ZHVyYWJsZQ"));
+            assert_eq!(requests[1].after.as_deref(), Some("ak:cursor:ZHVyYWJsZQ"));
         }
         assert_eq!(
             store.load(scope()).await.unwrap().as_deref(),
-            Some("ak:cursor:caught-up")
+            Some("ak:cursor:Y2F1Z2h0LXVw")
         );
     }
 
@@ -1411,7 +1411,7 @@ mod tests {
     async fn an_expired_cursor_resets_and_resumes_from_catchup() {
         let store = MemoryStore::new();
         store
-            .save(scope(), "ak:cursor:old".to_owned())
+            .save(scope(), "ak:cursor:b2xk".to_owned())
             .await
             .unwrap();
         let runner = AccountRunner::new(ImmediateExecutor, store.clone());
@@ -1423,7 +1423,7 @@ mod tests {
                     error: Box::new(Problem::new("cursor_expired", 400, "cursor expired")),
                     retry_after: None,
                 }),
-                batch("ak:cursor:fresh"),
+                batch("ak:cursor:ZnJlc2g"),
             ],
         );
         runner
@@ -1439,7 +1439,7 @@ mod tests {
         assert_eq!(provider.provides.load(Ordering::SeqCst), 2);
         assert_eq!(
             store.load(scope()).await.unwrap().as_deref(),
-            Some("ak:cursor:fresh")
+            Some("ak:cursor:ZnJlc2g")
         );
     }
 
@@ -1451,7 +1451,7 @@ mod tests {
             runner.control(),
             vec![
                 Err(Error::Http("connection reset".to_owned())),
-                batch("ak:cursor:after-retry"),
+                batch("ak:cursor:YWZ0ZXItcmV0cnk"),
             ],
         );
         runner
@@ -1466,7 +1466,7 @@ mod tests {
         assert_eq!(provider.provides.load(Ordering::SeqCst), 2);
         assert_eq!(
             store.load(scope()).await.unwrap().as_deref(),
-            Some("ak:cursor:after-retry")
+            Some("ak:cursor:YWZ0ZXItcmV0cnk")
         );
     }
 
@@ -1475,7 +1475,7 @@ mod tests {
         for failures in [1, 4] {
             let store = MemoryStore::new();
             let checkpoint = AccountCursorCheckpoint {
-                cursor: "ak:cursor:durable".into(),
+                cursor: "ak:cursor:ZHVyYWJsZQ".into(),
                 station_cas: Default::default(),
             };
             store
@@ -1490,7 +1490,7 @@ mod tests {
                         error: Box::new(arkret_wire::Problem::account_revision_stale(
                             "recoverable lag",
                             arkret_wire::AccountRevisionStaleProblemExtensions::new(
-                                "ak:cursor:durable",
+                                "ak:cursor:ZHVyYWJsZQ",
                             )
                             .unwrap(),
                         )),
@@ -1499,7 +1499,7 @@ mod tests {
                 })
                 .collect();
             if failures == 1 {
-                responses.push(batch("ak:cursor:caught-up"));
+                responses.push(batch("ak:cursor:Y2F1Z2h0LXVw"));
             }
             let provider = Provider::new(runner.control(), responses);
             let projector = Projector::default();
@@ -1510,7 +1510,7 @@ mod tests {
                 assert!(result.is_ok());
                 assert_eq!(
                     store.load(scope()).await.unwrap().as_deref(),
-                    Some("ak:cursor:caught-up")
+                    Some("ak:cursor:Y2F1Z2h0LXVw")
                 );
                 assert_eq!(projector.projected(), 1);
             } else {
@@ -1527,7 +1527,7 @@ mod tests {
             assert!(
                 requests
                     .iter()
-                    .all(|request| request.after.as_deref() == Some("ak:cursor:durable"))
+                    .all(|request| request.after.as_deref() == Some("ak:cursor:ZHVyYWJsZQ"))
             );
         }
     }
@@ -1537,7 +1537,7 @@ mod tests {
         for continuation in [None, Some("ak:cursor:replaced"), Some("not-a-cursor")] {
             let store = MemoryStore::new();
             let checkpoint = AccountCursorCheckpoint {
-                cursor: "ak:cursor:durable".into(),
+                cursor: "ak:cursor:ZHVyYWJsZQ".into(),
                 station_cas: Default::default(),
             };
             store
@@ -1586,12 +1586,12 @@ mod tests {
                 failure(),
                 Ok(AccountSubscribeReadAction::ReconnectAfter {
                     reconnect_after_ms: 12_000,
-                    reconnect_cursor: Some("ak:cursor:resume".into()),
+                    reconnect_cursor: Some("ak:cursor:cmVzdW1l".into()),
                     reset_cursor: false,
                     reason: None,
                 }),
                 failure(),
-                batch("ak:cursor:durable"),
+                batch("ak:cursor:ZHVyYWJsZQ"),
                 failure(),
             ],
         );
@@ -1621,18 +1621,18 @@ mod tests {
         assert_eq!(waits, [1, 2, 4, 12, 16, 1].map(Duration::from_secs));
         assert_eq!(
             store.load(scope()).await.unwrap().as_deref(),
-            Some("ak:cursor:durable")
+            Some("ak:cursor:ZHVyYWJsZQ")
         );
     }
 
     fn bad_baseline() -> Result<AccountSubscribeReadAction> {
         let AccountSubscribeReadAction::Batch(mut batch) =
-            station_cas_batch("ak:cursor:first", 2, false, true)?
+            station_cas_batch("ak:cursor:Zmlyc3Q", 2, false, true)?
         else {
             unreachable!()
         };
         let AccountSubscribeReadAction::Batch(second) =
-            station_cas_batch("ak:cursor:second", 1, true, false)?
+            station_cas_batch("ak:cursor:c2Vjb25k", 1, true, false)?
         else {
             unreachable!()
         };
@@ -1650,7 +1650,7 @@ mod tests {
             vec![
                 bad_baseline(),
                 bad_baseline(),
-                batch("ak:cursor:unexpected"),
+                batch("ak:cursor:dW5leHBlY3RlZA"),
             ],
         );
         let projector = Projector::default();
@@ -1757,7 +1757,7 @@ mod tests {
                 .save_account_checkpoint(
                     scope(),
                     AccountCursorCheckpoint {
-                        cursor: "ak:cursor:durable".into(),
+                        cursor: "ak:cursor:ZHVyYWJsZQ".into(),
                         station_cas: Default::default(),
                     },
                 )
@@ -1778,16 +1778,16 @@ mod tests {
                         error: Box::new(Problem::account_revision_stale(
                             "behind",
                             arkret_wire::AccountRevisionStaleProblemExtensions::new(
-                                "ak:cursor:durable",
+                                "ak:cursor:ZHVyYWJsZQ",
                             )
                             .unwrap(),
                         )),
                         retry_after: None,
                     }),
-                    station_cas_batch("ak:cursor:discard", 9, false, false),
+                    station_cas_batch("ak:cursor:ZGlzY2FyZA", 9, false, false),
                     station_cas_batch("ak:cursor:accepted", 2, false, false),
                     station_cas_batch("ak:cursor:conflict", 2, true, false),
-                    station_cas_batch("ak:cursor:fresh", 1, false, true),
+                    station_cas_batch("ak:cursor:ZnJlc2g", 1, false, true),
                 ],
             );
             provider.requests = clock.1.clone();
@@ -1826,7 +1826,7 @@ mod tests {
             let requests = provider.requests.lock().unwrap().clone();
             assert_eq!(requests.len(), 6);
             assert!(requests[..4].iter().all(|r| r == &requests[0]
-                && r.after.as_deref() == Some("ak:cursor:durable")
+                && r.after.as_deref() == Some("ak:cursor:ZHVyYWJsZQ")
                 && r.replace_filter == Some(true)));
             assert_eq!(requests[4].after.as_deref(), Some("ak:cursor:accepted"));
             assert_eq!(requests[0].catchup, Some(true));
@@ -1840,7 +1840,7 @@ mod tests {
                 .await
                 .unwrap()
                 .unwrap();
-            assert_eq!(checkpoint.cursor, "ak:cursor:fresh");
+            assert_eq!(checkpoint.cursor, "ak:cursor:ZnJlc2g");
             assert_eq!(
                 checkpoint
                     .station_cas

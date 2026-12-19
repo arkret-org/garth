@@ -237,9 +237,9 @@ pub fn requested_scope_for_presets(
         constraint.approval_required = Some(true);
         constraint.approval_principal_ids = vec![controller.clone()];
         constraint.approval_relation = Some(GrantApprovalRelation::Controller);
-        vec![constraint]
+        vec![constraint].into()
     } else {
-        Vec::new()
+        Default::default()
     };
     Some(AgentKeyScope {
         actions,
