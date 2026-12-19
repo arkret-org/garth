@@ -1487,7 +1487,7 @@ mod tests {
                 commit_id: ordinary_commit.commit_id.clone(),
                 stream_position: 1,
             },
-            value: serde_json::json!({}),
+            value: serde_json::json!({"schema":"ak.schema.realm_profile.v1","title":"Fixture Realm"}),
         };
         for mut malformed in [
             {

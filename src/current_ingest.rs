@@ -354,7 +354,7 @@ pub fn validate_floor_product_rows(
             CurrentSelector::Relation {
                 primary_conflict_domain,
             } => {
-                let relation = arkret_wire::relation::Relation::from_current_value(
+                let relation = arkret_wire::relation::Relation::from_materialized_current_value(
                     value,
                     realm_id,
                     primary_conflict_domain,
