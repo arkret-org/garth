@@ -804,12 +804,12 @@ mod tests {
         changed.control_commit_id = StreamCommitId::from_digest([99; 32]);
         assert!(check_review(&reviewed, &changed).is_err());
         changed = state;
-        changed.active_authorizations = Default::default();
+        changed.active_authorizations.make_present().clear();
         assert!(check_review(&reviewed, &changed).is_err());
-
-        let absent = canonical_sha256(&changed).unwrap();
-        changed.active_authorizations = Vec::new().into();
-        assert!(check_review(&absent, &changed).is_err());
+        let empty = canonical_sha256(&changed).unwrap();
+        changed.active_authorizations = Default::default();
+        assert!(check_review(&empty, &changed).is_err());
+        assert!(check_review(&reviewed, &changed).is_err());
     }
 
     #[test]

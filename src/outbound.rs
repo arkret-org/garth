@@ -867,6 +867,7 @@ mod tests {
     };
 
     use super::*;
+    use crate::SystemClock;
     use crate::test_fixtures::commit;
 
     #[derive(Clone, Copy, Debug)]
@@ -1936,21 +1937,18 @@ mod tests {
 
     #[tokio::test]
     async fn terminal_items_are_compacted_only_after_the_cutoff() {
-        let engine = OutboundEngine::new(MemoryOutboundQueueStore::new(), FixedClock);
+        let engine = OutboundEngine::new(MemoryOutboundQueueStore::new(), SystemClock);
         let queued = submission(3);
         let event_id = queued.event_id.clone();
         engine.enqueue(queued).await.unwrap();
         engine.cancel(event_id).await.unwrap();
+        let settled = engine.snapshot().await.unwrap().items[0]
+            .settled_at
+            .unwrap();
+        assert_eq!(engine.compact_terminal_before(settled).await.unwrap(), 0);
         assert_eq!(
             engine
-                .compact_terminal_before(FixedClock.now())
-                .await
-                .unwrap(),
-            0
-        );
-        assert_eq!(
-            engine
-                .compact_terminal_before(FixedClock.now() + jiff::SignedDuration::from_millis(1))
+                .compact_terminal_before(settled + jiff::SignedDuration::from_millis(1))
                 .await
                 .unwrap(),
             1
