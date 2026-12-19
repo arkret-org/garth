@@ -4513,10 +4513,9 @@ pub(crate) mod tests {
             serde_json::json!({"content":{"kind":"ak.content.text","body":"Realm Device original"}}),
         );
         let principal: arkret_wire::DidCoreId = "ak:did_core:webvh:zRealmSender".parse().unwrap();
-        event.actor_id = arkret_wire::ActorId::realm(arkret_wire::RealmActorId::new(
-            event.realm_id().unwrap(),
-            principal,
-        ).unwrap());
+        event.actor_id = arkret_wire::ActorId::realm(
+            arkret_wire::RealmActorId::new(event.realm_id().unwrap(), principal).unwrap(),
+        );
         let method = arkret_wire::DidUrl::new(format!(
             "did:webvh:zRealmSender:host.example#{}",
             crate::test_fixtures::device_id()

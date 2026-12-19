@@ -760,10 +760,13 @@ mod tests {
     }
 
     fn realm_actor(label: &str) -> ActorId {
-        ActorId::realm(arkret_wire::RealmActorId::new(
-            realm_id(),
-            DidCoreId::new(format!("ak:did_core:webvh:z{label}")).unwrap(),
-        ).unwrap())
+        ActorId::realm(
+            arkret_wire::RealmActorId::new(
+                realm_id(),
+                DidCoreId::new(format!("ak:did_core:webvh:z{label}")).unwrap(),
+            )
+            .unwrap(),
+        )
     }
 
     #[test]
@@ -812,14 +815,13 @@ mod tests {
             .is_err()
         );
         let mut wrong_realm = claims;
-        wrong_realm.claims[0].claim_attestation.requester_actor_id =
-            ActorId::realm(arkret_wire::RealmActorId::new(
-                RealmId::from_event_id(&EventId::from_digest(
-                    DigestSuite::Sha256,
-                    [44; 32],
-                )),
+        wrong_realm.claims[0].claim_attestation.requester_actor_id = ActorId::realm(
+            arkret_wire::RealmActorId::new(
+                RealmId::from_event_id(&EventId::from_digest(DigestSuite::Sha256, [44; 32])),
                 commit.actor_id.signing_principal_id().unwrap().clone(),
-            ).unwrap());
+            )
+            .unwrap(),
+        );
         bind_test_attestation(&mut wrong_realm);
         assert!(
             verify_welcome_claim(
@@ -1019,10 +1021,16 @@ mod tests {
     fn realm_recipient_binds_claim_to_verified_governance_and_exact_tenure() {
         let (authority, genesis) = verified_governance();
         let realm = authority.realm_id().clone();
-        let actor = ActorId::realm(arkret_wire::RealmActorId::new(
-            realm.clone(),
-            realm_actor("Recipient").signing_principal_id().unwrap().clone(),
-        ).unwrap());
+        let actor = ActorId::realm(
+            arkret_wire::RealmActorId::new(
+                realm.clone(),
+                realm_actor("Recipient")
+                    .signing_principal_id()
+                    .unwrap()
+                    .clone(),
+            )
+            .unwrap(),
+        );
         let commit = accepted_commit_in(realm.clone(), KEYPACKAGE);
         let mut welcome = recipient_welcome(&commit);
         welcome.effective_scope = commit.scope_ref.clone();

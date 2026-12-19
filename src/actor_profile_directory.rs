@@ -179,12 +179,9 @@ impl Default for ActorProfileDirectory {
 
 impl ActorProfileDirectory {
     pub fn new() -> Self {
-        Self::with_fresh_for(
-            Some(jiff::SignedDuration::from_secs(
-                DEFAULT_ACTOR_PROFILE_FRESH_FOR_SECONDS,
-            ))
-            .expect("the default freshness window is a valid duration"),
-        )
+        Self::with_fresh_for(SignedDuration::from_secs(
+            DEFAULT_ACTOR_PROFILE_FRESH_FOR_SECONDS,
+        ))
     }
 
     pub fn with_fresh_for(fresh_for: SignedDuration) -> Self {
@@ -384,7 +381,7 @@ mod tests {
 
     fn instant(offset_seconds: i64) -> Timestamp {
         let base: Timestamp = "2026-08-11T00:00:00Z".parse().unwrap();
-        base + Some(jiff::SignedDuration::from_secs(offset_seconds)).unwrap()
+        base + jiff::SignedDuration::from_secs(offset_seconds)
     }
 
     fn shared_realm() -> RealmId {

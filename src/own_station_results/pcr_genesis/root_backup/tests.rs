@@ -336,7 +336,7 @@ async fn mnemonic_root_import_checks_original_signers_and_keeps_only_selected_hi
                 algorithms: anchor.anchor_algorithms.clone(),
             },
             not_before: authorize.not_before,
-            expires_at: authorize.not_before + jiff::SignedDuration::from_hours((1) * 24),
+            expires_at: authorize.not_before + jiff::SignedDuration::from_hours(24),
         };
         let proof = proposal
             .clone()

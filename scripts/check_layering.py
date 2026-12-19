@@ -98,7 +98,7 @@ def main():
         for history in (False, True):
             features = f"{feature},public-mls-history" if history else feature
             tree = subprocess.run(
-                ["cargo", "tree", "--color", "never", "--edges", "normal", "--prefix", "none",
+                ["cargo", "tree", "--locked", "--color", "never", "--edges", "normal", "--prefix", "none",
                  "--no-default-features", "--features", features, "--target", target],
                 cwd=root, text=True, stdout=subprocess.PIPE, timeout=1800, check=True,
             )

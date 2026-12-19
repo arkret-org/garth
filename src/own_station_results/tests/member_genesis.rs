@@ -168,7 +168,7 @@ pub(crate) fn historical_native_client_materials(
         743,
         [43; 32],
         "signing-1",
-        crate::test_fixtures::at(0) - jiff::SignedDuration::from_hours((1) * 24),
+        crate::test_fixtures::at(0) - jiff::SignedDuration::from_hours(24),
         arkret_canonical::Timestamp::now(),
     )
     .unwrap();
@@ -262,10 +262,13 @@ fn native_client_materials_for_station(
     let binding = OwnStationDeviceBinding::from_description(&base, &description).unwrap();
     let key = SigningKey::from_bytes(&[123; 32]);
     let metadata = arkret_models_applet::AppletManagedDeviceMetadata {
-        actor_id: arkret_wire::ActorId::realm(arkret_wire::RealmActorId::new(
-            original.event.realm_id().unwrap(),
-            arkret_wire::DidCoreId::new("ak:did_core:webvh:zbot").unwrap(),
-        ).unwrap()),
+        actor_id: arkret_wire::ActorId::realm(
+            arkret_wire::RealmActorId::new(
+                original.event.realm_id().unwrap(),
+                arkret_wire::DidCoreId::new("ak:did_core:webvh:zbot").unwrap(),
+            )
+            .unwrap(),
+        ),
         device_id: crate::test_fixtures::device_id(),
         authorization_event_id: EventId::from_digest(
             arkret_canonical::DigestSuite::Sha256,

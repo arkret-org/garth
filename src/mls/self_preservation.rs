@@ -86,7 +86,7 @@ mod tests {
         let started = at(0);
         assert!(!should_force_epoch_advance(
             started,
-            started - jiff::SignedDuration::from_hours((1) * 24),
+            started - jiff::SignedDuration::from_hours(24),
             0,
             false
         ));

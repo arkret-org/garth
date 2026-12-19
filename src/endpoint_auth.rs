@@ -851,7 +851,7 @@ mod tests {
             device_generation: 2,
             delegation_depth: 1,
             not_before: start,
-            expires_at: start + jiff::SignedDuration::from_hours((1) * 24),
+            expires_at: start + jiff::SignedDuration::from_hours(24),
         };
         assert!(can_retry_reconfirmation(&frozen, &frozen, start));
         let mut replacement = frozen.clone();

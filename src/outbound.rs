@@ -1506,7 +1506,7 @@ mod tests {
             &unrelated.event_id
         );
         assert!(reopened.claim_due(now).is_none());
-        reopened.compact_terminal_before(now + jiff::SignedDuration::from_hours((1) * 24));
+        reopened.compact_terminal_before(now + jiff::SignedDuration::from_hours(24));
         assert_eq!(
             reopened.get(&first.event_id).unwrap().request(),
             &first.request
@@ -1532,7 +1532,7 @@ mod tests {
         assert!(!restarted.retry_unknown(&id, FixedClock.now()).unwrap());
         assert!(
             restarted
-                .claim_due(FixedClock.now() + jiff::SignedDuration::from_hours((1) * 24))
+                .claim_due(FixedClock.now() + jiff::SignedDuration::from_hours(24))
                 .is_none()
         );
         let available = AuthorityClient::new(ScriptedTransport::new(Scripted::Accept));

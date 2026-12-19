@@ -126,7 +126,6 @@ mod tests {
 
     use arkret_models_crypto::{LocalMlsKeyPackageInventoryEntry, MlsKeyPackageState};
     use arkret_wire::{DidCoreId, Hash};
-    use jiff::SignedDuration;
 
     use super::*;
     use crate::test_fixtures::{at, device_id};
@@ -177,7 +176,7 @@ mod tests {
         let expected = inventory(vec![entry(
             "kp-1",
             MlsKeyPackageState::Published,
-            at(0) + jiff::SignedDuration::from_hours((7) * 24),
+            at(0) + jiff::SignedDuration::from_hours(7 * 24),
         )]);
         store
             .save(&account_id(), &device_id(), &expected)
@@ -227,22 +226,22 @@ mod tests {
 
     #[test]
     fn expired_and_consumed_packages_do_not_count_toward_the_low_water_mark() {
-        let now = at(0) + jiff::SignedDuration::from_hours((1) * 24);
+        let now = at(0) + jiff::SignedDuration::from_hours(24);
         let inventory = inventory(vec![
             entry(
                 "kp-1",
                 MlsKeyPackageState::Published,
-                now + jiff::SignedDuration::from_hours((7) * 24),
+                now + jiff::SignedDuration::from_hours(7 * 24),
             ),
             entry(
                 "kp-2",
                 MlsKeyPackageState::Published,
-                now - jiff::SignedDuration::from_hours((1) * 24),
+                now - jiff::SignedDuration::from_hours(24),
             ),
             entry(
                 "kp-3",
                 MlsKeyPackageState::Consumed,
-                now + jiff::SignedDuration::from_hours((7) * 24),
+                now + jiff::SignedDuration::from_hours(7 * 24),
             ),
         ]);
         assert_eq!(key_package_deficit(&inventory, now, 3), 2);

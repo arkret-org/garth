@@ -9,6 +9,9 @@ fi
 
 cd "$(dirname "$0")/.."
 
+python3 scripts/test_check_layering.py
+python3 scripts/check_layering.py
+
 # Scoped to this package on purpose. The SDK is a sibling path dependency, and
 # `cargo fmt --all` reaches into that repository and rewrites it.
 echo "==> cargo +nightly fmt -- --check"
@@ -27,7 +30,5 @@ if [ "$quick" -eq 0 ]; then
     echo "==> cargo check --target wasm32-unknown-unknown --no-default-features --features wasm"
     cargo check --target wasm32-unknown-unknown --no-default-features --features wasm
 fi
-
-python3 scripts/check_layering.py
 
 echo "gate: PASS"

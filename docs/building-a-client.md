@@ -164,6 +164,37 @@ previews; they are never durable and never touch a commit stream. `WebSocketSock
 socket I/O and fresh DPoP signing outside the runtime-neutral core; the
 selected binding and close-code vocabulary come from the SDK.
 
+### Renew a call without reopening revoked tracks
+
+Keep one `call_media_lease::MediaLeases` per authenticated store and one
+`call_media_lease::MediaLeg` per dial. Share the same leg with the
+watchdog and the credential renewal task. Feed live lease frames to
+`MediaLeases::observe` with the authenticated device session and both host
+clocks. Never persist or replay these frames. Read the grant using
+`MediaCut::expected_join` set to the leg's exact Join commit.
+
+1. Call `MediaLeg::admit` before starting preconfigured capture. A missing
+   grant or an uncovered requested track prevents startup.
+2. During the call, execute each `LeaseEffect` from `MediaLeg::observe`.
+   `Stop` identifies only the tracks to turn off. Close the transport if a
+   requested stop fails. `Keep` never asks the host to start capture.
+3. Resolve a `call_recovery::CallMediaEpochCut` from one verified snapshot.
+   Retain the epoch barrier and accumulated exclusions through retries.
+   For a pending refresh, use `PendingRefresh::decide` with the exact
+   synchronized Join and its own grant. While waiting, keep the pending
+   credentials without submitting a second Join.
+4. For an in-place update, execute the effects from `adopt_verified` before
+   refreshing the transport. Recheck the grant after the asynchronous update.
+   For a reconnect, keep the replacement muted until the accepted cut and
+   lease have been checked again. Use `permitted_tracks` to limit publication
+   to the current grant and local intent. Keep screen sharing off until the
+   user explicitly starts it again.
+5. Retire the leg on hangup, redial or session replacement. A delayed
+   credential response cannot reactivate that leg.
+
+The tests in `src/call_media_lease.rs` cover all 64 grant transitions.
+Inkson executes the effects in `src/views/call/media.rs`.
+
 ## Platform notes
 
 - Native Rust hosts normally use `NativeExecutor` and a durable store.
