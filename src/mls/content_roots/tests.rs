@@ -626,3 +626,46 @@ async fn original_state_lookup_rejects_conflicts_misdirection_and_missing_root_r
             .is_err()
     );
 }
+
+#[tokio::test]
+async fn authenticated_attachment_replay_is_exact_and_cannot_replace_the_winner() {
+    let (root, backup, producer, _) = fixture();
+    let store = YieldingStore::default();
+    let endpoint = EndpointId::Device {
+        device_id: backup.signature_proof.device_id.clone().unwrap(),
+    };
+    let vault = ContentRootVault::new(&store, &backup.actor_id, &endpoint);
+    let context = arkret_models_crypto::AttachmentContentKeyContext {
+        effective_scope: root.root_context.effective_scope,
+        genesis_event_ref: root.root_context.genesis_event_ref,
+        epoch: root.root_context.epoch,
+        scheme: arkret_crypto::blob_aead::SCHEME_STREAM.into(),
+        encryption_algorithm: arkret_crypto::blob_aead::ALG_STREAM_XCHACHA.into(),
+        content_key_salt: arkret_models_crypto::AttachmentContentKeySalt::from_bytes([42; 32]),
+        producer,
+    };
+    let blob = |digit: &str| {
+        arkret_wire::BlobRef::new(format!("ak:blob:sha256:{}", digit.repeat(64))).unwrap()
+    };
+    let (first, second) = (blob("1"), blob("2"));
+    let (a, b) = tokio::join!(
+        vault.bind_authenticated_attachment(&context, &first),
+        vault.bind_authenticated_attachment(&context, &second)
+    );
+    assert_ne!(a.is_ok(), b.is_ok());
+    let (winner, loser) = if a.is_ok() {
+        (&first, &second)
+    } else {
+        (&second, &first)
+    };
+    vault
+        .bind_authenticated_attachment(&context, winner)
+        .await
+        .unwrap();
+    assert!(
+        vault
+            .bind_authenticated_attachment(&context, loser)
+            .await
+            .is_err()
+    );
+}

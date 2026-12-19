@@ -348,6 +348,19 @@ impl<'a> ContentRootVault<'a> {
             .transpose()
     }
 
+    /// Record only after complete ciphertext authentication and before release.
+    /// The structured selector cannot collide with an outbound (operation, path).
+    pub async fn bind_authenticated_attachment(
+        &self,
+        context: &arkret_models_crypto::AttachmentContentKeyContext,
+        reference: &arkret_wire::BlobRef,
+    ) -> Result<()> {
+        context.validate().map_err(rejected)?;
+        let key = self.key("content-salt", ("blob-attachment", context))?;
+        self.retain_recovery_bytes(&key, reference.as_str().as_bytes())
+            .await
+    }
+
     async fn retain_recovery_bytes(&self, key: &str, bytes: &[u8]) -> Result<()> {
         let mut retained = self
             .store
