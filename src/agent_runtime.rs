@@ -429,7 +429,10 @@ fn check_certificate(
     Ok(())
 }
 
-fn supersessions(state: &KeyState) -> Vec<AgentKeySupersession> {
+fn supersessions(state: &KeyState) -> arkret_canonical::OptionalField<Vec<AgentKeySupersession>> {
+    if state.active_authorizations.is_empty() {
+        return Default::default();
+    }
     let mut rows: Vec<_> = state
         .active_authorizations
         .iter()
@@ -442,7 +445,7 @@ fn supersessions(state: &KeyState) -> Vec<AgentKeySupersession> {
         (a.key_id.as_str(), a.authorized_event_ref.as_str())
             .cmp(&(b.key_id.as_str(), b.authorized_event_ref.as_str()))
     });
-    rows
+    rows.into()
 }
 
 fn agent_actor(state: &KeyState) -> ActorId {
@@ -524,7 +527,7 @@ mod tests {
             requested_scope: AgentKeyScope {
                 actions: vec![],
                 resources: vec![],
-                constraints: vec![],
+                constraints: Default::default(),
             },
             active_authorizations: vec![AgentKeyAuthorizationState {
                 key_id: NonEmptyString::new("agent-key-old").unwrap(),
@@ -537,7 +540,8 @@ mod tests {
                     [9; 32],
                 ),
                 expires_at: None,
-            }],
+            }]
+            .into(),
             current_signer_evidence: None,
             current_key_authorization: None,
             control_commit_id: StreamCommitId::from_digest([3; 32]),
@@ -628,10 +632,11 @@ mod tests {
             verification_method: payload.verification_method.clone(),
             authorized_event_ref: event_id.clone(),
             expires_at: payload.expires_at,
-        }];
+        }]
+        .into();
         assert!(runtime_scope(&state, now).is_err());
         let mut revoked = state.clone();
-        revoked.active_authorizations.clear();
+        revoked.active_authorizations = Default::default();
         assert_eq!(runtime_scope(&revoked, now).unwrap(), None);
         // A matching row alone cannot replace the original signed evidence.
         assert!(prepare_reconfirmation(&state, key_id.as_str()).is_err());
@@ -656,7 +661,7 @@ mod tests {
         changed.control_commit_id = StreamCommitId::from_digest([4; 32]);
         assert!(runtime_subject(&verified, &changed, key_id.as_str()).is_err());
         changed = key_state.clone();
-        changed.active_authorizations.clear();
+        changed.active_authorizations = Default::default();
         assert!(
             authorize_runtime_key(&verified, &changed, key_id.clone(), cert.clone(), now).is_err()
         );

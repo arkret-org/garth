@@ -369,7 +369,7 @@ mod tests {
         for failures in [1, 4] {
             let store = crate::MemoryStore::new();
             let checkpoint = AccountCursorCheckpoint {
-                cursor: "ak:cursor:durable".into(),
+                cursor: "ak:cursor:ZHVyYWJsZQ".into(),
                 station_cas: Default::default(),
             };
             store
@@ -388,7 +388,7 @@ mod tests {
                         error: Box::new(arkret_wire::Problem::account_revision_stale(
                             "verified frontier is behind",
                             arkret_wire::AccountRevisionStaleProblemExtensions::new(
-                                "ak:cursor:durable",
+                                "ak:cursor:ZHVyYWJsZQ",
                             )
                             .unwrap(),
                         )),
@@ -399,7 +399,7 @@ mod tests {
                 transport.responses.lock().unwrap().push_back(Ok(
                     AccountSubscribeReadAction::Batch(AccountSubscribeBatch {
                         frames: Vec::new(),
-                        cursor: "ak:cursor:caught-up".into(),
+                        cursor: "ak:cursor:Y2F1Z2h0LXVw".into(),
                         reconnect_after_ms: None,
                     }),
                 ));
@@ -419,7 +419,7 @@ mod tests {
                 assert!(result.is_ok());
                 assert_eq!(
                     store.load(scope()).await.unwrap().as_deref(),
-                    Some("ak:cursor:caught-up")
+                    Some("ak:cursor:Y2F1Z2h0LXVw")
                 );
                 assert_eq!(projector.calls.load(Ordering::SeqCst), 1);
             } else {
@@ -434,7 +434,7 @@ mod tests {
             let requests = transport.requests.lock().unwrap();
             assert_eq!(requests.len(), if failures == 1 { 2 } else { 4 });
             assert!(requests.iter().all(|request| request.after.as_deref()
-                == Some("ak:cursor:durable")
+                == Some("ak:cursor:ZHVyYWJsZQ")
                 && request.catchup == Some(true)));
         }
     }
@@ -444,7 +444,7 @@ mod tests {
         for continuation in [None, Some("ak:cursor:replaced"), Some("not-a-cursor")] {
             let store = crate::MemoryStore::new();
             let checkpoint = AccountCursorCheckpoint {
-                cursor: "ak:cursor:durable".into(),
+                cursor: "ak:cursor:ZHVyYWJsZQ".into(),
                 station_cas: Default::default(),
             };
             store
@@ -495,7 +495,7 @@ mod tests {
             .save_account_checkpoint(
                 scope(),
                 AccountCursorCheckpoint {
-                    cursor: "ak:cursor:durable".into(),
+                    cursor: "ak:cursor:ZHVyYWJsZQ".into(),
                     station_cas: Default::default(),
                 },
             )
@@ -546,7 +546,7 @@ mod tests {
         assert_eq!(projector.calls.load(Ordering::SeqCst), 0);
         assert_eq!(
             store.load(scope()).await.unwrap().as_deref(),
-            Some("ak:cursor:durable")
+            Some("ak:cursor:ZHVyYWJsZQ")
         );
         assert!(
             transport
@@ -555,7 +555,7 @@ mod tests {
                 .unwrap()
                 .iter()
                 .all(
-                    |request| request.after.as_deref() == Some("ak:cursor:durable")
+                    |request| request.after.as_deref() == Some("ak:cursor:ZHVyYWJsZQ")
                         && request.catchup == Some(true)
                 )
         );
@@ -570,7 +570,7 @@ mod tests {
                     .save_account_checkpoint(
                         scope(),
                         AccountCursorCheckpoint {
-                            cursor: "ak:cursor:old".to_owned(),
+                            cursor: "ak:cursor:b2xk".to_owned(),
                             station_cas: Default::default(),
                         },
                     )
@@ -606,7 +606,7 @@ mod tests {
             assert_eq!(requests.len(), 1);
             assert_eq!(
                 requests[0].after.as_deref(),
-                resumed.then_some("ak:cursor:old")
+                resumed.then_some("ak:cursor:b2xk")
             );
             assert_eq!(requests[0].catchup, Some(true));
             assert_eq!(requests[0].replace_filter, resumed.then_some(true));
@@ -620,7 +620,7 @@ mod tests {
             .save_account_checkpoint(
                 scope(),
                 AccountCursorCheckpoint {
-                    cursor: "ak:cursor:expired".into(),
+                    cursor: "ak:cursor:ZXhwaXJlZA".into(),
                     station_cas: Default::default(),
                 },
             )
@@ -641,7 +641,7 @@ mod tests {
             }),
             Ok(AccountSubscribeReadAction::Batch(AccountSubscribeBatch {
                 frames: Vec::new(),
-                cursor: "ak:cursor:fresh".into(),
+                cursor: "ak:cursor:ZnJlc2g".into(),
                 reconnect_after_ms: None,
             })),
         ]);
@@ -659,7 +659,7 @@ mod tests {
         {
             let requests = transport.requests.lock().unwrap();
             assert_eq!(requests.len(), 2);
-            assert_eq!(requests[0].after.as_deref(), Some("ak:cursor:expired"));
+            assert_eq!(requests[0].after.as_deref(), Some("ak:cursor:ZXhwaXJlZA"));
             assert_eq!(requests[1].after, None);
             assert_eq!(requests[1].catchup, Some(true));
             assert_eq!(requests[1].replace_filter, None);
@@ -667,7 +667,7 @@ mod tests {
         assert_eq!(projector.resets.load(Ordering::SeqCst), 1);
         assert_eq!(
             store.load(scope()).await.unwrap().as_deref(),
-            Some("ak:cursor:fresh")
+            Some("ak:cursor:ZnJlc2g")
         );
     }
 
@@ -678,7 +678,7 @@ mod tests {
             .save_account_checkpoint(
                 scope(),
                 AccountCursorCheckpoint {
-                    cursor: "ak:cursor:valid".into(),
+                    cursor: "ak:cursor:dmFsaWQ".into(),
                     station_cas: Default::default(),
                 },
             )
@@ -716,7 +716,7 @@ mod tests {
         assert_eq!(projector.resets.load(Ordering::SeqCst), 0);
         assert_eq!(
             store.load(scope()).await.unwrap().as_deref(),
-            Some("ak:cursor:valid")
+            Some("ak:cursor:dmFsaWQ")
         );
     }
 
@@ -745,7 +745,7 @@ mod tests {
     async fn reset_reconnect_clears_the_durable_cursor() {
         let store = crate::MemoryStore::new();
         store
-            .save(scope(), "ak:cursor:old".to_owned())
+            .save(scope(), "ak:cursor:b2xk".to_owned())
             .await
             .unwrap();
         let subscription = AccountSubscription::new(ImmediateExecutor, store.clone());
@@ -810,7 +810,7 @@ mod tests {
         let transport = ScriptedTransport::cancelling(
             vec![AccountSubscribeReadAction::ReconnectAfter {
                 reconnect_after_ms: 1,
-                reconnect_cursor: Some("ak:cursor:resume".to_owned()),
+                reconnect_cursor: Some("ak:cursor:cmVzdW1l".to_owned()),
                 reason: None,
                 reset_cursor: false,
             }],
@@ -871,7 +871,7 @@ mod tests {
         let transport = ScriptedTransport::new(vec![AccountSubscribeReadAction::Batch(
             AccountSubscribeBatch {
                 frames: Vec::new(),
-                cursor: "ak:cursor:local".to_owned(),
+                cursor: "ak:cursor:bG9jYWw".to_owned(),
                 reconnect_after_ms: None,
             },
         )]);
@@ -889,7 +889,7 @@ mod tests {
         assert_eq!(calls.get(), 1);
         assert_eq!(
             store.load(scope()).await.unwrap().as_deref(),
-            Some("ak:cursor:local")
+            Some("ak:cursor:bG9jYWw")
         );
     }
 
@@ -897,7 +897,7 @@ mod tests {
     async fn failed_projection_never_advances_the_cursor() {
         let store = crate::MemoryStore::new();
         store
-            .save(scope(), "ak:cursor:old".to_owned())
+            .save(scope(), "ak:cursor:b2xk".to_owned())
             .await
             .unwrap();
         let subscription = AccountSubscription::new(ImmediateExecutor, store.clone());
@@ -923,7 +923,7 @@ mod tests {
         );
         assert_eq!(
             store.load(scope()).await.unwrap().as_deref(),
-            Some("ak:cursor:old")
+            Some("ak:cursor:b2xk")
         );
     }
 }

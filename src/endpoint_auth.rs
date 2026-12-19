@@ -161,7 +161,7 @@ pub async fn verified_directory_device(
         verify_endpoint_auth_bundle(entry, account, &expected, now, &verifier)?;
         if let Some(old) = state.live.get(device) {
             let old = &old.device_projection;
-            if old.authorized_generation_ref == projection.authorized_generation_ref
+            if old.authorized_device_generation == projection.authorized_device_generation
                 && (old.attested_at > projection.attested_at
                     || (old.attested_at == projection.attested_at && old != projection))
             {
@@ -254,11 +254,9 @@ fn expected_device(
     let hpke = arkret_canonical::decode_multibase_base58btc(projection.hpke_key.as_str())?;
     if hpke.len() != 34
         || hpke[..2] != [0xec, 1]
-        || entry
-            .bundle
-            .generation_entries
-            .last()
-            .is_none_or(|g| g.certificate.device_generation != projection.authorized_generation_ref)
+        || entry.bundle.generation_entries.last().is_none_or(|g| {
+            g.certificate.device_generation != projection.authorized_device_generation
+        })
     {
         return Err(rejected(
             "device encryption key or authorized generation mismatch",
@@ -308,7 +306,7 @@ pub fn verify_retained_projection(
         &persisted.device_authorize_event_id,
         now,
     )?;
-    if current.authorized_generation_ref != persisted.authorized_generation_ref
+    if current.authorized_device_generation != persisted.authorized_device_generation
         || current.device_signing_key_did != persisted.device_signing_key_did
         || current.hpke_key != persisted.hpke_key
         || current.authorization_window != persisted.authorization_window
@@ -597,7 +595,10 @@ fn prior_subject(
     let verifier = WebvhEndpointVerifier::new_historical(entry, account, cut, &state.pins)
         .map_err(rejected)?;
     verify_endpoint_auth_bundle(entry, account, &subject, cut, &verifier)?;
-    Ok((subject, prior.device_projection.authorized_generation_ref))
+    Ok((
+        subject,
+        prior.device_projection.authorized_device_generation,
+    ))
 }
 
 /// Returns the original endpoint, never a live authorization or a session.

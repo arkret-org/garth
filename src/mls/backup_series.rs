@@ -130,7 +130,7 @@ mod tests {
             actor_id: actor_id(),
             device_id: Some(device_id()),
             backup_kind: BackupKind::SecretStorage,
-            mixed_secret_storage: Some(false),
+            secret_storage_mixed: Some(false),
             backup_version: "kb_1".to_owned(),
             recovery_policy_ref: None,
             created_at: at(0),

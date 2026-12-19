@@ -1383,7 +1383,12 @@ fn verify_original_signer(
                     key.public_key_base64url.as_str()
                 }
             }
-            SignerKeyQuerySelector::HistoricalRealmDevice { device_id, .. } => {
+            SignerKeyQuerySelector::HistoricalRealmDevice {
+                actor_id,
+                device_id,
+                verification_method,
+                ..
+            } => {
                 let SignerKeyResolution::HistoricalRealmDeviceResolved {
                     key,
                     accepted_at,
@@ -1396,21 +1401,16 @@ fn verify_original_signer(
                 else {
                     return Err(protocol("exact historical Realm Device key is unavailable"));
                 };
-                if *accepted_at != full.commit.committed_at {
-                    return Err(protocol(
-                        "Realm Device key belongs to a different acceptance coordinate",
-                    ));
-                }
                 let fact = arkret_models_kernel::authority_commit::RealmDeviceHistoricalSignerFact {
                     kind: arkret_models_kernel::authority_commit::RealmDeviceHistoricalSignerFactKind::RealmDevice,
                     event_id: event.event_id.clone(),
-                    actor_id: event.actual_signer().clone(),
-                    verification_method: proof.verification_method.clone(),
+                    actor_id: actor_id.clone(),
+                    device_id: device_id.clone(),
+                    verification_method: verification_method.clone(),
                     public_key_base64url: key.public_key_base64url.clone(),
                     accepted_at: *accepted_at,
-                    device_id: device_id.clone(),
                     authorization_event_id: authorization_event_id.clone(),
-                    authorized_generation_ref: *authorized_device_generation,
+                    authorized_device_generation: *authorized_device_generation,
                     applet_admission: applet_admission.as_deref().cloned(),
                     ghost_binding: ghost_binding.as_deref().cloned(),
                 };
@@ -3091,14 +3091,16 @@ pub(crate) mod tests {
                         SignerKeyResolution::Unavailable { selector }
                     } else {
                         SignerKeyResolution::HistoricalRealmDeviceResolved {
-                            authorization_event_id: arkret_wire::EventId::from_digest(
-                                arkret_canonical::DigestSuite::Sha256,
-                                [78; 32],
-                            ),
-                            authorized_device_generation: 1,
+                            selector,
+                            authorization_event_id: serde_json::from_value(
+                                body["__authorization_event_id"].clone(),
+                            )
+                            .unwrap(),
+                            authorized_device_generation: body["__authorized_device_generation"]
+                                .as_u64()
+                                .unwrap(),
                             applet_admission: None,
                             ghost_binding: None,
-                            selector,
                             key: serde_json::from_value(key.clone()).unwrap(),
                             accepted_at: if body["__wrong_time"] == true {
                                 crate::test_fixtures::at(4)
@@ -4563,13 +4565,14 @@ pub(crate) mod tests {
             crate::test_fixtures::commit(79, &event, crate::test_fixtures::realm_stream(), 2);
         commit.committed_at = crate::test_fixtures::at(3);
         let fact = arkret_models_kernel::authority_commit::RealmDeviceHistoricalSignerFact {
-            applet_admission: None, ghost_binding: None,
             kind: arkret_models_kernel::authority_commit::RealmDeviceHistoricalSignerFactKind::RealmDevice,
             event_id: event.event_id.clone(), actor_id: event.actor_id.clone(),
             verification_method: method,
             public_key_base64url: arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(key.verifying_key().as_bytes())).unwrap(),
             accepted_at: commit.committed_at, device_id: crate::test_fixtures::device_id(),
-            authorization_event_id: arkret_wire::EventId::from_digest(suite,[78;32]), authorized_generation_ref: 1,
+            authorization_event_id: arkret_wire::EventId::from_digest(suite,[78;32]), authorized_device_generation: 1,
+            applet_admission: None,
+            ghost_binding: None,
         };
         commit.producer_signer_fact_digest = Some(fact.digest().unwrap());
         let full = arkret_wire::CommittedEventFullView {
@@ -4589,6 +4592,8 @@ pub(crate) mod tests {
                 key.verifying_key()
             };
             let (client, server, observed) = observed_client(vec![serde_json::json!({
+                "__authorization_event_id": fact.authorization_event_id,
+                "__authorized_device_generation": fact.authorized_device_generation,
                 "__realm_key": {"public_key_base64url": arkret_canonical::base64url_encode(public.as_bytes())},
                 "__wrong_time": refusal == "wrong_time", "__wrong_target": refusal == "wrong_target", "__unavailable": refusal == "unavailable",
             })]);

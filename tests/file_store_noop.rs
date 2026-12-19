@@ -51,13 +51,13 @@ async fn file_store_reopens_durable_cursor() {
     let path = directory.path().join("garth.json");
     FileStore::open(&path)
         .unwrap()
-        .save(scope(), "ak:cursor:durable".to_owned())
+        .save(scope(), "ak:cursor:ZHVyYWJsZQ".to_owned())
         .await
         .unwrap();
     let reopened = FileStore::open(&path).unwrap();
     assert_eq!(
         reopened.load(scope()).await.unwrap().as_deref(),
-        Some("ak:cursor:durable")
+        Some("ak:cursor:ZHVyYWJsZQ")
     );
 }
 
@@ -101,7 +101,7 @@ async fn clear_missing_cursor_is_idempotent() {
     let path = directory.path().join("garth.json");
     let store = FileStore::open(&path).unwrap();
     store
-        .save(scope(), "ak:cursor:present".to_owned())
+        .save(scope(), "ak:cursor:cHJlc2VudA".to_owned())
         .await
         .unwrap();
     store.clear(scope()).await.unwrap();
@@ -125,21 +125,21 @@ async fn independent_handles_preserve_each_others_cursor_updates() {
     };
 
     first
-        .save(scope(), "ak:cursor:first".to_owned())
+        .save(scope(), "ak:cursor:Zmlyc3Q".to_owned())
         .await
         .unwrap();
     second
-        .save(other_scope.clone(), "ak:cursor:second".to_owned())
+        .save(other_scope.clone(), "ak:cursor:c2Vjb25k".to_owned())
         .await
         .unwrap();
 
     assert_eq!(
         second.load(scope()).await.unwrap().as_deref(),
-        Some("ak:cursor:first")
+        Some("ak:cursor:Zmlyc3Q")
     );
     assert_eq!(
         first.load(other_scope).await.unwrap().as_deref(),
-        Some("ak:cursor:second")
+        Some("ak:cursor:c2Vjb25k")
     );
 }
 
