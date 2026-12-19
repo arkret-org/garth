@@ -1182,7 +1182,7 @@ fn prepare_original(
         }
     } else if let Some(actor) = event.actual_signer().as_realm_actor_id() {
         if event.scope_ref.realm_id() != Some(&actor.realm_id)
-            || event.executed_by.is_some()
+            || (event.executed_by.is_some() && event.ghost_gateway().is_none())
             || full.commit.producer_signer_fact_digest.is_none()
             || !matches!(event.scope_ref, arkret_wire::ScopeRef::Realm { .. })
         {
@@ -1198,7 +1198,7 @@ fn prepare_original(
             .ok_or_else(|| protocol("Realm Device original has no complete device method"))?;
         SignerKeyQuerySelector::HistoricalRealmDevice {
             sender_kind: arkret_models_identity::RealmDeviceSignerKind::RealmDevice,
-            actor_id: event.actor_id.clone(),
+            actor_id: event.actual_signer().clone(),
             device_id,
             verification_method: proof.verification_method.clone(),
             committed_event_ref: target,
@@ -4513,10 +4513,10 @@ pub(crate) mod tests {
             serde_json::json!({"content":{"kind":"ak.content.text","body":"Realm Device original"}}),
         );
         let principal: arkret_wire::DidCoreId = "ak:did_core:webvh:zRealmSender".parse().unwrap();
-        event.actor_id = arkret_wire::ActorId::realm(arkret_wire::RealmActorId {
-            realm_id: event.realm_id().unwrap(),
-            principal_id: principal,
-        });
+        event.actor_id = arkret_wire::ActorId::realm(arkret_wire::RealmActorId::new(
+            event.realm_id().unwrap(),
+            principal,
+        ).unwrap());
         let method = arkret_wire::DidUrl::new(format!(
             "did:webvh:zRealmSender:host.example#{}",
             crate::test_fixtures::device_id()
