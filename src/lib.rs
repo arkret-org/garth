@@ -16,6 +16,7 @@ pub mod authority;
 pub mod call_capture;
 pub mod call_invitation;
 pub mod call_media_lease;
+pub mod call_recovery;
 pub mod current_ingest;
 pub mod direct_conversation;
 pub mod direct_structure;

@@ -86,9 +86,10 @@ pub struct DeviceSession<'a> {
 
 impl DeviceSession<'_> {
     fn matches(self, frame: &SignalStreamFrame) -> bool {
-        matches!(frame,SignalStreamFrame::CallMediaLease{
-            actor_id,endpoint:EndpointId::Device{device_id},authorization_event_ref,..
-        } if actor_id.as_account_id()==Some(self.account) && device_id==self.device && authorization_event_ref==self.authorization)
+        matches!(frame, SignalStreamFrame::CallMediaLease {
+            actor_id, endpoint: EndpointId::Device { device_id }, authorization_event_ref, ..
+        } if actor_id.as_account_id() == Some(self.account)
+            && device_id == self.device && authorization_event_ref == self.authorization)
     }
 }
 
@@ -97,6 +98,9 @@ impl DeviceSession<'_> {
 pub struct MediaLeases {
     epoch: u64,
     leases: Vec<Lease>,
+    // A key-access revision belongs to the call, not to a particular Join.
+    // Keep the high-water mark through expiry and remove it on session change.
+    revisions: std::collections::BTreeMap<String, u64>,
 }
 
 impl std::fmt::Debug for MediaLeases {
@@ -136,8 +140,19 @@ impl MediaLeases {
         }
         if self.epoch != session.epoch {
             self.leases.clear();
+            self.revisions.clear();
             self.epoch = session.epoch;
         }
+        let Ok(group_id) = ScopeRef::call(scope_ref.clone(), call_id.clone())
+            .and_then(|scope| scope.canonical_mls_group_id())
+        else {
+            return;
+        };
+        let floor = self
+            .revisions
+            .entry(group_id.as_str().to_owned())
+            .or_default();
+        *floor = (*floor).max(*call_key_access_revision);
         self.leases
             .retain(|lease| lease.deadline + Duration::from_secs(60) > tick);
         let deadline =
@@ -186,6 +201,13 @@ impl MediaLeases {
         tick: Instant,
     ) -> Option<CallInvitationMedia> {
         if session.epoch != self.epoch {
+            return None;
+        }
+        let group = ScopeRef::call(scope.clone(), call.clone())
+            .ok()?
+            .canonical_mls_group_id()
+            .ok()?;
+        if self.revisions.get(group.as_str()) != Some(&revision) {
             return None;
         }
         self.leases.iter().find_map(|lease| {
@@ -266,13 +288,20 @@ impl MediaLeases {
         {
             return None;
         }
-        roster.entries.iter().find_map(|entry|{
-            let join=&entry.source_commit.commit_id;
-            if expected_join.is_some_and(|bound|bound!=join){return None;}
-            let CallRosterDelta::Join{participant}=&entry.value else{return None};
-            if participant.actor_id.as_account_id()!=Some(session.account)
-                || !matches!(&participant.endpoint,EndpointId::Device{device_id} if device_id==session.device){return None;}
-            self.grant(session,scope,call,join,group.current_key_access_revision,tick)
+        roster.entries.iter().find_map(|entry| {
+            let join = &entry.source_commit.commit_id;
+            if expected_join.is_some_and(|bound| bound != join) {
+                return None;
+            }
+            let CallRosterDelta::Join { participant } = &entry.value else {
+                return None;
+            };
+            if participant.actor_id.as_account_id() != Some(session.account)
+                || !matches!(&participant.endpoint, EndpointId::Device { device_id } if device_id == session.device)
+            {
+                return None;
+            }
+            self.grant(session, scope, call, join, group.current_key_access_revision, tick)
         })
     }
 }
@@ -301,7 +330,7 @@ pub enum RefreshDecision {
 #[derive(Clone, Copy, PartialEq)]
 pub struct RefreshAuthority<'a> {
     pub group: &'a MlsGroupValue,
-    pub revisions: &'a [StreamCommitId],
+    pub revisions: &'a [Option<StreamCommitId>; 5],
     pub members: &'a std::collections::BTreeSet<arkret_wire::ActorId>,
 }
 
@@ -372,11 +401,11 @@ mod tests {
         };
         let authority = RefreshAuthority {
             group: &group,
-            revisions: std::slice::from_ref(&old),
+            revisions: &[Some(old.clone()), None, None, None, None],
             members: &Default::default(),
         };
         let changed = RefreshAuthority {
-            revisions: std::slice::from_ref(&new),
+            revisions: &[Some(new.clone()), None, None, None, None],
             ..authority
         };
         let refresh = PendingRefresh {
@@ -472,6 +501,21 @@ mod tests {
         leases.observe(session, frame(2, 2, true), at(2), after(8));
         assert!(grant(&leases, session, &join, 1, 8).is_none());
         assert!(grant(&leases, session, &join, 2, 8).is_some());
+        let second_join = StreamCommitId::from_digest([2; 32]);
+        let mut higher = frame(3, 3, false);
+        if let SignalStreamFrame::CallMediaLease {
+            roster_join_commit_id,
+            ..
+        } = &mut higher
+        {
+            *roster_join_commit_id = second_join.clone();
+        }
+        leases.observe(session, higher, at(3), after(9));
+        assert!(grant(&leases, session, &join, 2, 9).is_none());
+        assert!(grant(&leases, session, &second_join, 3, 9).is_some());
+        leases.observe(session, frame(4, 2, true), at(4), after(10));
+        assert!(grant(&leases, session, &join, 2, 10).is_none());
+        assert!(grant(&leases, session, &second_join, 3, 10).is_some());
         let next = DeviceSession {
             epoch: 2,
             ..session

@@ -45,6 +45,20 @@ class LayeringTests(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "missing Garth"):
             check_tree("", "all", False)
 
+    def test_panel_cannot_own_recovery_or_capture(self):
+        for name, source in (
+            ("media.rs", "struct CallMediaEpochCut {}"),
+            ("media.rs", "struct EpochBarrier {}"),
+            ("types.rs", "struct CaptureState {}"),
+            ("projection.rs", "use sdk::CallRecordingArtifactCurrentValue;"),
+        ):
+            def read(path, **kwargs):
+                return source if path.as_posix().endswith("/views/call/" + name) else ""
+
+            with self.subTest(source=source), patch.object(Path, "read_text", new=read):
+                with self.assertRaisesRegex(SystemExit, "host layering regression: src/views/call/" + name):
+                    check_host(Path("inkson"))
+
     def test_lease_adapter_cannot_retain_global_state_or_disconnect(self):
         for source in ("use garth::call_media_lease; static LIVE: Mutex<Vec<_>>;", "// garth::call_media_lease"):
             with self.subTest(source=source), patch.object(Path, "read_text", return_value=source):

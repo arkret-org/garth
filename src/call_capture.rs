@@ -228,7 +228,17 @@ pub fn capture_segment_is_stopped(
     kind: RecordingCaptureKind,
 ) -> crate::Result<bool> {
     let _ = call_scope(realm, call, entries)?;
-    let selector = match kind {
+    let selector = capture_selector(call, segment, kind);
+    let row = current_entry(entries, &selector)?;
+    Ok(!capture_state_is_active(row)?)
+}
+
+fn capture_selector(
+    call: &CallId,
+    segment: &CallRecordingId,
+    kind: RecordingCaptureKind,
+) -> CurrentSelector {
+    match kind {
         RecordingCaptureKind::Recording => CurrentSelector::CallRecordingState {
             call_id: call.clone(),
             recording_id: segment.clone(),
@@ -237,9 +247,7 @@ pub fn capture_segment_is_stopped(
             call_id: call.clone(),
             recording_id: segment.clone(),
         },
-    };
-    let row = current_entry(entries, &selector)?;
-    Ok(!capture_state_is_active(row)?)
+    }
 }
 
 fn capture_state_is_active(row: &CurrentState) -> crate::Result<bool> {
@@ -309,12 +317,191 @@ pub fn artifact_status(
     }))
 }
 
+/// Client progress for one native capture axis. A stopped permission and
+/// completion of its encrypted artifact are independent observations.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CapturePhase {
+    #[default]
+    Off,
+    Pending,
+    Active,
+    Stopped,
+    Ready,
+    Failed,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CaptureSegment {
+    pub epoch: u64,
+    pub call: CallId,
+    pub kind: RecordingCaptureKind,
+    pub id: CallRecordingId,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CaptureState {
+    segment: Option<CaptureSegment>,
+    phase: CapturePhase,
+}
+
+impl CaptureState {
+    pub fn pending(segment: CaptureSegment) -> Self {
+        Self {
+            segment: Some(segment),
+            phase: CapturePhase::Pending,
+        }
+    }
+
+    pub fn phase(&self) -> CapturePhase {
+        self.phase
+    }
+
+    pub fn segment(&self) -> Option<&CaptureSegment> {
+        self.segment.as_ref()
+    }
+
+    pub fn is_active_capture(&self) -> bool {
+        matches!(self.phase, CapturePhase::Pending | CapturePhase::Active)
+    }
+
+    pub fn for_call(&self, epoch: u64, call: &CallId, kind: RecordingCaptureKind) -> Self {
+        if self
+            .segment
+            .as_ref()
+            .is_some_and(|s| s.epoch == epoch && s.call == *call && s.kind == kind)
+        {
+            self.clone()
+        } else {
+            Self::default()
+        }
+    }
+
+    pub fn committed_start(&mut self, segment: &CaptureSegment) -> bool {
+        if self.segment.as_ref() != Some(segment) || self.phase != CapturePhase::Pending {
+            return false;
+        }
+        self.phase = CapturePhase::Active;
+        true
+    }
+
+    pub fn committed_stop(&mut self, segment: &CaptureSegment) -> bool {
+        if self.segment.as_ref() != Some(segment) || !self.is_active_capture() {
+            return false;
+        }
+        self.phase = CapturePhase::Stopped;
+        true
+    }
+
+    pub fn observe_artifact(
+        &mut self,
+        segment: &CaptureSegment,
+        status: CallCaptureResultStatus,
+    ) -> bool {
+        if self.segment.as_ref() != Some(segment) || self.phase != CapturePhase::Stopped {
+            return false;
+        }
+        self.phase = match status {
+            CallCaptureResultStatus::Ready => CapturePhase::Ready,
+            CallCaptureResultStatus::Failed => CapturePhase::Failed,
+            CallCaptureResultStatus::Pending => return false,
+        };
+        true
+    }
+}
+
+/// Read permission and artifact from a single authenticated cut. Missing
+/// permission rows cannot attest Stop, and stale rows cannot revive a segment.
+pub fn project_capture(
+    scope: &ScopeRef,
+    call: &CallId,
+    entries: &[CurrentState],
+    kind: RecordingCaptureKind,
+    epoch: u64,
+    previous: &CaptureState,
+) -> crate::Result<CaptureState> {
+    let mut state = previous.for_call(epoch, call, kind);
+    let active = active_capture_segments(scope, call, entries, kind)?;
+    match active.as_slice() {
+        [id] => {
+            let current = CaptureSegment {
+                epoch,
+                call: call.clone(),
+                kind,
+                id: id.clone(),
+            };
+            if state.segment() != Some(&current) {
+                state = CaptureState::pending(current.clone());
+            }
+            state.committed_start(&current);
+        }
+        [] => {
+            if let Some(segment) = state.segment().cloned() {
+                let selector = capture_selector(call, &segment.id, kind);
+                if let Some(row) = crate::call_media_lease::row(entries, &selector)?
+                    && !capture_state_is_active(row)?
+                {
+                    state.committed_stop(&segment);
+                    if let Some(status) = artifact_status(entries, call, &segment.id, kind)? {
+                        state.observe_artifact(&segment, status);
+                    }
+                }
+            }
+        }
+        _ => {
+            return Err(crate::Error::Protocol(
+                "Multiple native capture segments require an explicit segment selection".into(),
+            ));
+        }
+    }
+    Ok(state)
+}
+
 #[cfg(test)]
 mod tests {
     use arkret_wire::{CurrentRevision, StreamCommitId};
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn receipts_cannot_cross_sessions_segments_or_capture_axes() {
+        let segment = CaptureSegment {
+            epoch: 7,
+            call: CallId::new("ak:call:AYf05kF8z4cSo8r6qmqXgu4KPuv2YtKBlsE00FOmblaz").unwrap(),
+            kind: RecordingCaptureKind::Recording,
+            id: CallRecordingId::new("segment-1").unwrap(),
+        };
+        let mut state = CaptureState::pending(segment.clone());
+        for stale in [
+            CaptureSegment {
+                epoch: 8,
+                ..segment.clone()
+            },
+            CaptureSegment {
+                kind: RecordingCaptureKind::Transcript,
+                ..segment.clone()
+            },
+            CaptureSegment {
+                id: CallRecordingId::new("segment-2").unwrap(),
+                ..segment.clone()
+            },
+        ] {
+            assert!(!state.committed_start(&stale));
+            assert!(!state.committed_stop(&stale));
+        }
+        assert!(state.committed_start(&segment));
+        assert!(!state.observe_artifact(&segment, CallCaptureResultStatus::Ready));
+        assert!(state.committed_stop(&segment));
+        assert!(!state.observe_artifact(&segment, CallCaptureResultStatus::Pending));
+        assert!(state.observe_artifact(&segment, CallCaptureResultStatus::Failed));
+        assert!(!state.observe_artifact(&segment, CallCaptureResultStatus::Ready));
+        assert!(!state.committed_start(&segment));
+        assert_eq!(state.phase(), CapturePhase::Failed);
+        assert_eq!(
+            state.for_call(8, &segment.call, segment.kind),
+            CaptureState::default()
+        );
+    }
 
     #[test]
     fn duplicate_stopped_rows_cannot_authorize_a_second_start() {
@@ -362,6 +549,23 @@ mod tests {
                     .is_empty()
             );
             assert!(capture_segment_is_stopped(&scope, &call, &rows, &id, kind).unwrap());
+            let mut live = rows.clone();
+            live[1] = entry(
+                selector.clone(),
+                match kind {
+                    RecordingCaptureKind::Recording => json!("recording"),
+                    RecordingCaptureKind::Transcript => json!("transcribing"),
+                },
+            );
+            let project = |cut: &[CurrentState], previous: &CaptureState| {
+                project_capture(&scope, &call, cut, kind, 7, previous).unwrap()
+            };
+            let active = project(&live, &CaptureState::default());
+            assert_eq!(active.phase(), CapturePhase::Active);
+            assert_eq!(project(&rows[..1], &active), active);
+            let stopped = project(&rows, &active);
+            assert_eq!(stopped.phase(), CapturePhase::Stopped);
+            assert_eq!(project(&live, &stopped), stopped);
             rows.push(entry(selector, json!("stopped")));
             assert!(active_capture_segments(&scope, &call, &rows, kind).is_err());
             assert!(capture_segment_is_stopped(&scope, &call, &rows, &id, kind).is_err());
