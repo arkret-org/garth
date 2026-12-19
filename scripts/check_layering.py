@@ -39,7 +39,7 @@ def check_tree(output, target, history):
 def check_host(host):
     # Check new modules too, so moving an SDK call to a helper cannot bypass the gate.
     agent_query = re.compile(
-        r"(?:\.|::)\s*agent_(?:get|list|page|page_after)\s*\("
+        r"(?:\.|::)\s*agent_(?:get|list|page|page_after|participation_get)\s*\("
         r"|\bfn\s+(?:agent_projection_runtime_state|key_state_runtime_state|"
         r"active_agents_only|current_owned_agent_endpoint|replace_agent_directory)\s*\("
     )
@@ -54,6 +54,9 @@ def check_host(host):
         code = re.sub(r"//.*|/\*[\s\S]*?\*/", "", path.read_text(encoding="utf-8"))
         if private_exchange.search(code):
             raise SystemExit(f"host bypasses shared Sidecar decisions: {path.relative_to(host).as_posix()}")
+        if (path.relative_to(host).as_posix() != "src/bin/inkson-wire/operation_fixture.rs"
+                and re.search(r"\b(?:event_spec\s*::\s*AgentParticipationSet|AgentParticipationSetPayload)\b", code)):
+            raise SystemExit(f"host constructs private Agent participation: {path.relative_to(host).as_posix()}")
         if agent_query.search(code):
             raise SystemExit(f"host bypasses the owned Agent query: {path.relative_to(host).as_posix()}")
     checks = {
@@ -101,6 +104,8 @@ def check_host(host):
         "src/mls/runtime/artifact_consumer.rs": "garth::mls::checkpoint_port::install_checkpoint",
         "src/realm_events_engine.rs": "garth::current_ingest::",
         "src/state/realm_membership.rs": "garth::mls::membership::admission_joined_members",
+        "src/identity/agent_participation.rs": "garth::agent_participation::get(",
+        "src/transport/account.rs": "garth::agent_participation::apply(",
         "src/sidecar_fold.rs": "garth::sidecar_exchange::rebuild(",
         "src/state/sidecar_commits.rs": "garth::sidecar_exchange::history_prefix(",
         "src/realm_events_engine/own_live.rs": "garth::sidecar_query::project_directory(",

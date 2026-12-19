@@ -84,6 +84,8 @@ class LayeringTests(unittest.TestCase):
         for source in (
             "http.\n agent_get(id).await",
             "http.agent_list().await",
+            "http.\n agent_participation_get(id).await",
+            "Client::agent_participation_get(&http, id)",
             "Client::agent_page_after(&http, None, None)",
             "fn current_owned_agent_endpoint() {}",
             "fn key_state_runtime_state() {}",
@@ -91,6 +93,15 @@ class LayeringTests(unittest.TestCase):
             with self.subTest(source=source), patch.object(Path, "rglob", return_value=[path]), \
                     patch.object(Path, "read_text", return_value=source):
                 with self.assertRaisesRegex(SystemExit, "host bypasses the owned Agent query"):
+                    check_host(host)
+
+    def test_participation_writes_belong_to_the_engine(self):
+        host = Path("inkson")
+        path = host / "src/new_view.rs"
+        for source in ("event_spec::AgentParticipationSet", "use agent::AgentParticipationSetPayload;"):
+            with self.subTest(source=source), patch.object(Path, "rglob", return_value=[path]), \
+                    patch.object(Path, "read_text", return_value=source):
+                with self.assertRaisesRegex(SystemExit, "host constructs private Agent participation"):
                     check_host(host)
 
     def test_agent_panel_cannot_rebuild_runtime_authority(self):
