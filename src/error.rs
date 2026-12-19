@@ -64,6 +64,21 @@ pub enum Error {
 }
 
 impl Error {
+    pub fn retry_hint(&self) -> arkret_http_client::RetryHint {
+        match self {
+            Self::Api {
+                status,
+                error,
+                retry_after,
+            } => arkret_http_client::RetryAfterHint::resolve(
+                *status,
+                retry_after.as_ref(),
+                Some(error),
+            ),
+            _ => arkret_http_client::RetryHint::Absent,
+        }
+    }
+
     pub fn retry_after_hint(&self) -> Option<&arkret_http_client::RetryAfterHint> {
         match self {
             Self::Api { retry_after, .. } => retry_after.as_ref(),
