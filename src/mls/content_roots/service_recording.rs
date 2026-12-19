@@ -122,27 +122,56 @@ fn open_service_capture(
         return Err(invalid());
     };
     let published = ready.event.as_call_state().map_err(rejected)?;
-    let transition = published
-        .recording_transition
-        .as_ref()
-        .ok_or_else(invalid)?;
-    let artifact = transition
-        .capture_metadata
-        .as_ref()
-        .and_then(|m| m.artifact.as_ref())
-        .ok_or_else(invalid)?;
+    if published.recording_transition.is_some() == published.transcript_transition.is_some() {
+        return Err(invalid());
+    }
+    let (deleted, retention, producer, start_id, expected) = match kind {
+        RecordingCaptureKind::Recording => {
+            let t = published
+                .recording_transition
+                .as_ref()
+                .ok_or_else(invalid)?;
+            let a = t
+                .capture_metadata
+                .as_ref()
+                .and_then(|m| m.artifact.as_ref())
+                .ok_or_else(invalid)?;
+            (
+                a.deletion_audit.is_some(),
+                &a.retention,
+                &a.produced_by,
+                &a.recording_start_event_id,
+                &t.expected_commit_id,
+            )
+        }
+        RecordingCaptureKind::Transcript => {
+            let t = published
+                .transcript_transition
+                .as_ref()
+                .ok_or_else(invalid)?;
+            let a = t
+                .capture_metadata
+                .as_ref()
+                .and_then(|m| m.artifact.as_ref())
+                .ok_or_else(invalid)?;
+            (
+                a.deletion_audit.is_some(),
+                &a.retention,
+                &a.produced_by,
+                &a.transcript_start_event_id,
+                &t.expected_commit_id,
+            )
+        }
+    };
     if ready.event.actor_id != ActorId::service(service_id.clone())
         || ready.event.executed_by.is_some()
         || ready.event.applet_id.is_some()
-        || artifact.deletion_audit.is_some()
-        || artifact.retention != opening.capture_metadata.retention
-        || artifact
-            .retention
-            .retention_expires_at
-            .is_some_and(|at| at <= now)
-        || artifact.produced_by != opening.capture_producer
-        || artifact.recording_start_event_id != start.event.event_id
-        || transition.expected_commit_id.as_ref() != Some(&start.commit.commit_id)
+        || deleted
+        || retention != &opening.capture_metadata.retention
+        || retention.retention_expires_at.is_some_and(|at| at <= now)
+        || producer != &opening.capture_producer
+        || start_id != &start.event.event_id
+        || expected.as_ref() != Some(&start.commit.commit_id)
         || start.commit.stream_ref != stop.commit.stream_ref
         || start.commit.stream_ref != ready.commit.stream_ref
         || start.commit.stream_position >= stop.commit.stream_position
