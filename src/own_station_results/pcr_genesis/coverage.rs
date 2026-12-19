@@ -168,6 +168,28 @@ impl OwnStationHumanPcrGenesis {
         device: &DeviceId,
         authorization: &EventId,
     ) -> Result<Option<HumanPcrCoverage>> {
+        self.replacement_coverage_inner(device, authorization, None)
+            .await
+    }
+
+    /// Rebuild a locally retained authenticated PCR prefix and resume the exact
+    /// native recovery cut. The store belongs to this device, never a peer.
+    pub async fn replacement_coverage_durable(
+        &self,
+        device: &DeviceId,
+        authorization: &EventId,
+        store: &dyn crate::SecureKeyStore,
+    ) -> Result<Option<HumanPcrCoverage>> {
+        self.replacement_coverage_inner(device, authorization, Some(store))
+            .await
+    }
+
+    async fn replacement_coverage_inner(
+        &self,
+        device: &DeviceId,
+        authorization: &EventId,
+        store: Option<&dyn crate::SecureKeyStore>,
+    ) -> Result<Option<HumanPcrCoverage>> {
         let Some(before) = self.replacement_preparation(device, authorization).await? else {
             return Ok(None);
         };
@@ -176,7 +198,20 @@ impl OwnStationHumanPcrGenesis {
         }
         let cut = before.pcr_cut.clone();
         let replacement = before.replacement.clone();
-        let policies = self.recovery_policies_through(&cut).await?;
+        let policies = if let Some(store) = store {
+            let binding = arkret_canonical::canonical_sha256(&(
+                self.account()?,
+                device,
+                authorization,
+                &replacement,
+                &cut,
+            ))?;
+            let key = format!("content-history-pcr-prefix/v1/{binding}");
+            self.recovery_policies_with_prefix(&cut, Some((store, &key)))
+                .await?
+        } else {
+            self.recovery_policies_through(&cut).await?
+        };
         let http = self.source.http_client()?;
         let final_status = http.self_mls_content_recovery(authorization).await?;
         self.check()?;
@@ -196,10 +231,68 @@ impl OwnStationHumanPcrGenesis {
         &self,
         cut: &CommittedEventRef,
     ) -> Result<std::collections::HashMap<RecoveryPolicyRef, EventId>> {
-        let account = self.account()?;
+        self.recovery_policies_with_prefix(cut, None).await
+    }
+
+    pub(super) async fn recovery_policies_with_prefix(
+        &self,
+        cut: &CommittedEventRef,
+        durable: Option<(&dyn crate::SecureKeyStore, &str)>,
+    ) -> Result<std::collections::HashMap<RecoveryPolicyRef, EventId>> {
         let mut previous: Option<arkret_wire::StreamCommit> = None;
         let mut policies = std::collections::HashMap::new();
+        let mut page_digests = Vec::<String>::new();
+        let mut held_head = None;
+        if let Some((store, key)) = durable {
+            held_head = store
+                .read_secret_bytes_durable(key)
+                .await
+                .map_err(|e| protocol(&e.to_string()))?;
+            let retained = held_head
+                .as_ref()
+                .and_then(|bytes| serde_json::from_slice::<Vec<String>>(bytes.as_slice()).ok())
+                .unwrap_or_default();
+            for digest in retained {
+                if previous
+                    .as_ref()
+                    .is_some_and(|commit| commit.stream_position == cut.stream_position)
+                {
+                    break;
+                }
+                if arkret_wire::Hash::new(digest.clone()).is_err() {
+                    break;
+                }
+                let page_key = format!("{key}/page/{digest}");
+                let Some(bytes) = store
+                    .read_secret_bytes_durable(&page_key)
+                    .await
+                    .map_err(|e| protocol(&e.to_string()))?
+                else {
+                    break;
+                };
+                if arkret_canonical::sha256_digest(bytes.as_slice()) != digest {
+                    break;
+                }
+                let Ok(rows) = serde_json::from_slice::<Vec<CommittedEventView>>(bytes.as_slice())
+                else {
+                    break;
+                };
+                // A cached digest alone confers no authority. Recheck the original
+                // signed chain under the current registered account and session.
+                previous = Some(
+                    self.verify_pcr_rows(cut, previous.as_ref(), &rows, &mut policies)
+                        .await?,
+                );
+                page_digests.push(digest);
+            }
+        }
         loop {
+            if previous
+                .as_ref()
+                .is_some_and(|commit| commit.stream_position == cut.stream_position)
+            {
+                break;
+            }
             let after = previous.as_ref().map(|commit| commit.stream_position);
             let remaining = after.map_or_else(
                 || cut.stream_position.saturating_add(1),
@@ -213,69 +306,138 @@ impl OwnStationHumanPcrGenesis {
             let reply = self.source.scan_commit_stream(&request).await?;
             self.check()?;
             let rows = &reply.value()?.committed_events;
-            let Some((first, last)) = rows.first().zip(rows.last()) else {
-                return Err(protocol("PCR scan ended before its native replacement cut"));
+            let last = self
+                .verify_pcr_rows(cut, previous.as_ref(), rows, &mut policies)
+                .await?;
+            reply.value()?;
+            if let Some((store, key)) = durable {
+                let bytes = arkret_canonical::canonical_json_bytes(rows)?;
+                let digest = arkret_canonical::sha256_digest(&bytes);
+                let page_key = format!("{key}/page/{digest}");
+                // Persist immutable evidence first. The head CAS publishes the
+                // entire verified batch at once, even if a process stops here.
+                if !store
+                    .compare_exchange_secret_bytes_durable(&page_key, None, &bytes)
+                    .await
+                    .map_err(|e| protocol(&e.to_string()))?
+                {
+                    let original = store
+                        .read_secret_bytes_durable(&page_key)
+                        .await
+                        .map_err(|e| protocol(&e.to_string()))?;
+                    if original.as_ref().map(|bytes| bytes.as_slice()) != Some(bytes.as_slice()) {
+                        // A damaged local page can be replaced only with the
+                        // just-authenticated original of the same content address.
+                        if original.as_ref().is_some_and(|value| {
+                            arkret_canonical::sha256_digest(value.as_slice()) == digest
+                        }) || !store
+                            .compare_exchange_secret_bytes_durable(
+                                &page_key,
+                                original.as_ref().map(|value| value.as_slice()),
+                                &bytes,
+                            )
+                            .await
+                            .map_err(|e| protocol(&e.to_string()))?
+                        {
+                            return Err(protocol(
+                                "durable PCR page differs from its content address",
+                            ));
+                        }
+                    }
+                }
+                self.check()?;
+                page_digests.push(digest);
+                let head = arkret_canonical::canonical_json_bytes(&page_digests)?;
+                if !store
+                    .compare_exchange_secret_bytes_durable(
+                        key,
+                        held_head.as_ref().map(|bytes| bytes.as_slice()),
+                        &head,
+                    )
+                    .await
+                    .map_err(|e| protocol(&e.to_string()))?
+                {
+                    return Err(protocol(
+                        "PCR recovery prefix advanced concurrently; retry with its durable head",
+                    ));
+                }
+                held_head = Some(arkret_keystore::KeyBytes::new(head));
+            }
+            previous = Some(last);
+        }
+        self.check()?;
+        Ok(policies)
+    }
+
+    async fn verify_pcr_rows(
+        &self,
+        cut: &CommittedEventRef,
+        previous: Option<&arkret_wire::StreamCommit>,
+        rows: &[CommittedEventView],
+        policies: &mut std::collections::HashMap<RecoveryPolicyRef, EventId>,
+    ) -> Result<arkret_wire::StreamCommit> {
+        let account = self.account()?;
+        let Some(last) = rows.last() else {
+            return Err(protocol("PCR scan ended before its native replacement cut"));
+        };
+        if rows.len() > 64
+            || last.commit().stream_position > cut.stream_position
+            || (last.commit().stream_position == cut.stream_position && !cut.matches(last))
+        {
+            return Err(protocol(
+                "PCR original differs from the fixed replacement cut",
+            ));
+        }
+        let mut prior = previous;
+        for row in rows {
+            let CommittedEventView::Full(full) = row else {
+                return Err(protocol("PCR coverage original is withheld"));
             };
-            // The SDK checks continuity inside each response. An ordinary
-            // scan may resume at a newer readable floor, but PCR recovery needs
-            // the entire registered prefix and the exact preceding commit.
-            if let Some(prior) = previous.as_ref() {
-                first.commit().validate_successor_of(prior)?;
-            } else if first.commit().stream_position != 0 {
+            if full.commit.stream_ref != cut.stream_ref {
+                return Err(protocol("PCR coverage changed its native stream"));
+            }
+            if let Some(previous) = prior {
+                full.commit.validate_successor_of(previous)?;
+            } else if full.commit.stream_position != 0 {
                 return Err(protocol(
                     "PCR recovery must start at the registered creation",
                 ));
             }
-            for row in rows {
-                let CommittedEventView::Full(full) = row else {
-                    return Err(protocol("PCR coverage original is withheld"));
-                };
-                // The first two Events are authenticated by the registration
-                // unit. Successors use holder-private historical signer facts.
-                if full.commit.stream_position < 2 {
-                    if !self.founding.value()?.committed_events.contains(row) {
-                        return Err(protocol(
-                            "PCR coverage differs from the registered founding pair",
-                        ));
-                    }
-                } else {
-                    if full.commit.authority_ref != self.genesis()?.commit.authority_ref
-                        || full.commit.governance_generation != 0
-                    {
-                        return Err(protocol("PCR original changed its native authority"));
-                    }
-                    super::super::verify_row_from_source(
-                        &self.source,
-                        row,
-                        super::super::OriginalSource::HumanPcrHistory,
-                    )
-                    .await
-                    .map_err(|error| {
-                        protocol(&format!(
-                            "PCR original at {} ({:?}): {error}",
-                            full.commit.stream_position, full.event.kind
-                        ))
-                    })?;
-                }
-                if let Some(reference) = recovery_policy(&full.event, account)?
-                    && policies
-                        .insert(reference, full.event.event_id.clone())
-                        .is_some()
-                {
-                    return Err(protocol("PCR has ambiguous recovery policy originals"));
-                }
-            }
-            reply.value()?;
-            if last.commit().stream_position >= cut.stream_position {
-                if !cut.matches(last) {
+            prior = Some(&full.commit);
+            if full.commit.stream_position < 2 {
+                if !self.founding.value()?.committed_events.contains(row) {
                     return Err(protocol(
-                        "PCR original differs from the fixed replacement cut",
+                        "PCR coverage differs from the registered founding pair",
                     ));
                 }
-                break;
+            } else {
+                if full.commit.authority_ref != self.genesis()?.commit.authority_ref
+                    || full.commit.governance_generation != 0
+                {
+                    return Err(protocol("PCR original changed its native authority"));
+                }
+                super::super::verify_row_from_source(
+                    &self.source,
+                    row,
+                    super::super::OriginalSource::HumanPcrHistory,
+                )
+                .await
+                .map_err(|error| {
+                    protocol(&format!(
+                        "PCR original at {} ({:?}): {error}",
+                        full.commit.stream_position, full.event.kind
+                    ))
+                })?;
             }
-            previous = Some(last.commit().clone());
+            if let Some(reference) = recovery_policy(&full.event, account)?
+                && policies
+                    .insert(reference, full.event.event_id.clone())
+                    .is_some()
+            {
+                return Err(protocol("PCR has ambiguous recovery policy originals"));
+            }
         }
-        Ok(policies)
+        self.check()?;
+        Ok(last.commit().clone())
     }
 }

@@ -43,6 +43,7 @@ pub fn is_content_root_vault_key(key: &str) -> bool {
         "content-history-original/v1/",
         "content-history-blob/v1/",
         "content-history-checkpoint/v1/",
+        "content-history-pcr-prefix/v1/",
         "content-salt/v1/",
         "call-capture-segment/v1/",
     ]
