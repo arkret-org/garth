@@ -316,6 +316,119 @@ pub struct MediaCut<'a> {
     pub expected_join: Option<&'a StreamCommitId>,
 }
 
+/// A new transport must never start a track outside the intersection of
+/// local intent and the latest grant. A later expansion is not user intent.
+pub fn permitted_tracks(
+    requested: &CallInvitationMedia,
+    granted: &CallInvitationMedia,
+) -> CallInvitationMedia {
+    CallInvitationMedia {
+        audio: requested.audio && granted.audio,
+        video: requested.video && granted.video,
+        screen: requested.screen && granted.screen,
+    }
+}
+
+/// Effects for an existing transport. The host executes Stop once, or closes
+/// the entire transport if it cannot stop a revoked track.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LeaseEffect {
+    Keep,
+    Stop(CallInvitationMedia),
+    Close,
+}
+
+/// Per-dial binding shared by credential renewal and the grant watchdog.
+/// Neither a late refresh nor an account switch can revive a retired dial.
+pub struct MediaLeg {
+    session_epoch: u64,
+    commit: Option<StreamCommitId>,
+    granted: Option<CallInvitationMedia>,
+}
+
+impl MediaLeg {
+    pub fn new(session_epoch: u64, commit: StreamCommitId) -> Self {
+        Self {
+            session_epoch,
+            commit: Some(commit),
+            granted: None,
+        }
+    }
+
+    pub fn session_epoch(&self) -> u64 {
+        self.session_epoch
+    }
+
+    pub fn join(&self, epoch: u64) -> Option<&StreamCommitId> {
+        if self.session_epoch == epoch {
+            self.commit.as_ref()
+        } else {
+            None
+        }
+    }
+
+    pub fn retire(&mut self) {
+        self.commit = None;
+        self.granted = None;
+    }
+
+    /// Initial capture has already been configured by the host; any missing
+    /// requested track must prevent starting that transport.
+    pub fn admit(
+        &mut self,
+        epoch: u64,
+        requested: &CallInvitationMedia,
+        grant: CallInvitationMedia,
+    ) -> bool {
+        if self.join(epoch).is_none()
+            || self.granted.is_some()
+            || permitted_tracks(requested, &grant) != *requested
+        {
+            return false;
+        }
+        self.granted = Some(grant);
+        true
+    }
+
+    /// Apply the already verified Join to this specific live dial.
+    pub fn adopt_verified(
+        &mut self,
+        epoch: u64,
+        commit: StreamCommitId,
+        grant: CallInvitationMedia,
+    ) -> LeaseEffect {
+        if self.join(epoch).is_none() {
+            self.retire();
+            return LeaseEffect::Close;
+        }
+        self.commit = Some(commit);
+        self.observe(epoch, Some(grant))
+    }
+
+    pub fn observe(&mut self, epoch: u64, grant: Option<CallInvitationMedia>) -> LeaseEffect {
+        if self.join(epoch).is_none() {
+            self.retire();
+            return LeaseEffect::Close;
+        }
+        let Some(grant) = grant else {
+            self.granted = None;
+            return LeaseEffect::Close;
+        };
+        let stop = self.granted.as_ref().map(|prior| CallInvitationMedia {
+            audio: prior.audio && !grant.audio,
+            video: prior.video && !grant.video,
+            screen: prior.screen && !grant.screen,
+        });
+        self.granted = Some(grant);
+        match stop {
+            Some(tracks) if tracks.audio || tracks.video || tracks.screen => {
+                LeaseEffect::Stop(tracks)
+            }
+            _ => LeaseEffect::Keep,
+        }
+    }
+}
+
 /// The accepted submission is not usable until the same join appears in
 /// verified sync and the station has issued its exact lease. Losing the old
 /// transport changes the eventual effect, never the identity of the join.
@@ -374,6 +487,73 @@ mod tests {
 
     use super::*;
     use crate::test_fixtures::{at, device_id, realm_id};
+    #[test]
+    fn renewal_and_watchdog_share_revocations_without_restarting_tracks() {
+        use LeaseEffect::*;
+        let old = StreamCommitId::from_digest([1; 32]);
+        let new = StreamCommitId::from_digest([2; 32]);
+        let all = CallInvitationMedia {
+            audio: true,
+            video: true,
+            screen: true,
+        };
+        let audio = CallInvitationMedia {
+            audio: true,
+            video: false,
+            screen: false,
+        };
+        let mut leg = MediaLeg::new(7, old.clone());
+        assert!(!leg.admit(7, &all, audio.clone()));
+        assert!(leg.admit(7, &all, all.clone()));
+        assert_eq!(
+            leg.adopt_verified(7, new.clone(), audio.clone()),
+            Stop(CallInvitationMedia {
+                audio: false,
+                video: true,
+                screen: true
+            })
+        );
+        assert_eq!(leg.join(7), Some(&new));
+        assert_eq!(leg.observe(7, Some(audio.clone())), Keep);
+        assert_eq!(leg.observe(7, Some(all.clone())), Keep);
+        assert_eq!(leg.observe(7, None), Close);
+        assert_eq!(leg.join(7), Some(&new));
+        assert_eq!(leg.adopt_verified(8, old.clone(), all.clone()), Close);
+        assert_eq!(leg.join(8), None);
+        leg.retire();
+        assert_eq!(leg.adopt_verified(7, old, all.clone()), Close);
+        assert_eq!(leg.join(7), None);
+        assert_eq!(permitted_tracks(&all, &audio), audio);
+        assert_eq!(permitted_tracks(&audio, &all), audio);
+    }
+
+    #[test]
+    fn grant_changes_stop_only_revoked_tracks_for_every_media_combination() {
+        let tracks = |bits: u8| CallInvitationMedia {
+            audio: bits & 1 != 0,
+            video: bits & 2 != 0,
+            screen: bits & 4 != 0,
+        };
+        for before in 0..8 {
+            for after in 0..8 {
+                let mut leg = MediaLeg::new(1, StreamCommitId::from_digest([1; 32]));
+                assert!(leg.admit(1, &tracks(before), tracks(before)));
+                let lost = before & !after;
+                let expected = if lost == 0 {
+                    LeaseEffect::Keep
+                } else {
+                    LeaseEffect::Stop(tracks(lost))
+                };
+                assert_eq!(leg.observe(1, Some(tracks(after))), expected);
+                assert_eq!(leg.observe(1, Some(tracks(after))), LeaseEffect::Keep);
+                assert_eq!(
+                    permitted_tracks(&tracks(before), &tracks(after)),
+                    tracks(before & after)
+                );
+            }
+        }
+    }
+
     #[test]
     fn pending_refresh_waits_for_its_exact_lease_after_old_transport_closes() {
         use RefreshDecision::*;

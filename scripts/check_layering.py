@@ -42,7 +42,11 @@ def check_host(host):
         "src/runtime/session.rs": r"\bstruct\s+SessionCoordinatorState\b|\bfn\s+(?:invalidate_if_generation|refresh)\s*\(",
         "src/transport/media.rs": r"\bfn\s+(?:capture_key|active_capture_segments|capture_segment_is_stopped|call_capture_source)\s*\(",
         "src/views/call/projection.rs": r"\b(?:CallRecordingArtifactCurrentValue|CallTranscriptArtifactCurrentValue)\b",
-        "src/views/call/media.rs": r"call_media_lease::current\s*\(|struct\s+(?:CallMediaEpochCut|EpochBarrier)|fn\s+collect_roster_endpoint_exclusions",
+        "src/views/call/media.rs": (
+            r"call_media_lease::current\s*\(|struct\s+(?:CallMediaEpochCut|EpochBarrier)"
+            r"|\b\w+\.(audio|video|screen)\s*&&\s*!\s*\w+\.\1\b"
+            r"|fn\s+collect_roster_endpoint_exclusions"
+        ),
         "src/views/call/types.rs": r"\bstruct\s+CaptureState\b",
         "src/event_submit.rs": r"(?:dioxus|glory|sapid)::|crate::app::|fn from_current_session|fn event_submission",
         "src/event_submit/metadata.rs": r"crate::views::",
@@ -59,7 +63,13 @@ def check_host(host):
         "src/runtime/session.rs": "garth::session::SessionCoordinator",
         "src/transport/media.rs": "garth::call_capture",
         "src/views/call/projection.rs": "garth::call_capture::project_capture",
-        "src/views/call/media.rs": ("call_media_lease::current_bound", "garth::call_recovery::", "CallMediaEpochCut::resolve"),
+        "src/views/call/media.rs": (
+            "call_media_lease::current_bound",
+            "garth::call_recovery::",
+            "CallMediaEpochCut::resolve",
+            "CoreMediaLeg::new",
+            "permitted_tracks(",
+        ),
         "src/event_submit.rs": "garth::event_authoring::EventAuthoringSession",
         "src/mls/runtime/artifact_consumer.rs": "garth::mls::checkpoint_port::install_checkpoint",
         "src/realm_events_engine.rs": "garth::current_ingest::",

@@ -49,6 +49,8 @@ class LayeringTests(unittest.TestCase):
         for name, source in (
             ("media.rs", "struct CallMediaEpochCut {}"),
             ("media.rs", "struct EpochBarrier {}"),
+            ("media.rs", "if prior.video && !grant.video {}"),
+            ("media.rs", "if previous.screen &&\n    !new.screen {}"),
             ("types.rs", "struct CaptureState {}"),
             ("projection.rs", "use sdk::CallRecordingArtifactCurrentValue;"),
         ):
