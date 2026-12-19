@@ -804,7 +804,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn reconnect_cursor_is_checkpointed_before_retry() {
+    async fn reconnect_before_projection_keeps_the_initial_baseline() {
         let store = crate::MemoryStore::new();
         let subscription = AccountSubscription::new(ImmediateExecutor, store.clone());
         let transport = ScriptedTransport::cancelling(
@@ -827,10 +827,7 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(
-            store.load(scope()).await.unwrap().as_deref(),
-            Some("ak:cursor:resume")
-        );
+        assert!(store.load(scope()).await.unwrap().is_none());
     }
 
     #[tokio::test]

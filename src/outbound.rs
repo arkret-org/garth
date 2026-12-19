@@ -8,6 +8,7 @@
 //! queue is a plain retry ledger rather than a causal structure.
 
 use std::future::Future;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -301,16 +302,17 @@ impl SendQueue {
         if item.status != SendQueueStatus::AwaitingConfirmation {
             return Ok(false);
         }
-        if !matches!(item.request(), SelfAuthoritySubmitRequestBody::Event(value) if value.event == full.event)
-        {
+        if item.submission.primary_event() != &full.event {
             return Err(Error::Protocol(
                 "accepted original differs from held Event".into(),
             ));
         }
-        item.submission.state = SubmissionState::Committed {
-            status: arkret_wire::AuthorityCommitStatus::Committed,
-            commit: Box::new(full.commit.clone()),
-        };
+        // Aggregate requests still require their complete signed unit outcome.
+        item.submission
+            .apply_outcome(arkret_wire::AuthoritySubmitResponseBody::Accepted {
+                status: arkret_wire::AuthorityCommitStatus::Committed,
+                commit: full.commit.clone(),
+            })?;
         item.status = SendQueueStatus::Committed;
         item.last_error = None;
         item.last_problem = None;
@@ -529,7 +531,7 @@ where
             store,
             clock,
             policy: RetryPolicy::arkret_default(),
-            jitter_seed: 0x0A11_0B0A_0C0D_0E0F,
+            jitter_seed: crate::run::jitter_seed(),
             readback_on_uncertainty: false,
         }
     }
@@ -642,10 +644,13 @@ where
 
         let mut submission = claimed.submission.clone();
         let event_id = submission.event_id.clone();
-        let settled_at = self.clock.now();
         let verified = match gate(submission.request.clone()).await {
             Ok(verified) => verified,
-            Err(reason) => return self.defer_claimed(claimed, reason, settled_at).await,
+            Err(reason) => {
+                return self
+                    .defer_claimed(claimed, reason, self.clock.now(), None)
+                    .await;
+            }
         };
         // The host gate may await a resource read. A withdrawal or another
         // worker can supersede this claim before the transport handoff.
@@ -679,7 +684,9 @@ where
         {
             return Ok(OutboundEngineOutcome::Idle);
         }
-        match authority.submit(&mut submission, &verified, options).await {
+        let outcome = authority.submit(&mut submission, &verified, options).await;
+        let settled_at = self.clock.now();
+        match outcome {
             Ok(()) => {
                 if let SubmissionState::Rejected {
                     status,
@@ -690,7 +697,7 @@ where
                     let reason = format!("retryable_unavailable: {reason_code}");
                     let mut retry = claimed;
                     retry.submission = submission;
-                    return self.defer_claimed(retry, reason, settled_at).await;
+                    return self.defer_claimed(retry, reason, settled_at, None).await;
                 }
                 let status = match &submission.state {
                     SubmissionState::Committed { .. } | SubmissionState::UnitCommitted { .. } => {
@@ -740,8 +747,16 @@ where
             }
             Err(error) => {
                 let message = error.to_string();
-                if crate::run::is_retryable(&error) {
-                    return self.defer_claimed(claimed, message, settled_at).await;
+                // The queue outlives a single HTTP retry budget.
+                if matches!(
+                    crate::classify_error(&error),
+                    crate::RunErrorClass::RetryableTransport
+                        | crate::RunErrorClass::RateLimited
+                        | crate::RunErrorClass::RetryBudgetExhausted
+                ) {
+                    return self
+                        .defer_claimed(claimed, message, settled_at, error.reconnect_hint())
+                        .await;
                 }
                 let recorded = message.clone();
                 let problem = match error {
@@ -789,10 +804,16 @@ where
         claimed: SendQueueItem,
         reason: String,
         now: Timestamp,
+        hint: Option<Duration>,
     ) -> Result<OutboundEngineOutcome> {
-        let delay = self.policy.delay(
+        let mut seed = DefaultHasher::new();
+        self.jitter_seed.hash(&mut seed);
+        claimed.event_id().hash(&mut seed);
+        claimed.attempts.hash(&mut seed);
+        let delay = self.policy.delay_with_hint(
             claimed.attempts.saturating_sub(1),
-            &mut Jitter::from_seed(self.jitter_seed ^ u64::from(claimed.attempts)),
+            Some(&mut Jitter::from_seed(seed.finish())),
+            hint,
         );
         let next = now
             .as_millisecond()
@@ -1039,6 +1060,8 @@ mod tests {
         #[cfg(feature = "native")]
         Retryable,
         Transport,
+        RateLimited,
+        BudgetExhausted,
         #[cfg(feature = "native")]
         SessionChanged,
         Protocol,
@@ -1134,6 +1157,18 @@ mod tests {
                 Scripted::Retryable => Ok(AuthoritySubmitResponseBody::Rejected {
                     status: AuthorityRejectionStatus::RetryableUnavailable,
                     reason_code: "revision_unavailable".to_owned(),
+                }),
+                Scripted::RateLimited => Err(Error::Api {
+                    status: 429,
+                    error: Box::new(
+                        Problem::new("rate_limited", 429, "slow down")
+                            .with_retry_after_ms(Some(120_000)),
+                    ),
+                    retry_after: None,
+                }),
+                Scripted::BudgetExhausted => Err(Error::RetryBudgetExhausted {
+                    operation: arkret_wire::ServiceOperationId::SelfEventsCommandSubmitV1,
+                    retry_after_ms: 120_000,
                 }),
                 Scripted::Transport => Err(Error::Http("connection reset".to_owned())),
                 #[cfg(feature = "native")]
@@ -1509,6 +1544,66 @@ mod tests {
             OutboundEngineOutcome::Idle
         );
         assert_eq!(available.transport().calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn a_slow_gate_does_not_consume_the_retry_delay() {
+        #[derive(Clone)]
+        struct GateClock(Arc<Mutex<Timestamp>>);
+        impl HostClock for GateClock {
+            fn now(&self) -> Timestamp {
+                *self.0.lock().unwrap()
+            }
+        }
+        let clock = GateClock(Arc::new(Mutex::new(FixedClock.now())));
+        let engine = OutboundEngine::new(MemoryOutboundQueueStore::new(), clock.clone());
+        engine.enqueue(submission(3)).await.unwrap();
+        let authority = AuthorityClient::new(ScriptedTransport::new(Scripted::Transport));
+        let end = FixedClock.now() + jiff::SignedDuration::from_secs(15);
+        let outcome = engine
+            .submit_next_checked(
+                &authority,
+                &ClientRequestOptions::default(),
+                |_| async move {
+                    *clock.0.lock().unwrap() = end;
+                    Err("not ready".into())
+                },
+            )
+            .await
+            .unwrap();
+        let OutboundEngineOutcome::Retry { item, delay } = outcome else {
+            panic!("expected deferral")
+        };
+        assert_eq!(
+            item.next_attempt_at_ms,
+            end.as_millisecond() + i64::try_from(delay.as_millis()).unwrap()
+        );
+        assert!(!item.transport_started);
+    }
+
+    #[tokio::test]
+    async fn durable_retry_preserves_server_and_local_budget_floors() {
+        for fault in [Scripted::RateLimited, Scripted::BudgetExhausted] {
+            let engine = engine();
+            let original = submission(3);
+            let id = original.event_id.clone();
+            engine.enqueue(original).await.unwrap();
+            let authority = AuthorityClient::new(ScriptedTransport::new(fault));
+            let OutboundEngineOutcome::Retry { item, delay } = engine
+                .submit_next(&authority, &ClientRequestOptions::default(), verify_fixture)
+                .await
+                .unwrap()
+            else {
+                panic!("expected durable retry")
+            };
+            assert_eq!(item.event_id(), &id);
+            assert_eq!(item.status, SendQueueStatus::Queued);
+            assert_eq!(delay, Duration::from_secs(120));
+            assert_eq!(
+                item.next_attempt_at_ms,
+                FixedClock.now().as_millisecond() + 120_000
+            );
+        }
     }
 
     #[tokio::test]

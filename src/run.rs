@@ -79,7 +79,9 @@ impl SyncLoopControl {
 }
 
 // One seed per host lifetime. No credentials or durable storage are involved.
-static HOST_SEED: LazyLock<u64> = LazyLock::new(|| {
+static HOST_SEED: LazyLock<u64> = LazyLock::new(jitter_seed);
+
+pub(crate) fn jitter_seed() -> u64 {
     let mut seed = [0; 8];
     if getrandom::fill(&mut seed).is_err() {
         // Jitter is not a security boundary. Keep a per-instance fallback.
@@ -87,7 +89,7 @@ static HOST_SEED: LazyLock<u64> = LazyLock::new(|| {
         return RandomState::new().build_hasher().finish();
     }
     u64::from_le_bytes(seed)
-});
+}
 
 /// Independent reconnect ladders for long-lived subscriptions. This never
 /// charges an HTTP request retry budget or advances a subscription cursor.
@@ -264,7 +266,7 @@ enum Step {
     Project(AccountSubscribeBatch, AccountCursorCheckpoint),
     RetryCut(Error),
     Reset(Error, Option<Duration>),
-    Reconnect(Option<String>, Duration),
+    Reconnect(Duration),
 }
 
 fn transition(
@@ -297,7 +299,6 @@ fn transition(
         }
         Ok(AccountSubscribeReadAction::ReconnectAfter {
             reconnect_after_ms,
-            reconnect_cursor,
             reset_cursor,
             ..
         }) => {
@@ -308,7 +309,7 @@ fn transition(
                     Some(delay),
                 ))
             } else {
-                Ok(Step::Reconnect(reconnect_cursor, delay))
+                Ok(Step::Reconnect(delay))
             }
         }
         Err(error) if error.is_revision_stale() => {
@@ -597,27 +598,9 @@ where
                     hint = delay;
                     None
                 }
-                Ok(Step::Reconnect(cursor, delay)) => {
-                    if let Some(cursor) = cursor {
-                        if committed
-                            .as_ref()
-                            .is_none_or(|current| current.cursor == cursor)
-                        {
-                            let checkpoint = AccountCursorCheckpoint {
-                                cursor,
-                                station_cas: committed
-                                    .as_ref()
-                                    .map(|c| c.station_cas.clone())
-                                    .unwrap_or_default(),
-                            };
-                            self.cursors
-                                .save_account_checkpoint(scope.clone(), checkpoint.clone())
-                                .await
-                                .map_err(store_failure)?;
-                            committed = Some(checkpoint);
-                        }
-                        pending = None;
-                    }
+                Ok(Step::Reconnect(delay)) => {
+                    // A control frame supplies a delay only. Reuse the exact
+                    // request until a projected batch commits its checkpoint.
                     hint = Some(delay);
                     None
                 }
@@ -868,10 +851,9 @@ mod tests {
             crate::subscription::reconnect_action(control.clone()),
             Err(Error::AccountStreamInterrupt(control)),
         ] {
-            let Step::Reconnect(Some(cursor), delay) = transition(result, None).unwrap() else {
+            let Step::Reconnect(delay) = transition(result, None).unwrap() else {
                 panic!("missing resume")
             };
-            assert_eq!(cursor, "ak:cursor:resume");
             assert_eq!(delay, Duration::from_secs(120));
         }
         let resync = AccountStreamInterrupt::ResyncRequired {
@@ -1310,17 +1292,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_reconnect_cursor_is_checkpointed_before_the_retry() {
+    async fn a_reconnect_without_a_projected_batch_keeps_the_baseline_uncommitted() {
         let store = MemoryStore::new();
         let runner = AccountRunner::new(ImmediateExecutor, store.clone());
         let provider = Provider::new(
             runner.control(),
-            vec![Ok(AccountSubscribeReadAction::ReconnectAfter {
-                reconnect_after_ms: 1,
-                reconnect_cursor: Some("ak:cursor:resume".to_owned()),
-                reason: None,
-                reset_cursor: false,
-            })],
+            vec![
+                Ok(AccountSubscribeReadAction::ReconnectAfter {
+                    reconnect_after_ms: 1,
+                    reconnect_cursor: Some("ak:cursor:resume".to_owned()),
+                    reason: None,
+                    reset_cursor: false,
+                }),
+                Err(Error::Http("reconnect interrupted".into())),
+            ],
         );
         runner
             .run(
@@ -1331,10 +1316,11 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(
-            store.load(scope()).await.unwrap().as_deref(),
-            Some("ak:cursor:resume")
-        );
+        assert!(store.load(scope()).await.unwrap().is_none());
+        let requests = provider.requests.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert!(requests[1].after.is_none());
+        assert_eq!(requests[1].catchup, Some(true));
     }
 
     #[tokio::test]
