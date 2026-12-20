@@ -116,16 +116,19 @@ where
         scope: CursorScope,
         cursor: Option<OpaqueCursor>,
         payload: T,
-    ) -> impl Future<Output = Result<DeliveryId>> + '_;
-    fn pending(&self, limit: usize) -> impl Future<Output = Result<Vec<PendingDelivery<T>>>> + '_;
-    fn ack(&self, id: DeliveryId) -> impl Future<Output = Result<bool>> + '_;
+    ) -> impl Future<Output = Result<DeliveryId>> + crate::MaybeSend + '_;
+    fn pending(
+        &self,
+        limit: usize,
+    ) -> impl Future<Output = Result<Vec<PendingDelivery<T>>>> + crate::MaybeSend + '_;
+    fn ack(&self, id: DeliveryId) -> impl Future<Output = Result<bool>> + crate::MaybeSend + '_;
     fn retry(
         &self,
         id: DeliveryId,
         next_attempt_at_ms: Option<i64>,
         error_class: DeliveryErrorClass,
         error: String,
-    ) -> impl Future<Output = Result<bool>> + '_;
+    ) -> impl Future<Output = Result<bool>> + crate::MaybeSend + '_;
 }
 
 #[derive(Clone, Debug)]
@@ -235,34 +238,42 @@ where
 }
 
 pub trait CursorStore: Clone + MaybeSendSync + 'static {
-    fn load(&self, scope: CursorScope) -> impl Future<Output = Result<Option<OpaqueCursor>>> + '_;
+    fn load(
+        &self,
+        scope: CursorScope,
+    ) -> impl Future<Output = Result<Option<OpaqueCursor>>> + crate::MaybeSend + '_;
     fn save(
         &self,
         scope: CursorScope,
         cursor: OpaqueCursor,
-    ) -> impl Future<Output = Result<()>> + '_;
-    fn clear(&self, scope: CursorScope) -> impl Future<Output = Result<()>> + '_;
+    ) -> impl Future<Output = Result<()>> + crate::MaybeSend + '_;
+    fn clear(&self, scope: CursorScope)
+    -> impl Future<Output = Result<()>> + crate::MaybeSend + '_;
     fn load_account_checkpoint(
         &self,
         scope: CursorScope,
-    ) -> impl Future<Output = Result<Option<AccountCursorCheckpoint>>> + '_;
+    ) -> impl Future<Output = Result<Option<AccountCursorCheckpoint>>> + crate::MaybeSend + '_;
     fn save_account_checkpoint(
         &self,
         scope: CursorScope,
         checkpoint: AccountCursorCheckpoint,
-    ) -> impl Future<Output = Result<()>> + '_;
+    ) -> impl Future<Output = Result<()>> + crate::MaybeSend + '_;
 }
 
 pub trait EventCacheStore: Clone + MaybeSendSync + 'static {
-    fn seen(&self, event_id: EventId) -> impl Future<Output = Result<bool>> + '_;
-    fn remember(&self, event_id: EventId) -> impl Future<Output = Result<()>> + '_;
+    fn seen(&self, event_id: EventId)
+    -> impl Future<Output = Result<bool>> + crate::MaybeSend + '_;
+    fn remember(
+        &self,
+        event_id: EventId,
+    ) -> impl Future<Output = Result<()>> + crate::MaybeSend + '_;
 }
 
 #[derive(Clone, Debug, Default)]
 struct StoreState {
     cursors: BTreeMap<CursorScope, OpaqueCursor>,
     account_checkpoints: BTreeMap<CursorScope, AccountCursorCheckpoint>,
-    committed_events: VecDeque<EventId>,
+    committed_events: BoundedSeenWindow<EventId>,
     stamp_floors: BTreeMap<crate::StampScope, crate::StampFloor>,
     outbound: crate::outbound::SendQueueSnapshot,
     inbox_next_id: u64,
@@ -309,7 +320,7 @@ impl Serialize for StoreState {
                 .iter()
                 .map(|(scope, checkpoint)| (scope.clone(), checkpoint.clone()))
                 .collect(),
-            committed_events: self.committed_events.clone(),
+            committed_events: self.committed_events.entries().clone(),
             stamp_floors: self
                 .stamp_floors
                 .iter()
@@ -332,7 +343,7 @@ impl<'de> Deserialize<'de> for StoreState {
         Ok(Self {
             cursors: stored.cursors.into_iter().collect(),
             account_checkpoints: stored.account_checkpoints.into_iter().collect(),
-            committed_events: stored.committed_events,
+            committed_events: BoundedSeenWindow::from_entries(stored.committed_events, usize::MAX),
             stamp_floors: stored.stamp_floors.into_iter().collect(),
             outbound: stored.outbound,
             inbox_next_id: stored.inbox_next_id.max(1),
@@ -432,13 +443,7 @@ impl EventCacheStore for MemoryStore {
 
     async fn remember(&self, event_id: EventId) -> Result<()> {
         let mut state = self.state.lock().unwrap();
-        if state.committed_events.contains(&event_id) {
-            return Ok(());
-        }
-        state.committed_events.push_back(event_id);
-        while state.committed_events.len() > DEFAULT_SEEN_EVENTS_CAPACITY {
-            state.committed_events.pop_front();
-        }
+        state.committed_events.remember(event_id);
         Ok(())
     }
 }

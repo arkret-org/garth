@@ -38,7 +38,7 @@ impl FileStore {
         };
         let _guard = acquire_store_lock(&store.path)?;
         let mut state = load_state(&store.path)?;
-        let changed = trim_seen_events(&mut state, store.seen_capacity);
+        let changed = state.committed_events.resize(store.seen_capacity);
         if changed {
             persist(&store.path, &state)?;
         }
@@ -47,7 +47,8 @@ impl FileStore {
 
     fn read<T>(&self, read: impl FnOnce(&StoreState) -> T) -> Result<T> {
         let _guard = acquire_store_lock(&self.path)?;
-        let state = load_state(&self.path)?;
+        let mut state = load_state(&self.path)?;
+        state.committed_events.resize(self.seen_capacity);
         Ok(read(&state))
     }
 
@@ -96,7 +97,7 @@ impl FileStore {
     fn mutate<T>(&self, mutation: impl FnOnce(&mut StoreState) -> Result<(T, bool)>) -> Result<T> {
         let _guard = acquire_store_lock(&self.path)?;
         let mut state = load_state(&self.path)?;
-        let trimmed = trim_seen_events(&mut state, self.seen_capacity);
+        let trimmed = state.committed_events.resize(self.seen_capacity);
         let (value, changed) = mutation(&mut state)?;
         if trimmed || changed {
             persist(&self.path, &state)?;
@@ -185,6 +186,18 @@ fn next_inbox_id(state: &mut StoreState) -> Result<DeliveryId> {
     Ok(id)
 }
 
+impl FileStore {
+    async fn offload<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&Self) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let store = self.clone();
+        tokio::task::spawn_blocking(move || work(&store))
+            .await
+            .map_err(|err| Error::Storage(format!("file store worker failed: {err}")))?
+    }
+}
+
 impl DurableInboxStore<Vec<crate::ClientEvent>> for FileStore {
     async fn commit(
         &self,
@@ -193,47 +206,56 @@ impl DurableInboxStore<Vec<crate::ClientEvent>> for FileStore {
         payload: Vec<crate::ClientEvent>,
     ) -> Result<DeliveryId> {
         crate::projection::validate_client_event_payloads(&payload)?;
-        self.mutate(|state| {
-            if state.inbox.len() >= MAX_PENDING_DELIVERIES {
-                return Err(Error::Storage("durable account inbox is full".to_owned()));
-            }
-            let id = next_inbox_id(state)?;
-            if let Some(ref value) = cursor {
-                state.cursors.insert(scope.clone(), value.clone());
-            }
-            state.inbox.insert(
-                id,
-                PendingDelivery {
+        self.offload(move |store| {
+            store.mutate(|state| {
+                if state.inbox.len() >= MAX_PENDING_DELIVERIES {
+                    return Err(Error::Storage("durable account inbox is full".to_owned()));
+                }
+                let id = next_inbox_id(state)?;
+                if let Some(ref value) = cursor {
+                    state.cursors.insert(scope.clone(), value.clone());
+                }
+                state.inbox.insert(
                     id,
-                    scope,
-                    cursor,
-                    payload,
-                    attempts: 0,
-                    next_attempt_at_ms: None,
-                    error_class: None,
-                    last_error: None,
-                },
-            );
-            Ok((id, true))
+                    PendingDelivery {
+                        id,
+                        scope,
+                        cursor,
+                        payload,
+                        attempts: 0,
+                        next_attempt_at_ms: None,
+                        error_class: None,
+                        last_error: None,
+                    },
+                );
+                Ok((id, true))
+            })
         })
+        .await
     }
 
     async fn pending(&self, limit: usize) -> Result<Vec<PendingDelivery<Vec<crate::ClientEvent>>>> {
-        self.read(|state| {
-            state
-                .inbox
-                .values()
-                .take(limit.clamp(1, MAX_PENDING_READ))
-                .cloned()
-                .collect()
+        self.offload(move |store| {
+            store.read(|state| {
+                state
+                    .inbox
+                    .values()
+                    .take(limit.clamp(1, MAX_PENDING_READ))
+                    .cloned()
+                    .collect()
+            })
         })
+        .await
     }
 
     async fn ack(&self, id: DeliveryId) -> Result<bool> {
-        self.mutate(|state| {
-            let removed = state.inbox.remove(&id).is_some();
-            Ok((removed, removed))
+        self.offload(move |store| {
+            store.mutate(|state| {
+                let removed = state.inbox.remove(&id).is_some();
+                Ok((removed, removed))
+            })
         })
+        .await
     }
 
     async fn retry(
@@ -244,49 +266,62 @@ impl DurableInboxStore<Vec<crate::ClientEvent>> for FileStore {
         mut error: String,
     ) -> Result<bool> {
         error.truncate(error.floor_char_boundary(MAX_DELIVERY_ERROR_BYTES));
-        self.mutate(|state| {
-            let Some(delivery) = state.inbox.get_mut(&id) else {
-                return Ok((false, false));
-            };
-            delivery.attempts = delivery.attempts.saturating_add(1);
-            delivery.next_attempt_at_ms = next_attempt_at_ms;
-            delivery.error_class = Some(error_class);
-            delivery.last_error = Some(error);
-            Ok((true, true))
+        self.offload(move |store| {
+            store.mutate(|state| {
+                let Some(delivery) = state.inbox.get_mut(&id) else {
+                    return Ok((false, false));
+                };
+                delivery.attempts = delivery.attempts.saturating_add(1);
+                delivery.next_attempt_at_ms = next_attempt_at_ms;
+                delivery.error_class = Some(error_class);
+                delivery.last_error = Some(error);
+                Ok((true, true))
+            })
         })
+        .await
     }
 }
 
 impl CursorStore for FileStore {
     async fn load(&self, scope: CursorScope) -> Result<Option<OpaqueCursor>> {
-        self.read(|state| state.cursors.get(&scope).cloned())
+        self.offload(move |store| store.read(|state| state.cursors.get(&scope).cloned()))
+            .await
     }
 
     async fn save(&self, scope: CursorScope, cursor: OpaqueCursor) -> Result<()> {
-        self.mutate(|state| {
-            let checkpoint_removed = state.account_checkpoints.remove(&scope).is_some();
-            if state.cursors.get(&scope) == Some(&cursor) && !checkpoint_removed {
-                Ok(((), false))
-            } else {
-                state.cursors.insert(scope, cursor);
-                Ok(((), true))
-            }
+        self.offload(move |store| {
+            store.mutate(|state| {
+                let checkpoint_removed = state.account_checkpoints.remove(&scope).is_some();
+                if state.cursors.get(&scope) == Some(&cursor) && !checkpoint_removed {
+                    Ok(((), false))
+                } else {
+                    state.cursors.insert(scope, cursor);
+                    Ok(((), true))
+                }
+            })
         })
+        .await
     }
 
     async fn clear(&self, scope: CursorScope) -> Result<()> {
-        self.mutate(|state| {
-            let cursor = state.cursors.remove(&scope).is_some();
-            let checkpoint = state.account_checkpoints.remove(&scope).is_some();
-            Ok(((), cursor || checkpoint))
+        self.offload(move |store| {
+            store.mutate(|state| {
+                let cursor = state.cursors.remove(&scope).is_some();
+                let checkpoint = state.account_checkpoints.remove(&scope).is_some();
+                Ok(((), cursor || checkpoint))
+            })
         })
+        .await
     }
 
     async fn load_account_checkpoint(
         &self,
         scope: CursorScope,
     ) -> Result<Option<AccountCursorCheckpoint>> {
-        self.read(|state| state.account_checkpoints.get(&scope).cloned())
+        self.offload(move |store| {
+            store.read(|state| state.account_checkpoints.get(&scope).cloned())
+        })
+        .await
     }
 
     async fn save_account_checkpoint(
@@ -294,32 +329,32 @@ impl CursorStore for FileStore {
         scope: CursorScope,
         checkpoint: AccountCursorCheckpoint,
     ) -> Result<()> {
-        self.mutate(|state| {
-            let changed = state.cursors.get(&scope) != Some(&checkpoint.cursor)
-                || state.account_checkpoints.get(&scope) != Some(&checkpoint);
-            state
-                .cursors
-                .insert(scope.clone(), checkpoint.cursor.clone());
-            state.account_checkpoints.insert(scope, checkpoint);
-            Ok(((), changed))
+        self.offload(move |store| {
+            store.mutate(|state| {
+                let changed = state.cursors.get(&scope) != Some(&checkpoint.cursor)
+                    || state.account_checkpoints.get(&scope) != Some(&checkpoint);
+                state
+                    .cursors
+                    .insert(scope.clone(), checkpoint.cursor.clone());
+                state.account_checkpoints.insert(scope, checkpoint);
+                Ok(((), changed))
+            })
         })
+        .await
     }
 }
 
 impl EventCacheStore for FileStore {
     async fn seen(&self, event_id: EventId) -> Result<bool> {
-        self.read(|state| state.committed_events.contains(&event_id))
+        self.offload(move |store| store.read(|state| state.committed_events.contains(&event_id)))
+            .await
     }
 
     async fn remember(&self, event_id: EventId) -> Result<()> {
-        self.mutate(|state| {
-            if state.committed_events.contains(&event_id) {
-                return Ok(((), false));
-            }
-            state.committed_events.push_back(event_id);
-            trim_seen_events(state, self.seen_capacity);
-            Ok(((), true))
+        self.offload(move |store| {
+            store.mutate(|state| Ok(((), state.committed_events.remember(event_id))))
         })
+        .await
     }
 }
 
@@ -348,7 +383,8 @@ impl crate::OutboundQueueStore for FileStore {
 
 impl crate::MonotonicStampStore for FileStore {
     async fn load_floor(&self, scope: crate::StampScope) -> Result<Option<crate::StampFloor>> {
-        self.read(|state| state.stamp_floors.get(&scope).copied())
+        self.offload(move |store| store.read(|state| state.stamp_floors.get(&scope).copied()))
+            .await
     }
 
     async fn advance_floor(
@@ -356,17 +392,9 @@ impl crate::MonotonicStampStore for FileStore {
         scope: crate::StampScope,
         update: crate::StampFloorUpdate,
     ) -> Result<crate::StampFloor> {
-        self.advance_floor_sync(scope, update)
+        self.offload(move |store| store.advance_floor_sync(scope, update))
+            .await
     }
-}
-
-fn trim_seen_events(state: &mut StoreState, capacity: usize) -> bool {
-    let mut changed = false;
-    while state.committed_events.len() > capacity {
-        state.committed_events.pop_front();
-        changed = true;
-    }
-    changed
 }
 
 fn lock_path(path: &Path) -> PathBuf {
@@ -415,24 +443,33 @@ fn persist(path: &Path, state: &StoreState) -> Result<()> {
             .map_err(|error| Error::Storage(format!("create {}: {error}", parent.display())))?;
     }
     let bytes = serde_json::to_vec(state)?;
-    let temporary_path = path.with_extension("garth-tmp");
+    let mut name = path.as_os_str().to_owned();
+    name.push(".garth-tmp-");
+    name.push(arkret_wire::new_prefixed_uuid7(""));
+    let temporary_path = PathBuf::from(name);
     let mut file = OpenOptions::new()
-        .create(true)
+        .create_new(true)
         .write(true)
-        .truncate(true)
         .open(&temporary_path)
         .map_err(|error| Error::Storage(format!("open {}: {error}", temporary_path.display())))?;
-    file.write_all(&bytes)
-        .map_err(|error| Error::Storage(format!("write {}: {error}", path.display())))?;
-    file.sync_all()
-        .map_err(|error| Error::Storage(format!("sync {}: {error}", temporary_path.display())))?;
-    drop(file);
-    std::fs::rename(&temporary_path, path).map_err(|error| {
-        Error::Storage(format!(
-            "replace {} from {}: {error}",
-            path.display(),
-            temporary_path.display()
-        ))
+    let result = (|| {
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&temporary_path, path)?;
+        #[cfg(unix)]
+        {
+            let directory = path
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or_else(|| Path::new("."));
+            std::fs::File::open(directory)?.sync_all()?;
+        }
+        Ok::<_, std::io::Error>(())
+    })();
+    result.map_err(|error| {
+        let _ = std::fs::remove_file(&temporary_path);
+        Error::Storage(format!("persist {}: {error}", path.display()))
     })
 }
 

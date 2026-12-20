@@ -18,17 +18,11 @@ pub fn scope_checkpoint_key(scope: &ScopeRef) -> std::result::Result<String, Str
     .map_err(|error| format!("MLS scope key is not UTF-8: {error}"))
 }
 
-/// Preserve the v1 host keyspace keyed by scope.
-pub fn scope_checkpoint_key_for_group(
-    scope: &ScopeRef,
-    group_id: &str,
-) -> std::result::Result<String, String> {
-    let key = scope_checkpoint_key(scope)?;
-    let group_id = group_id.trim();
-    if group_id.is_empty() {
+pub fn validate_checkpoint_group(group_id: &str) -> std::result::Result<(), String> {
+    if group_id.trim().is_empty() {
         return Err("MLS storage requires mls_group_id".into());
     }
-    Ok(key)
+    Ok(())
 }
 
 pub struct MlsCheckpointInstall {
@@ -64,14 +58,12 @@ pub async fn install_checkpoint<P: MlsCheckpointPort>(
 ) -> Result<()> {
     if scope_checkpoint_key(&install.scope).map_err(crate::Error::Protocol)?
         != install.checkpoint.scope_key
-        || install.checkpoint.group_id.is_empty()
     {
         return Err(Error::Protocol(
             "MLS checkpoint belongs to another scope".into(),
         ));
     }
-    scope_checkpoint_key_for_group(&install.scope, &install.checkpoint.group_id)
-        .map_err(Error::Protocol)?;
+    validate_checkpoint_group(&install.checkpoint.group_id).map_err(Error::Protocol)?;
     let mut staged = port.stage(install)?;
     staged.make_durable().await?;
     staged.publish()

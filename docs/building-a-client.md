@@ -14,9 +14,7 @@ use garth::AuthorityClient;
 let client = AuthorityClient::new(http_client);
 ```
 
-Alternative transports implement the same five operations: submit, scan,
-resolve committed references, resolve the current authority bundle, and
-install an authority handoff.
+Alternative transports implement the authority operations in `AuthorityTransport`. These include submit, self-submit, scan, authority bundle reads, authority handoff installation and exact snapshot reads.
 
 ## 2. Submit through the current authority
 
@@ -34,7 +32,7 @@ Create `RealmReplica` with the Realm ID. Install a verified current-authority
 bundle, then a signed `RealmStateSnapshot`. The snapshot supplies one visible
 head per independent stream. For every Realm or Sidecar stream, issue
 a `StreamScanRequestBody` starting at that stream's head and pass the validated
-result to `apply_scan`.
+result to `apply_verified_scan`. Install the signed current cut with `install_verified_current_snapshot_heads` before scanning.
 
 Do not merge positions across streams. Positions are meaningful only within
 their `StreamRef`.
@@ -119,14 +117,15 @@ publish. The guard must release store borrows before awaiting, fence session
 replacement at publication, and keep pending consume intents out of delivery
 until the checkpoint/consume tuple is durable. Cancellation retains the exact
 tuple for recovery rather than erasing an already durable consume obligation.
-The host may recover an unpublished checkpoint on restart. Realm keys are their canonical scope keys; Sidecar keys
-also distinguish the group incarnation. No storage key or envelope version
-changes when moving a host onto these ports.
+The host may recover an unpublished checkpoint on restart. A canonical effective scope names the single current checkpoint. Validate its group
+before use. Archive historical states separately by scope, group and epoch.
+A replaced group cannot regain current status through a historical read.
 
 A Welcome arrives as a producer-signed `MlsWelcomeDelivery` alongside its
-accepted Commit, never as an Event. Pass it through `admit_welcome` with your
-`LocalMlsEndpoint` and the accepted Commit Event ID before handing it to the
-provider; anything addressed elsewhere or bound to another Commit fails closed.
+accepted Commit, never as an Event. Check the endpoint and accepted Commit using `admit_welcome`. Verify the
+original producer signature and use `verify_welcome_claim` with the authenticated
+claim authority and local key package before provider admission. Persist the
+signed consume intent with the durable checkpoint.
 
 `installed_mls_epoch` reports three distinct answers: installed at an epoch, an
 authoritative "no accepted genesis" (so this scope is still plaintext), and

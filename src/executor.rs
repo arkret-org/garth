@@ -5,7 +5,7 @@ use arkret_canonical::Timestamp;
 
 /// Runtime-neutral task and timer abstraction used by client engines.
 pub trait Executor: Clone + 'static {
-    fn sleep(&self, dur: Duration) -> impl Future<Output = ()> + '_;
+    fn sleep(&self, dur: Duration) -> impl Future<Output = ()> + crate::MaybeSend + '_;
 }
 
 /// Host wall clock used for protocol expiry decisions.
@@ -28,7 +28,7 @@ pub struct NativeExecutor;
 
 #[cfg(feature = "native")]
 impl Executor for NativeExecutor {
-    fn sleep(&self, dur: Duration) -> impl Future<Output = ()> + '_ {
+    fn sleep(&self, dur: Duration) -> impl Future<Output = ()> + crate::MaybeSend + '_ {
         tokio::time::sleep(dur)
     }
 }
@@ -39,7 +39,7 @@ pub struct WasmExecutor;
 
 #[cfg(all(feature = "wasm", target_arch = "wasm32"))]
 impl Executor for WasmExecutor {
-    fn sleep(&self, dur: Duration) -> impl Future<Output = ()> + '_ {
+    fn sleep(&self, dur: Duration) -> impl Future<Output = ()> + crate::MaybeSend + '_ {
         gloo_timers::future::sleep(dur)
     }
 }

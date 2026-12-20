@@ -75,7 +75,6 @@ pub use arkret_models_collaboration::signal_plaintext::{
     MAX_SIGNAL_PLAINTEXT_TTL_MS, SignalPlaintext, SignalPlaintextKind, SignalPlaintextProfile,
     SignalSequence, SignalSequenceDecision, SignalSequenceDomain, SignalSequenceEndpoint,
     SignalSequenceHighWater, open_signal_plaintext, seal_signal_plaintext,
-    validate_signal_plaintext,
 };
 pub use arkret_models_kernel::authority_commit::AuthorityRealmAuthorityHandoffRequestBody;
 pub use arkret_retry::{RetryPolicy, RetrySchedule};

@@ -47,12 +47,24 @@ where
         }
 
         self.entries.push_back(value);
+        self.trim();
+        true
+    }
+
+    #[cfg(all(feature = "native", not(target_arch = "wasm32")))]
+    pub(super) fn resize(&mut self, capacity: usize) -> bool {
+        self.capacity = capacity.max(1);
+        let before = self.entries.len();
+        self.trim();
+        self.entries.len() != before
+    }
+
+    fn trim(&mut self) {
         while self.entries.len() > self.capacity {
             if let Some(evicted) = self.entries.pop_front() {
                 self.index.remove(&evicted);
             }
         }
-        true
     }
 
     pub fn entries(&self) -> &VecDeque<T> {

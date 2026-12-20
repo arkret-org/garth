@@ -11,6 +11,10 @@ pub type Result<T> = std::result::Result<T, Error>;
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum Error {
+    #[error(transparent)]
+    Wire(#[from] arkret_wire::WireError),
+    #[error(transparent)]
+    Client(Box<arkret_http_client::Error>),
     #[error("canonical JSON serialization failed: {0}")]
     CanonicalJson(#[from] serde_json::Error),
     #[error("invalid service URL: {0}")]
@@ -64,6 +68,30 @@ pub enum Error {
 }
 
 impl Error {
+    pub fn error_code(&self) -> Option<arkret_wire::ErrorCode> {
+        match self {
+            Self::Api { error, .. } | Self::SessionRefreshProofRejected(error) => {
+                error.error_code()
+            }
+            Self::Wire(error) => error.error_code(),
+            Self::Client(error) => error.error_code(),
+            _ => None,
+        }
+    }
+
+    pub fn reason_code(&self) -> Option<arkret_wire::ReasonCode> {
+        match self {
+            Self::Api { error, .. } | Self::SessionRefreshProofRejected(error) => error
+                .extensions
+                .get("reason_code")
+                .and_then(serde_json::Value::as_str)
+                .map(arkret_wire::ReasonCode::from_wire),
+            Self::Wire(error) => error.reason_code(),
+            Self::Client(error) => error.reason_code(),
+            _ => None,
+        }
+    }
+
     pub fn retry_hint(&self) -> arkret_http_client::RetryHint {
         match self {
             Self::Api {
@@ -239,7 +267,6 @@ macro_rules! protocol_error_from {
     };
 }
 
-protocol_error_from!(arkret_wire::WireError);
 protocol_error_from!(arkret_canonical::CanonicalError);
 protocol_error_from!(arkret_identifiers::IdentifierError);
 impl From<arkret_models_collaboration::sync_frames::account_subscribe::StreamTraceError> for Error {
@@ -286,7 +313,7 @@ impl From<arkret_http_client::Error> for Error {
             arkret_http_client::Error::Protocol(message) => Self::Protocol(message),
             arkret_http_client::Error::OwnStationSessionChanged => Self::OwnStationSessionChanged,
             arkret_http_client::Error::Url(source) => Self::Url(source),
-            _ => Self::Protocol(error.to_string()),
+            other => Self::Client(Box::new(other)),
         }
     }
 }

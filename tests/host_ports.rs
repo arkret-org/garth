@@ -9,7 +9,7 @@ use arkret_wire::{EventId, ScopeRef};
 use garth::mls::checkpoint::{EnvelopeError, MlsLocalCheckpointEnvelope, decrypt_with_epoch_check};
 use garth::mls::checkpoint_port::{
     MlsCheckpointInstall, MlsCheckpointPort, MlsCheckpointStage, install_checkpoint,
-    scope_checkpoint_key, scope_checkpoint_key_for_group,
+    scope_checkpoint_key,
 };
 
 fn checkpoint() -> MlsLocalCheckpointEnvelope {
@@ -133,25 +133,12 @@ fn v1_checkpoint_bytes_and_error_categories_are_portable() {
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
-fn scope_group_mapping_preserves_the_existing_v1_keyspace() {
+fn checkpoint_uses_canonical_effective_scope() {
     let realm = install().scope;
     assert_eq!(
         scope_checkpoint_key(&realm).unwrap(),
         checkpoint().scope_key
     );
-    let id = EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [1; 32]);
-    let sidecar = ScopeRef::Realm {
-        realm_id: arkret_wire::RealmId::from_event_id(&id),
-    };
-    assert_eq!(
-        scope_checkpoint_key_for_group(&sidecar, "group-one").unwrap(),
-        scope_checkpoint_key(&sidecar).unwrap()
-    );
-    assert_eq!(
-        scope_checkpoint_key_for_group(&sidecar, "group-one").unwrap(),
-        scope_checkpoint_key_for_group(&sidecar, "group-two").unwrap()
-    );
-    assert!(scope_checkpoint_key_for_group(&sidecar, " ").is_err());
     assert!(scope_checkpoint_key(&ScopeRef::RealmGenesis).is_err());
 }
 

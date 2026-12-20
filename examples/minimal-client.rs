@@ -17,7 +17,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         [7; 32],
     ));
     let replica = RealmReplica::new(realm_id.clone());
-    assert_eq!(replica.realm_id, realm_id);
+    assert_eq!(replica.realm_id(), &realm_id);
 
     // The host projection keeps one independent tail per visible stream and
     // never a Realm-wide position.

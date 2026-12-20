@@ -16,6 +16,11 @@ Sidecar has its own ordered `StreamCommit` stream. Clients learn the current
 governance Station from a verified authority bundle, install signed state
 snapshots, and then scan a tail for every visible stream independently.
 
+The host supplies durable MLS checkpoints, credentials and key-store access.
+The engine coordinates Welcome admission, content roots and key backup. Read
+Realm state through the replica accessors. Preserve the SDK machine error and
+reason codes when reporting failures through application boundaries.
+
 The SDK is a sibling path dependency at `../arkret-rust-sdk`. See
 [Building a client on garth](docs/building-a-client.md) for host integration.
 The capability-by-capability migration audit is in

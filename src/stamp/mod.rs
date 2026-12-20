@@ -99,13 +99,13 @@ pub trait MonotonicStampStore: Clone + MaybeSendSync + 'static {
     fn load_floor(
         &self,
         scope: StampScope,
-    ) -> impl Future<Output = Result<Option<StampFloor>>> + '_;
+    ) -> impl Future<Output = Result<Option<StampFloor>>> + crate::MaybeSend + '_;
 
     fn advance_floor(
         &self,
         scope: StampScope,
         update: StampFloorUpdate,
-    ) -> impl Future<Output = Result<StampFloor>> + '_;
+    ) -> impl Future<Output = Result<StampFloor>> + crate::MaybeSend + '_;
 }
 
 /// A monotonic HLC ready to stamp onto a value before the SDK signs it.
