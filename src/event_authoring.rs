@@ -6,6 +6,8 @@ use arkret_wire::{
 
 use crate::{Error, QueuedSubmission, Result};
 
+pub mod reaction;
+
 /// The content and derived identity are finalized before the signer runs.
 pub struct EventAuthoringSession {
     event: AuthoredEvent,

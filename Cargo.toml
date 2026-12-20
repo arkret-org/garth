@@ -61,7 +61,7 @@ arkret-schema = { version = "0.3.0", path = "../arkret-rust-sdk/crates/schema", 
 arkret-signatures = { version = "0.3.0", path = "../arkret-rust-sdk/crates/signatures", default-features = false, features = ["collaboration"] }
 arkret-wire = { version = "0.3.0", path = "../arkret-rust-sdk/crates/wire", default-features = false }
 jiff = { version = "1.1.1", default-features = false, features = ["std", "serde", "js"] }
-serde = { version = "1.0.229", default-features = false, features = ["std", "derive"] }
+serde = { version = "1.0.229", default-features = false, features = ["std", "derive", "rc"] }
 serde_json = { version = "1.0.151", default-features = false, features = ["std"] }
 ed25519-dalek = { version = "3.0.0", default-features = false, features = ["alloc", "rand_core"] }
 thiserror = { version = "2.0.20", default-features = false }

@@ -38,6 +38,10 @@ def check_tree(output, target, history):
 
 def check_host(host):
     # Check new modules too, so moving an SDK call to a helper cannot bypass the gate.
+    roster = re.compile(
+        r"\b(?:struct\s+RosterHistoryTask|enum\s+RosterHistoryPhase)\b"
+        r"|\b(?:self_mls_roster_authority|verify_frozen_member_roster_prefix|install_verified_member_roster_bindings|verify_installation_add_origins)\s*\("
+    )
     configuration = re.compile(
         r"\b(?:applet_configuration_submit|applet_bot_command_prepare|classify_preview_error_priority)\b"
         r"|\bstruct\s+ConfigurationRecord\b|ak\.self\.applet\.bot\.command\.prepare\.v1"
@@ -57,6 +61,8 @@ def check_host(host):
     )
     for path in (host / "src").rglob("*.rs"):
         code = re.sub(r"//.*|/\*[\s\S]*?\*/", "", path.read_text(encoding="utf-8"))
+        if roster.search(code):
+            raise SystemExit(f"host bypasses shared roster history: {path.relative_to(host).as_posix()}")
         if configuration.search(code):
             raise SystemExit(f"host bypasses shared Applet decisions: {path.relative_to(host).as_posix()}")
         if private_exchange.search(code):

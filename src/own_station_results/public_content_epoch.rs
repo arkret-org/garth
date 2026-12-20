@@ -1,6 +1,5 @@
 //! Public historical attribution shared by Device and Agent runtimes.
 //! No private MLS state or disclosure authority is inferred from a leaf.
-use std::collections::BTreeSet;
 
 use arkret_models_crypto::ContentRootContext;
 
@@ -42,33 +41,7 @@ pub async fn read_public_content_epoch(
             caller_actor_id: arkret_wire::ActorId::account(source.session()?.account_id().clone()),
             cursor: None,
         };
-    let mut next = request.clone();
-    let mut cursors = BTreeSet::new();
-    let mut pages = Vec::new();
-    loop {
-        let page = source
-            .self_mls_roster_authority(&next)
-            .await?
-            .into_value()?;
-        let count = page.roster.manifest.page_count;
-        require!(
-            page.roster.page_index == u64::try_from(pages.len()).map_err(rejected)?
-                && page.roster.page_index < count,
-            "historical roster page order differs"
-        );
-        let cursor = page.roster.next_cursor.clone();
-        pages.push(page);
-        match cursor {
-            Some(cursor)
-                if u64::try_from(pages.len()).map_err(rejected)? < count
-                    && cursors.insert(cursor.clone()) =>
-            {
-                next.cursor = Some(cursor);
-            }
-            None if u64::try_from(pages.len()).map_err(rejected)? == count => break,
-            _ => return Err(rejected("historical roster pagination is incomplete")),
-        }
-    }
+    let pages = crate::roster_history::read_roster_pages(source, &request).await?;
     let verified = arkret_mls::roster_authority::VerifiedMlsMemberRoster::verify(&pages, &request)
         .map_err(rejected)?;
     let peer = verified.peer_request();

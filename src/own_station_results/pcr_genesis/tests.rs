@@ -450,3 +450,118 @@ async fn pcr_history_context_requires_its_real_registration_and_current_account(
         assert_eq!(requests.lock().unwrap().len(), count, "{refusal}");
     }
 }
+
+#[tokio::test]
+async fn durable_pcr_revalidates_and_repairs_only_the_damaged_suffix() {
+    use crate::{MemorySecureKeyStore, SecureKeyStore};
+    let f = fixture();
+    let pair = founding(&f);
+    let cut = CommittedEventRef {
+        event_id: pair[1].event.event_id.clone(),
+        commit_id: pair[1].commit.commit_id.clone(),
+        stream_ref: pair[1].commit.stream_ref.clone(),
+        stream_position: 1,
+    };
+    let store = MemorySecureKeyStore::default();
+    let key = "test-pcr-suffix";
+    let mut last = scan(&pair[1..], &pair);
+    last["truncated"] = json!(false);
+    let mut original = None;
+    for mode in ["interrupted", "repeat", "resume", "damaged", "hot"] {
+        let mut bodies = setup(&f, &pair);
+        match mode {
+            "interrupted" => {
+                bodies.push(scan(&pair[..1], &pair));
+                bodies.push(scan(&[], &pair));
+            }
+            "repeat" => bodies.push(scan(&pair[..1], &pair)),
+            "resume" | "damaged" => bodies.push(last.clone()),
+            _ => {}
+        }
+        let (source, server, _) =
+            observed_client_for_account(bodies, f.account.clone(), Arc::new(AtomicBool::new(true)));
+        let current = source.current_principal(&f.account).await.unwrap();
+        let pcr = read_own_station_human_pcr_genesis(&source, current)
+            .await
+            .unwrap();
+        let result = pcr
+            .recovery_policies_with_prefix(&cut, Some((&store, key)))
+            .await;
+        server.join().unwrap();
+        let head = store.get_secret_bytes(key).unwrap().unwrap();
+        let pages: Vec<String> = serde_json::from_slice(head.as_slice()).unwrap();
+        if matches!(mode, "interrupted" | "repeat") {
+            assert!(result.is_err());
+            assert_eq!(pages.len(), 1);
+            continue;
+        }
+        assert!(result.unwrap().is_empty());
+        assert_eq!(pages.len(), 2);
+        let slot = format!("{key}/page/{}", pages[1]);
+        let bytes = store.get_secret_bytes(&slot).unwrap().unwrap();
+        if mode == "resume" {
+            original = Some(bytes);
+            store.store_secret_bytes(&slot, b"damaged").unwrap();
+        } else {
+            assert_eq!(bytes.as_slice(), original.as_ref().unwrap().as_slice());
+        }
+    }
+}
+
+#[tokio::test]
+async fn durable_pcr_stale_writer_never_overwrites_a_new_head() {
+    use crate::{MemorySecureKeyStore, SecureKeyStore};
+    let f = fixture();
+    let pair = founding(&f);
+    let cut = CommittedEventRef {
+        event_id: pair[1].event.event_id.clone(),
+        commit_id: pair[1].commit.commit_id.clone(),
+        stream_ref: pair[1].commit.stream_ref.clone(),
+        stream_position: 1,
+    };
+    for withdraw in [false, true] {
+        let store = MemorySecureKeyStore::default();
+        let key = "test-pcr-head";
+        let mut bodies = setup(&f, &pair);
+        let mut last = scan(&pair, &pair);
+        last["truncated"] = json!(false);
+        if withdraw {
+            last["__withdraw_source"] = json!(true);
+        }
+        bodies.push(last);
+        let active = Arc::new(AtomicBool::new(true));
+        let (source, server, _) =
+            observed_client_for_account(bodies, f.account.clone(), active.clone());
+        let current = source.current_principal(&f.account).await.unwrap();
+        let pcr = read_own_station_human_pcr_genesis(&source, current)
+            .await
+            .unwrap();
+        let mut pending =
+            std::pin::pin!(pcr.recovery_policies_with_prefix(&cut, Some((&store, key))));
+        // In-memory reads complete immediately. Interleave a competing writer
+        // at the first network wait, after the original CAS snapshot.
+        std::future::poll_fn(|cx| {
+            assert!(pending.as_mut().poll(cx).is_pending());
+            std::task::Poll::Ready(())
+        })
+        .await;
+        if !withdraw {
+            store.store_secret_bytes(key, b"[]").unwrap();
+        }
+        let error = pending.await.unwrap_err();
+        server.join().unwrap();
+        if withdraw {
+            assert!(!active.load(Ordering::SeqCst));
+            assert!(store.get_secret_bytes(key).unwrap().is_none());
+        } else {
+            assert!(
+                error.to_string().contains("advanced concurrently"),
+                "{error}"
+            );
+            assert_eq!(
+                store.get_secret_bytes(key).unwrap().unwrap().as_slice(),
+                b"[]"
+            );
+        }
+    }
+}

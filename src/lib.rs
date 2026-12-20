@@ -22,6 +22,7 @@ pub mod call_invitation;
 pub mod call_media_lease;
 pub mod call_recovery;
 pub mod current_ingest;
+pub mod device_delivery;
 pub mod direct_conversation;
 pub mod direct_structure;
 pub mod endpoint_auth;
@@ -40,6 +41,8 @@ pub mod own_station_results;
 pub mod presence;
 pub mod projection;
 pub mod replica;
+#[cfg(feature = "public-mls-history")]
+pub mod roster_history;
 pub mod run;
 pub mod runtime_journey;
 pub mod security_transaction;

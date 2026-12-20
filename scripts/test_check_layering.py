@@ -61,6 +61,20 @@ class LayeringTests(unittest.TestCase):
                 with self.assertRaisesRegex(SystemExit, "host layering regression: src/views/call/" + name):
                     check_host(Path("inkson"))
 
+    def test_roster_history_cannot_move_back_to_the_host(self):
+        host = Path("inkson")
+        path = host / "src/extra.rs"
+        for source in (
+            "source.\n self_mls_roster_authority(request)",
+            "roster::verify_frozen_member_roster_prefix(pages, request)",
+            "struct RosterHistoryTask {}",
+            "enum RosterHistoryPhase {}",
+        ):
+            with self.subTest(source=source), patch.object(Path, "rglob", return_value=[path]), \
+                    patch.object(Path, "read_text", return_value=source):
+                with self.assertRaisesRegex(SystemExit, "host bypasses shared roster history"):
+                    check_host(host)
+
     def test_applet_configuration_cannot_move_back_to_the_host(self):
         host = Path("inkson")
         path = host / "src/extra.rs"
