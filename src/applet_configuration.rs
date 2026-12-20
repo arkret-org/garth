@@ -461,6 +461,28 @@ mod tests {
     }
 
     #[test]
+    fn denied_configuration_survives_restart_and_requires_new_intent() {
+        let mut rows = vec![];
+        let record = freeze(&mut rows, original()).unwrap();
+        let mut response = AppletConfigurationResponseBody {
+            request_id: record.intent.request_id.clone(),
+            intent_digest: format!("sha256:{}", "1".repeat(64)).parse().unwrap(),
+            source_response_body: None,
+            admission_status: Status::Denied,
+        };
+        retain(&mut rows, &record, response.clone()).unwrap();
+        let mut rows: Vec<ConfigurationRecord> =
+            serde_json::from_slice(&serde_json::to_vec(&rows).unwrap()).unwrap();
+        response.admission_status = Status::Pending;
+        let recovered = retain(&mut rows, &record, response).unwrap();
+        assert_eq!(recovered.outcome.unwrap().admission_status, Status::Denied);
+        assert!(pending_for(&rows, &record.authority).unwrap().is_empty());
+        assert!(freeze(&mut rows, record.clone()).is_err());
+        let fresh = freeze(&mut rows, original()).unwrap();
+        assert_ne!(fresh.intent.request_id, record.intent.request_id);
+    }
+
+    #[test]
     fn reopened_intent_resists_foreign_accounts_and_late_responses() {
         let mut rows = vec![];
         let record = freeze(&mut rows, original()).unwrap();
