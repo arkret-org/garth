@@ -38,6 +38,10 @@ def check_tree(output, target, history):
 
 def check_host(host):
     # Check new modules too, so moving an SDK call to a helper cannot bypass the gate.
+    configuration = re.compile(
+        r"\b(?:applet_configuration_submit|applet_bot_command_prepare|classify_preview_error_priority)\b"
+        r"|\bstruct\s+ConfigurationRecord\b|ak\.self\.applet\.bot\.command\.prepare\.v1"
+    )
     agent_query = re.compile(
         r"(?:\.|::)\s*agent_(?:get|list|page|page_after|participation_get)\s*\("
         r"|\bfn\s+(?:agent_projection_runtime_state|key_state_runtime_state|"
@@ -53,6 +57,8 @@ def check_host(host):
     )
     for path in (host / "src").rglob("*.rs"):
         code = re.sub(r"//.*|/\*[\s\S]*?\*/", "", path.read_text(encoding="utf-8"))
+        if configuration.search(code):
+            raise SystemExit(f"host bypasses shared Applet decisions: {path.relative_to(host).as_posix()}")
         if private_exchange.search(code):
             raise SystemExit(f"host bypasses shared Sidecar decisions: {path.relative_to(host).as_posix()}")
         if (path.relative_to(host).as_posix() != "src/bin/inkson-wire/operation_fixture.rs"

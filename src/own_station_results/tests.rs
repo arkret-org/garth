@@ -404,8 +404,9 @@ pub(crate) fn observed_client_for_account(
                         authorized_device_generation: body["__authorized_device_generation"]
                             .as_u64()
                             .unwrap(),
-                        applet_admission: None,
-                        ghost_binding: None,
+                        applet_admission: serde_json::from_value(body["__admission"].clone())
+                            .unwrap(),
+                        ghost_binding: serde_json::from_value(body["__ghost"].clone()).unwrap(),
                         key: serde_json::from_value(key.clone()).unwrap(),
                         accepted_at: if body["__wrong_time"] == true {
                             crate::test_fixtures::at(4)
@@ -1824,6 +1825,15 @@ async fn ordinary_applet_service_consumption_verifies_the_original_ed25519_and_m
 
 #[tokio::test]
 async fn realm_device_original_uses_exact_historical_key_and_real_signature() {
+    verify_realm_device_history(false).await;
+}
+
+#[tokio::test]
+async fn keyless_ghost_uses_committed_gateway_and_exact_managed_admission() {
+    verify_realm_device_history(true).await;
+}
+
+async fn verify_realm_device_history(ghost: bool) {
     let suite = arkret_canonical::DigestSuite::Sha256;
     let mut event = crate::test_fixtures::event(
         79,
@@ -1834,6 +1844,61 @@ async fn realm_device_original_uses_exact_historical_key_and_real_signature() {
     event.actor_id = arkret_wire::ActorId::realm(
         arkret_wire::RealmActorId::new(event.realm_id().unwrap(), principal).unwrap(),
     );
+    let gateway = event.actor_id.clone();
+    let (applet_admission, ghost_binding) = if ghost {
+        let realm_id = event.realm_id().unwrap();
+        let position = |byte, stream_ref| CommittedEventRef {
+            event_id: arkret_wire::EventId::from_digest(suite, [byte; 32]),
+            commit_id: arkret_wire::StreamCommitId::from_digest([byte; 32]),
+            stream_ref,
+            stream_position: u64::from(byte),
+        };
+        let control = |byte| {
+            position(
+                byte,
+                arkret_wire::StreamRef::RealmControl {
+                    realm_id: realm_id.clone(),
+                },
+            )
+        };
+        let public = |byte| position(byte, crate::test_fixtures::realm_stream());
+        let ghost_id =
+            arkret_wire::RealmGhostId::from_creation(realm_id.clone(), &control(75).event_id);
+        let applet_id =
+            arkret_wire::AppletId::new("ak:applet:019b0000-0000-7000-8000-000000000071").unwrap();
+        event.actor_id = arkret_wire::ActorId::ghost(ghost_id.clone());
+        event.executed_by = Some(gateway.clone());
+        event.applet_id = Some(applet_id.clone());
+        event.authorization_ref =
+            Some(arkret_wire::GrantId::from_event_id(&public(3).event_id).into());
+        event.external_ref=Some(serde_json::from_value(serde_json::json!({"protocol":"matrix","instance_id":"bridge.example","location_id":"room"})).unwrap());
+        assert_eq!(event.ghost_gateway(), Some(&gateway));
+        (
+            Some(arkret_wire::AppletAdmission {
+                applet_id,
+                service_id: "ak:did_core:web:bridge.example".parse().unwrap(),
+                registration_instance_event_ref: public(1).event_id,
+                registration_commit_ref: public(1),
+                parent_grant_commit_ref: public(2),
+                child_grant_commit_ref: Some(public(3)),
+                actor_role: arkret_wire::AppletAdmissionRole::Bot,
+                actor_create_commit_ref: control(71),
+                manager_commit_ref: control(72),
+                actor_status_commit_ref: control(73),
+                device_authorize_commit_ref: control(78),
+                unique_scope_gateway: true,
+            }),
+            Some(arkret_wire::GhostBinding {
+                realm_ghost_id: ghost_id,
+                ghost_create_commit_ref: control(75),
+                ghost_status_commit_ref: control(76),
+                protocol: "matrix".into(),
+                instance_id: "bridge.example".into(),
+            }),
+        )
+    } else {
+        (None, None)
+    };
     let method = arkret_wire::DidUrl::new(format!(
         "did:webvh:zRealmSender:host.example#{}",
         crate::test_fixtures::device_id()
@@ -1851,13 +1916,13 @@ async fn realm_device_original_uses_exact_historical_key_and_real_signature() {
     .unwrap();
     let event = authored.into_event();
     let mut commit =
-        crate::test_fixtures::commit(79, &event, crate::test_fixtures::realm_stream(), 2);
+        crate::test_fixtures::commit(79, &event, crate::test_fixtures::realm_stream(), 4);
     commit.committed_at = crate::test_fixtures::at(3);
     let fact = arkret_models_kernel::authority_commit::RealmDeviceHistoricalSignerFact {
         kind:
             arkret_models_kernel::authority_commit::RealmDeviceHistoricalSignerFactKind::RealmDevice,
         event_id: event.event_id.clone(),
-        actor_id: event.actor_id.clone(),
+        actor_id: gateway,
         verification_method: method,
         public_key_base64url: arkret_wire::Base64UrlString::new(
             arkret_canonical::base64url_encode(key.verifying_key().as_bytes()),
@@ -1867,27 +1932,46 @@ async fn realm_device_original_uses_exact_historical_key_and_real_signature() {
         device_id: crate::test_fixtures::device_id(),
         authorization_event_id: arkret_wire::EventId::from_digest(suite, [78; 32]),
         authorized_device_generation: 1,
-        applet_admission: None,
-        ghost_binding: None,
+        applet_admission,
+        ghost_binding,
     };
     commit.producer_signer_fact_digest = Some(fact.digest().unwrap());
     let full = arkret_wire::CommittedEventFullView {
         event,
         commit: seal_native_fixture_commit(commit),
     };
-    for refusal in [
+    let mut refusals = vec![
         "none",
         "wrong_key",
         "wrong_time",
         "wrong_target",
         "unavailable",
-    ] {
+    ];
+    if ghost {
+        refusals.extend([
+            "missing_binding",
+            "wrong_instance",
+            "ambiguous_gateway",
+            "wrong_grant",
+        ]);
+    }
+    for refusal in refusals {
+        let mut binding = fact.ghost_binding.clone();
+        let mut admission = fact.applet_admission.clone();
+        match refusal {
+            "missing_binding" => binding = None,
+            "wrong_instance" => binding.as_mut().unwrap().instance_id = "other.example".into(),
+            "ambiguous_gateway" => admission.as_mut().unwrap().unique_scope_gateway = false,
+            "wrong_grant" => admission.as_mut().unwrap().child_grant_commit_ref = None,
+            _ => {}
+        }
         let public = if refusal == "wrong_key" {
             ed25519_dalek::SigningKey::from_bytes(&[80; 32]).verifying_key()
         } else {
             key.verifying_key()
         };
         let (client, server, observed) = observed_client(vec![serde_json::json!({
+            "__admission":admission,"__ghost":binding,
             "__authorization_event_id": fact.authorization_event_id,
             "__authorized_device_generation": fact.authorized_device_generation,
             "__realm_key": {"public_key_base64url": arkret_canonical::base64url_encode(public.as_bytes())},

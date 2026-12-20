@@ -15,6 +15,7 @@ pub mod agent_interaction;
 pub mod agent_participation;
 pub mod agent_runtime;
 pub mod agent_scope;
+pub mod applet_configuration;
 pub mod authority;
 pub mod call_capture;
 pub mod call_invitation;

@@ -61,6 +61,21 @@ class LayeringTests(unittest.TestCase):
                 with self.assertRaisesRegex(SystemExit, "host layering regression: src/views/call/" + name):
                     check_host(Path("inkson"))
 
+    def test_applet_configuration_cannot_move_back_to_the_host(self):
+        host = Path("inkson")
+        path = host / "src/extra.rs"
+        for source in (
+            "http.\n applet_configuration_submit(id, body)",
+            "Client::applet_bot_command_prepare(&http, body)",
+            "struct ConfigurationRecord {}",
+            "fn classify_preview_error_priority(s: &str) {}",
+            '"ak.self.applet.bot.command.prepare.v1"',
+        ):
+            with self.subTest(source=source), patch.object(Path, "rglob", return_value=[path]), \
+                    patch.object(Path, "read_text", return_value=source):
+                with self.assertRaisesRegex(SystemExit, "host bypasses shared Applet decisions"):
+                    check_host(host)
+
     def test_private_exchange_cannot_move_back_to_the_host(self):
         host = Path("inkson")
         path = host / "src/extra.rs"
