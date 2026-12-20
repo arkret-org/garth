@@ -12,6 +12,7 @@ pub mod key_package;
 pub mod membership;
 pub mod self_preservation;
 pub mod status;
+pub mod timeout_compensation;
 pub mod welcome_admission;
 
 pub use backup_selection::{
