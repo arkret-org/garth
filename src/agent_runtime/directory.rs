@@ -144,11 +144,19 @@ mod tests {
             "fixtures/agent-authority-evidence-fixture.json",
         )
         .unwrap();
-        let cases = &fixture["cases"];
-        let state = &cases[1]["evidence"]["state"];
+        let case = |id: &str| {
+            fixture["cases"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["case_id"] == id)
+                .unwrap_or_else(|| panic!("missing agent evidence case {id}"))
+        };
+        let lifecycle = case("pause_resume_lifecycle_accept");
+        let state = &lifecycle["evidence"]["state"];
         let auth = &state["key_authorization_event"];
         let source = &state["commits"][1];
-        let at = &cases[1]["accepted_at"];
+        let at = &lifecycle["accepted_at"];
         let actor = serde_json::from_value(auth["actor_id"].clone()).unwrap();
         let owner = &auth["executed_by"]["account_id"];
         let view = serde_json::from_value(json!({
@@ -168,7 +176,7 @@ mod tests {
                     "authorized_event_id": auth["event_id"]
                 }],
                 "current_signer_evidence": {
-                    "authenticated_signer_evidence":cases[0]["authenticated_signer_evidence"]
+                    "authenticated_signer_evidence":case("genesis_lifecycle_accept")["authenticated_signer_evidence"]
                 },
                 "current_key_authorization": {"event": auth, "commit": source},
                 "control_commit_id": source["commit_id"]
