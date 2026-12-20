@@ -17,9 +17,9 @@ mod seen_window;
 #[cfg(all(feature = "native", not(target_arch = "wasm32")))]
 pub use file::FileStore;
 pub use keystore::{
-    MemorySecureKeyStore, PutSecretOptions, SdkKeyStoreAdapter, SdkKeyStoreSecureAdapter,
-    SecretClass, SecretDurability, SecureKeyStore, SecureKeyStoreBackendInfo, SecureKeyStoreError,
-    SecureKeyStoreResult, account_id_storage_digest, device_storage_digest,
+    MemorySecureKeyStore, SdkKeyStoreAdapter, SdkKeyStoreSecureAdapter, SecretClass,
+    SecureKeyStore, SecureKeyStoreBackendInfo, SecureKeyStoreError, SecureKeyStoreResult,
+    account_id_storage_digest, device_storage_digest,
 };
 pub use seen_window::{BoundedSeenWindow, DEFAULT_SEEN_EVENTS_CAPACITY};
 

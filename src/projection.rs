@@ -8,7 +8,7 @@
 //! a Realm, each Sidecar advance independently.
 
 use std::collections::BTreeMap;
-
+mod roster;
 use arkret_event_draft::{EventPayloadExt, MessageEventPayload};
 use arkret_models_collaboration::sync_frames::account_subscribe::{
     AccountSubscribeBatch, AccountSubscribeDeviceListChanges, AccountSubscribeFrame,
@@ -19,6 +19,10 @@ use arkret_models_kernel::device_messages::{DeviceMessageEnvelope, RecipientDeli
 use arkret_wire::{
     CommitStreamHead, CommittedEventRef, CommittedEventView, Event, EventKind, RealmId,
     RealmStateSnapshot, StreamCommit, StreamRef,
+};
+pub use roster::{
+    MEMBER_ROSTER_CURRENT_CHANGES, merge_member_roster_current_changes,
+    project_member_roster_from_sdk_entry,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -40,6 +44,11 @@ impl CommittedDelta {
         if let Some(event) = view.reducer_input() {
             arkret_event_draft::validate_event_for_submit(event)
                 .map_err(|error| Error::Protocol(error.to_string()))?;
+        }
+        if let Some(event) = view.reducer_input()
+            && InboundDecoder::is_message(&event.kind)
+        {
+            event.as_message_event_payload()?;
         }
         view.validate_shape()?;
         if &view.commit().stream_ref != stream_ref {
@@ -109,6 +118,19 @@ pub enum ClientEvent {
     /// Producer-signed MLS Welcome from the shared recipient queue. Hosts must
     /// verify and durably admit it before acknowledging the account cursor.
     MlsWelcome(Box<arkret_wire::MlsWelcomeDelivery>),
+}
+
+impl ClientEvent {
+    /// Borrow the verified event without detaching it from its commit or
+    /// exposing withheld payloads. Standalone events carry no stream position.
+    pub fn reducer_input(&self) -> Option<&Event> {
+        match self {
+            Self::Committed(delta) => delta.event(),
+            Self::Message(message) => Some(&message.event),
+            Self::Event(event) => Some(event),
+            _ => None,
+        }
+    }
 }
 
 /// Check the complete holder batch against the authenticated local actor before
@@ -293,6 +315,17 @@ pub enum DecodedInbound {
 pub struct InboundDecoder;
 
 impl InboundDecoder {
+    pub fn is_message(kind: &EventKind) -> bool {
+        matches!(
+            kind,
+            EventKind::MessageCreate
+                | EventKind::MessageRevise
+                | EventKind::MessageRedact
+                | EventKind::ReactionAdd
+                | EventKind::ReactionRemove
+        )
+    }
+
     pub fn new() -> Self {
         Self
     }
@@ -300,12 +333,8 @@ impl InboundDecoder {
     pub fn try_decode_event(&self, event: Event) -> Result<DecodedInbound> {
         arkret_event_draft::validate_event_for_submit(&event)
             .map_err(|error| Error::Protocol(error.to_string()))?;
-        match event.kind {
-            EventKind::MessageCreate
-            | EventKind::MessageRevise
-            | EventKind::MessageRedact
-            | EventKind::ReactionAdd
-            | EventKind::ReactionRemove => {
+        match &event.kind {
+            kind if Self::is_message(kind) => {
                 let payload = event.as_message_event_payload()?;
                 Ok(DecodedInbound::Message(Box::new(DecodedMessage {
                     event,
@@ -559,8 +588,9 @@ pub fn account_frame_to_client_events(
             append_delta(&mut realm_events, stream, view.clone())?;
         }
     }
-    validate_client_event_payloads(&[ClientEvent::AccountUpdates(context.clone())])?;
-    batch.push(ClientEvent::AccountUpdates(context));
+    let updates = ClientEvent::AccountUpdates(context);
+    validate_client_event_payloads(std::slice::from_ref(&updates))?;
+    batch.push(updates);
     batch.extend(realm_events);
 
     for invalidation in frame.realm_invalidations.iter().flatten() {
@@ -631,12 +661,6 @@ fn append_delta(
     view: CommittedEventView,
 ) -> Result<()> {
     let delta = CommittedDelta::from_committed_event_view(stream, view)?;
-    if let Some(event) = delta.event()
-        && let DecodedInbound::Message(message) =
-            InboundDecoder::new().try_decode_event(event.clone())?
-    {
-        batch.push(ClientEvent::Message(message));
-    }
     batch.push(ClientEvent::Committed(delta));
     Ok(())
 }

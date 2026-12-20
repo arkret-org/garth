@@ -165,13 +165,13 @@ where
         Ok(provider)
     }
 
-    pub fn restore(
+    pub async fn restore(
         transport: T,
         factory: F,
         refresh_options: SessionRefreshOptions,
         state_store: S,
     ) -> Result<Self> {
-        let restored = state_store.load()?;
+        let restored = state_store.load().await?;
         let persisted_state = restored.clone();
         let session = match restored {
             Some(state) => SessionEngine::with_state(transport, state),
@@ -257,14 +257,16 @@ where
 
     /// Clear the live grant, its durable representation, and any client built
     /// from it. Hosts call this only after a structured terminal grant error.
-    pub fn invalidate(&self) -> Result<()> {
+    pub async fn invalidate(&self) -> Result<()> {
         self.session.clear_state();
-        self.state_store.clear()?;
         *self
             .persisted_state
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = None;
         self.clear_cached_transport();
+        self.state_store.clear().await?;
+        self.session
+            .observe_lifecycle(crate::run::EngineEvent::GrantCleared);
         Ok(())
     }
 
@@ -407,7 +409,8 @@ where
         if self.state_store.persistence_required() {
             let durable = self
                 .state_store
-                .load()?
+                .load()
+                .await?
                 .ok_or(Error::OwnStationSessionChanged)?;
             if &durable != state {
                 return Err(Error::OwnStationSessionChanged);
@@ -431,6 +434,10 @@ where
     E: HostClock,
 {
     type Transport = F::Transport;
+    fn observe(&self, event: crate::run::RunEvent) {
+        self.session
+            .observe_lifecycle(crate::run::EngineEvent::Sync(event));
+    }
 
     fn provide(&self) -> impl std::future::Future<Output = Result<Self::Transport>> + '_ {
         self.provide_authenticated()

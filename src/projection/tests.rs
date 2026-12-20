@@ -404,8 +404,11 @@ fn an_account_frame_emits_context_then_per_stream_deltas() {
     };
     let batch = account_frame_to_client_events(&frame, true).unwrap();
     assert!(matches!(batch[0], ClientEvent::AccountUpdates(_)));
-    assert!(matches!(batch[1], ClientEvent::Message(_)));
-    let ClientEvent::Committed(delta) = &batch[2] else {
+    let [
+        ClientEvent::AccountUpdates(_),
+        ClientEvent::Committed(delta),
+    ] = batch.as_slice()
+    else {
         panic!("the committed delta must carry its own stream coordinate");
     };
     assert_eq!(delta.stream_position(), 1);

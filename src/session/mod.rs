@@ -6,6 +6,20 @@ mod provider;
 pub mod refresh;
 mod store;
 
+#[cfg(all(test, not(target_arch = "wasm32")))]
+use tokio::time::timeout as test_timeout;
+
+#[cfg(all(test, target_arch = "wasm32"))]
+async fn test_timeout<F: std::future::Future>(
+    duration: std::time::Duration,
+    task: F,
+) -> std::result::Result<F::Output, &'static str> {
+    tokio::select! {
+        output = task => Ok(output),
+        _ = gloo_timers::future::sleep(duration) => Err("session test timed out"),
+    }
+}
+
 pub use coordinator::{
     CurrentSessionRefresh, LocalRefreshFuture, SessionCoordinator, SessionTransition,
 };

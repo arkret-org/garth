@@ -25,6 +25,9 @@ pub type BoxSessionFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T>> + Send
 pub type BoxSessionFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T>> + 'a>>;
 
 pub trait SessionGrantTransport: crate::MaybeSendSync {
+    /// Non-blocking lifecycle observation, dispatched outside state locks.
+    fn observe_lifecycle(&self, _event: crate::run::EngineEvent) {}
+
     fn issue_session_grant<'a>(
         &'a self,
         request: SessionGrantRequestBody,
@@ -224,7 +227,7 @@ pub const REFRESH_SUCCESS_COOLDOWN_SECS: i64 = 3;
 struct RefreshGate {
     rejected_proof: Option<(u64, Box<arkret_wire::Problem>)>,
     in_flight: bool,
-    last_success_at: Option<Timestamp>,
+    last_success_at: Option<web_time::Instant>,
 }
 
 /// Clears the in-flight flag when the winning refresh finishes — including
@@ -253,6 +256,10 @@ impl<T> SessionEngine<T>
 where
     T: SessionGrantTransport,
 {
+    pub(super) fn observe_lifecycle(&self, event: crate::run::EngineEvent) {
+        self.transport.observe_lifecycle(event);
+    }
+
     pub fn new(transport: T) -> Self {
         Self {
             transport,
@@ -286,10 +293,10 @@ where
             .unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn within_refresh_cooldown(&self, now: Timestamp) -> bool {
+    fn within_refresh_cooldown(&self, now: web_time::Instant) -> bool {
         match self.gate_lock().last_success_at {
             Some(at) => {
-                now >= at && now.duration_since(at).as_secs() < REFRESH_SUCCESS_COOLDOWN_SECS
+                now.saturating_duration_since(at).as_secs() < REFRESH_SUCCESS_COOLDOWN_SECS as u64
             }
             None => false,
         }
@@ -379,6 +386,7 @@ where
         let state = state_from_issue_outcome(&request, outcome, now)?;
         let handle = state.handle();
         self.replace_state(Some(state));
+        self.observe_lifecycle(crate::run::EngineEvent::GrantInstalled);
         Ok(handle)
     }
 
@@ -406,7 +414,7 @@ where
         match self.refresh_decision(now) {
             RefreshDecision::Fresh => self.current_handle().ok_or_else(no_active_grant),
             RefreshDecision::Due => {
-                if self.within_refresh_cooldown(now) {
+                if self.within_refresh_cooldown(clock.monotonic_now()) {
                     return self.current_handle().ok_or_else(no_active_grant);
                 }
                 self.refresh_once_with_store(options, clock, store).await
@@ -436,8 +444,8 @@ where
         let now = clock.now();
         if self
             .current_state()
-            .is_some_and(|state| state.pending_refresh.is_none())
-            && self.within_refresh_cooldown(now)
+            .is_some_and(|state| state.pending_refresh.is_none() && state.expires_at > now)
+            && self.within_refresh_cooldown(clock.monotonic_now())
         {
             return self.current_handle().ok_or_else(no_active_grant);
         }
@@ -574,6 +582,7 @@ where
         }
         let request = pending.request;
         let expected_dpop_jkt = pending.expected_dpop_jkt;
+        self.observe_lifecycle(crate::run::EngineEvent::RefreshStarted);
         let outcome = match self.transport.refresh_session_grant(request.clone()).await {
             Err(Error::Api {
                 status: 401, error, ..
@@ -627,7 +636,8 @@ where
         installed.1 += 1;
         installed.0 = Some(state);
         drop(installed);
-        self.gate_lock().last_success_at = Some(now);
+        self.gate_lock().last_success_at = Some(clock.monotonic_now());
+        self.observe_lifecycle(crate::run::EngineEvent::GrantRotated);
         Ok(handle)
     }
 }

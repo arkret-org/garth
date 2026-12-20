@@ -129,7 +129,6 @@ impl DurableSecurityTransaction {
 }
 
 pub trait SecurityTransactionStore: Clone + MaybeSendSync + 'static {
-    fn load(&self, transaction_id: &TransactionId) -> Result<Option<DurableSecurityTransaction>>;
     fn save<'a>(
         &'a self,
         state: &'a DurableSecurityTransaction,
@@ -146,8 +145,14 @@ pub trait SecurityTransactionStore: Clone + MaybeSendSync + 'static {
     ) -> impl Future<Output = Result<bool>> + MaybeSend + 'a;
     /// Idempotently discard one host-owned secret after a terminal resource
     /// has been saved. A crash may require repeating this cleanup.
-    fn clear_staged_secret(&self, reference: &str) -> Result<()>;
-    fn remove(&self, transaction_id: &TransactionId) -> Result<()>;
+    fn clear_staged_secret<'a>(
+        &'a self,
+        reference: &'a str,
+    ) -> impl Future<Output = Result<()>> + MaybeSend + 'a;
+    fn remove<'a>(
+        &'a self,
+        transaction_id: &'a TransactionId,
+    ) -> impl Future<Output = Result<()>> + MaybeSend + 'a;
 }
 
 #[derive(Clone, Debug, Default)]
@@ -163,10 +168,6 @@ impl MemorySecurityTransactionStore {
 }
 
 impl SecurityTransactionStore for MemorySecurityTransactionStore {
-    fn load(&self, transaction_id: &TransactionId) -> Result<Option<DurableSecurityTransaction>> {
-        Ok(self.states.lock().unwrap().get(transaction_id).cloned())
-    }
-
     async fn save(&self, state: &DurableSecurityTransaction) -> Result<()> {
         self.states
             .lock()
@@ -179,7 +180,7 @@ impl SecurityTransactionStore for MemorySecurityTransactionStore {
         &self,
         id: &TransactionId,
     ) -> Result<Option<DurableSecurityTransaction>> {
-        self.load(id)
+        Ok(self.states.lock().unwrap().get(id).cloned())
     }
     async fn compare_exchange(
         &self,
@@ -194,7 +195,7 @@ impl SecurityTransactionStore for MemorySecurityTransactionStore {
         Ok(true)
     }
 
-    fn clear_staged_secret(&self, reference: &str) -> Result<()> {
+    async fn clear_staged_secret(&self, reference: &str) -> Result<()> {
         let mut cleared = self.cleared_secret_refs.lock().unwrap();
         if !cleared.iter().any(|existing| existing == reference) {
             cleared.push(reference.to_owned());
@@ -202,7 +203,7 @@ impl SecurityTransactionStore for MemorySecurityTransactionStore {
         Ok(())
     }
 
-    fn remove(&self, transaction_id: &TransactionId) -> Result<()> {
+    async fn remove(&self, transaction_id: &TransactionId) -> Result<()> {
         self.states.lock().unwrap().remove(transaction_id);
         Ok(())
     }
@@ -422,7 +423,7 @@ async fn persist_observation<S: SecurityTransactionStore>(
         }
     }
     if terminal && let Some(reference) = local.staged_secret_ref.clone() {
-        store.clear_staged_secret(&reference)?;
+        store.clear_staged_secret(&reference).await?;
         loop {
             let current = store
                 .load_committed(&local.transaction_id)
@@ -456,11 +457,11 @@ where
         Self { transport, store }
     }
 
-    pub fn local_state(
+    pub async fn local_state(
         &self,
         transaction_id: &TransactionId,
     ) -> Result<Option<DurableSecurityTransaction>> {
-        self.store.load(transaction_id)
+        self.store.load_committed(transaction_id).await
     }
 
     async fn observe(
@@ -686,9 +687,13 @@ where
     }
 
     pub async fn refresh(&self, transaction_id: &TransactionId) -> Result<SecurityTransaction> {
-        let mut local = self.store.load(transaction_id)?.ok_or_else(|| {
-            Error::Protocol("security transaction has no local public plan".to_owned())
-        })?;
+        let mut local = self
+            .store
+            .load_committed(transaction_id)
+            .await?
+            .ok_or_else(|| {
+                Error::Protocol("security transaction has no local public plan".to_owned())
+            })?;
         let resource = self.transport.get(transaction_id).await?;
         self.observe(&mut local, resource).await
     }
@@ -698,9 +703,13 @@ where
         transaction_id: &TransactionId,
         request: &SecurityTransactionContinueRequestBody,
     ) -> Result<SecurityTransaction> {
-        let mut local = self.store.load(transaction_id)?.ok_or_else(|| {
-            Error::Protocol("security transaction has no local public plan".to_owned())
-        })?;
+        let mut local = self
+            .store
+            .load_committed(transaction_id)
+            .await?
+            .ok_or_else(|| {
+                Error::Protocol("security transaction has no local public plan".to_owned())
+            })?;
         let observed = local.last_observed_resource.as_ref().ok_or_else(|| {
             Error::Protocol("security transaction has no observed service resource".to_owned())
         })?;
@@ -752,9 +761,13 @@ where
         &self,
         transaction_id: &TransactionId,
     ) -> Result<Option<SecurityTransaction>> {
-        let mut local = self.store.load(transaction_id)?.ok_or_else(|| {
-            Error::Protocol("security transaction has no local public plan".to_owned())
-        })?;
+        let mut local = self
+            .store
+            .load_committed(transaction_id)
+            .await?
+            .ok_or_else(|| {
+                Error::Protocol("security transaction has no local public plan".to_owned())
+            })?;
         if let Some(resource) = local.last_observed_resource.clone()
             && resource_is_terminal(&resource)
             && local.staged_secret_ref.is_some()

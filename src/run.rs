@@ -159,6 +159,17 @@ impl Default for RunOptions {
     }
 }
 
+/// Metadata only. Observers must return immediately and never receive credentials.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum EngineEvent {
+    Sync(RunEvent),
+    GrantInstalled,
+    RefreshStarted,
+    GrantRotated,
+    GrantCleared,
+}
+
 /// Observable lifecycle transitions of a run loop.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RunEvent {
@@ -237,7 +248,9 @@ pub fn classify_error(error: &Error) -> RunErrorClass {
             RunErrorClass::RetryableTransport
         }
         Error::Url(_) | Error::InsecureUrl(_) => RunErrorClass::InvalidConfiguration,
-        Error::Storage(_) => RunErrorClass::StoreFailure,
+        Error::Storage(_) | Error::StorageIo { .. } | Error::KeyStore(_) => {
+            RunErrorClass::StoreFailure
+        }
         Error::AccountStreamInterrupt(AccountStreamInterrupt::Unauthorized) => {
             RunErrorClass::Unauthorized
         }

@@ -270,7 +270,8 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+    #[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
     async fn heartbeat_is_ignored_and_drain_requests_reconnect() {
         let mut source = Source(VecDeque::from([
             SignalStreamFrame::Heartbeat,
@@ -293,7 +294,8 @@ mod tests {
         assert_eq!(sink.0.load(Ordering::SeqCst), 0);
     }
 
-    #[tokio::test]
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+    #[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
     async fn unauthorized_frame_stops_without_decryption() {
         let mut source = Source(VecDeque::from([SignalStreamFrame::Unauthorized {
             reason: Some("grant_expired".to_owned()),
@@ -312,7 +314,8 @@ mod tests {
         assert_eq!(sink.0.load(Ordering::SeqCst), 0);
     }
 
-    #[tokio::test]
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+    #[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
     async fn clean_stream_end_is_distinct_from_reconnect() {
         let mut source = Source(VecDeque::new());
         let reason = SignalReceiver::new()

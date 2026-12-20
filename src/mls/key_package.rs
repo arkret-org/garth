@@ -17,8 +17,8 @@ use arkret_wire::{AccountId, DeviceId};
 use zeroize::Zeroizing;
 
 use crate::{
-    Error, PutSecretOptions, Result, SecretClass, SecretDurability, SecureKeyStore,
-    SecureKeyStoreError, account_id_storage_digest, device_storage_digest,
+    Error, Result, SecretClass, SecureKeyStore, SecureKeyStoreError, account_id_storage_digest,
+    device_storage_digest,
 };
 
 /// Low-water mark for usable single-use KeyPackages on one endpoint. A client
@@ -95,14 +95,7 @@ impl<S: SecureKeyStore> MlsKeyPackageInventoryStore<S> {
         let key = self.storage_key(account_id, device_id)?;
         let bytes = Zeroizing::new(serde_json::to_vec(inventory)?);
         self.secure_store
-            .put_secret(
-                &key,
-                &bytes,
-                PutSecretOptions {
-                    durability: SecretDurability::DurableBeforeReturn,
-                    class: SecretClass::MlsSecret,
-                },
-            )
+            .put_secret(&key, &bytes, SecretClass::MlsSecret)
             .await
             .map_err(Error::from)
     }

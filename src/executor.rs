@@ -11,6 +11,11 @@ pub trait Executor: Clone + 'static {
 /// Host wall clock used for protocol expiry decisions.
 pub trait HostClock: Clone + crate::MaybeSendSync + 'static {
     fn now(&self) -> Timestamp;
+
+    /// Host-local elapsed time. Never persist this value as a protocol timestamp.
+    fn monotonic_now(&self) -> web_time::Instant {
+        web_time::Instant::now()
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default)]

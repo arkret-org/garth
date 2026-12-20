@@ -108,7 +108,8 @@ fn genesis_submission(seed: u8, realm_seed: u8) -> QueuedSubmission {
     .unwrap()
 }
 
-#[test]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
 fn accepted_queue_item_survives_late_failure_and_refuses_another_commit() {
     let original = submission(3);
     let mut queue = SendQueue::default();
@@ -356,7 +357,8 @@ fn engine() -> OutboundEngine<MemoryOutboundQueueStore, FixedClock> {
     OutboundEngine::new(MemoryOutboundQueueStore::new(), FixedClock)
 }
 
-#[tokio::test]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
 async fn an_in_flight_late_error_or_rejection_returns_the_durable_original_acceptance() {
     for status in [0, 400, 503] {
         let engine = engine();
@@ -378,7 +380,8 @@ async fn an_in_flight_late_error_or_rejection_returns_the_durable_original_accep
     }
 }
 
-#[test]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
 fn unknown_failure_retries_the_original_frozen_request() {
     let original = submission(3);
     let mut queue = SendQueue::default();
@@ -405,7 +408,8 @@ fn unknown_failure_retries_the_original_frozen_request() {
     assert_eq!(recovered.submission.state, SubmissionState::Queued);
 }
 
-#[tokio::test]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
 async fn an_empty_queue_is_idle() {
     let engine = engine();
     let authority = AuthorityClient::new(ScriptedTransport::new(Scripted::Accept));
@@ -418,7 +422,8 @@ async fn an_empty_queue_is_idle() {
     );
 }
 
-#[tokio::test]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
 async fn an_accepted_submission_becomes_committed_with_its_commit() {
     let engine = engine();
     engine.enqueue(submission(3)).await.unwrap();
@@ -435,7 +440,8 @@ async fn an_accepted_submission_becomes_committed_with_its_commit() {
     assert_eq!(item.commit().map(|commit| commit.stream_position), Some(1));
 }
 
-#[tokio::test]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
 async fn a_refused_submission_keeps_its_reason_code() {
     let engine = engine();
     engine.enqueue(submission(3)).await.unwrap();
@@ -598,7 +604,8 @@ async fn retryable_authority_outcome_is_nonterminal_at_the_durable_boundary() {
     assert_eq!(accepting.transport().calls.load(Ordering::SeqCst), 1);
 }
 
-#[test]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
 fn withdrawal_survives_late_timeout_restore_and_restart_without_resending() {
     let now = FixedClock.now();
     let mut queue = SendQueue::default();
@@ -653,7 +660,8 @@ fn withdrawal_survives_late_timeout_restore_and_restart_without_resending() {
     );
 }
 
-#[tokio::test]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
 async fn revocable_reply_timeout_never_posts_again_after_authority_returns() {
     let engine = engine().with_readback_on_uncertainty();
     let queued = submission(3);
@@ -686,7 +694,8 @@ async fn revocable_reply_timeout_never_posts_again_after_authority_returns() {
     assert_eq!(available.transport().calls.load(Ordering::SeqCst), 0);
 }
 
-#[tokio::test]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
 async fn a_slow_gate_does_not_consume_the_retry_delay() {
     #[derive(Clone)]
     struct GateClock(Arc<Mutex<Timestamp>>);
@@ -721,7 +730,8 @@ async fn a_slow_gate_does_not_consume_the_retry_delay() {
     assert!(!item.transport_started);
 }
 
-#[tokio::test]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
 async fn durable_retry_preserves_server_and_local_budget_floors() {
     for fault in [Scripted::RateLimited, Scripted::BudgetExhausted] {
         let engine = engine();
@@ -746,7 +756,8 @@ async fn durable_retry_preserves_server_and_local_budget_floors() {
     }
 }
 
-#[tokio::test]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
 async fn a_transport_fault_requeues_the_same_item_with_a_delay() {
     let engine = engine();
     engine.enqueue(submission(3)).await.unwrap();
@@ -819,7 +830,8 @@ async fn retired_own_session_retains_unknown_write_for_exact_replay_after_restar
     assert_eq!(fresh.transport().calls.load(Ordering::SeqCst), 1);
 }
 
-#[tokio::test]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
 async fn a_rejected_request_shape_fails_without_retrying() {
     let engine = engine();
     engine.enqueue(submission(3)).await.unwrap();
@@ -840,14 +852,16 @@ async fn a_rejected_request_shape_fails_without_retrying() {
     );
 }
 
-#[tokio::test]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
 async fn the_same_event_is_never_queued_twice() {
     let engine = engine();
     engine.enqueue(submission(3)).await.unwrap();
     assert!(engine.enqueue(submission(3)).await.is_err());
 }
 
-#[tokio::test]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
 async fn only_one_active_genesis_exists_per_effective_scope() {
     let engine = engine();
     engine.enqueue(genesis_submission(3, 7)).await.unwrap();
@@ -856,7 +870,8 @@ async fn only_one_active_genesis_exists_per_effective_scope() {
     engine.enqueue(genesis_submission(5, 8)).await.unwrap();
 }
 
-#[test]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
 fn only_an_exact_authority_rejection_releases_a_holder_key_for_reauthoring() {
     let mut queue = SendQueue::default();
     let now = arkret_canonical::Timestamp::now();
@@ -1031,7 +1046,8 @@ async fn native_store_requeues_an_unknown_in_flight_outcome_after_restart() {
     );
 }
 
-#[tokio::test]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
 async fn an_in_flight_item_cannot_be_cancelled() {
     let store = MemoryOutboundQueueStore::new();
     let engine = OutboundEngine::new(store.clone(), FixedClock);
@@ -1049,7 +1065,8 @@ async fn an_in_flight_item_cannot_be_cancelled() {
     assert!(engine.cancel(event_id).await.is_err());
 }
 
-#[tokio::test]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
 async fn a_queued_item_can_be_withdrawn_before_it_is_forwarded() {
     let engine = engine();
     let queued = submission(3);
@@ -1069,7 +1086,8 @@ async fn a_queued_item_can_be_withdrawn_before_it_is_forwarded() {
     assert_eq!(authority.transport().calls.load(Ordering::SeqCst), 0);
 }
 
-#[tokio::test]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
 async fn terminal_items_are_compacted_only_after_the_cutoff() {
     let engine = OutboundEngine::new(MemoryOutboundQueueStore::new(), SystemClock);
     let queued = submission(3);
@@ -1090,7 +1108,8 @@ async fn terminal_items_are_compacted_only_after_the_cutoff() {
     assert!(engine.snapshot().await.unwrap().items.is_empty());
 }
 
-#[tokio::test]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
 async fn the_queue_snapshot_round_trips_through_serialization() {
     let engine = engine();
     engine.enqueue(submission(3)).await.unwrap();

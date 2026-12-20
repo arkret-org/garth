@@ -1,16 +1,15 @@
 use zeroize::Zeroizing;
 
 use super::SessionGrantState;
-use crate::{
-    Error, PutSecretOptions, Result, SecretClass, SecretDurability, SecureKeyStore,
-    SecureKeyStoreError,
-};
+use crate::{Error, Result, SecretClass, SecureKeyStore, SecureKeyStoreError};
 
 pub trait SessionGrantStore: Clone + crate::MaybeSendSync + 'static {
     fn persistence_required(&self) -> bool {
         true
     }
-    fn load(&self) -> Result<Option<SessionGrantState>>;
+    fn load(
+        &self,
+    ) -> impl std::future::Future<Output = Result<Option<SessionGrantState>>> + crate::MaybeSend + '_;
 
     fn save<'a>(
         &'a self,
@@ -32,7 +31,7 @@ pub trait SessionGrantStore: Clone + crate::MaybeSendSync + 'static {
         }
     }
 
-    fn clear(&self) -> Result<()>;
+    fn clear(&self) -> impl std::future::Future<Output = Result<()>> + crate::MaybeSend + '_;
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -42,7 +41,7 @@ impl SessionGrantStore for NoopSessionGrantStore {
     fn persistence_required(&self) -> bool {
         false
     }
-    fn load(&self) -> Result<Option<SessionGrantState>> {
+    async fn load(&self) -> Result<Option<SessionGrantState>> {
         Ok(None)
     }
 
@@ -61,7 +60,7 @@ impl SessionGrantStore for NoopSessionGrantStore {
         async { Ok(true) }
     }
 
-    fn clear(&self) -> Result<()> {
+    async fn clear(&self) -> Result<()> {
         Ok(())
     }
 }
@@ -92,9 +91,10 @@ impl<S> SessionGrantStore for SecureSessionGrantStore<S>
 where
     S: SecureKeyStore + Clone,
 {
-    fn load(&self) -> Result<Option<SessionGrantState>> {
+    async fn load(&self) -> Result<Option<SessionGrantState>> {
         self.secure_store
-            .get_secret_bytes(&self.storage_key)
+            .read_secret_bytes_durable(&self.storage_key)
+            .await
             .map_err(Error::from)?
             .map(|encoded| {
                 serde_json::from_slice(&encoded).map_err(|error| {
@@ -114,14 +114,7 @@ where
         async move {
             let encoded = encoded?;
             self.secure_store
-                .put_secret(
-                    &self.storage_key,
-                    &encoded,
-                    PutSecretOptions {
-                        durability: SecretDurability::DurableBeforeReturn,
-                        class: SecretClass::SessionCredential,
-                    },
-                )
+                .put_secret(&self.storage_key, &encoded, SecretClass::SessionCredential)
                 .await
                 .map_err(Error::from)
         }
@@ -142,8 +135,12 @@ where
         }
     }
 
-    fn clear(&self) -> Result<()> {
-        match self.secure_store.delete_secret(&self.storage_key) {
+    async fn clear(&self) -> Result<()> {
+        match self
+            .secure_store
+            .delete_secret_durable(&self.storage_key)
+            .await
+        {
             Ok(()) | Err(SecureKeyStoreError::NotFound) => Ok(()),
             Err(error) => Err(Error::from(error)),
         }
@@ -199,10 +196,10 @@ mod tests {
         let expected = state();
 
         store.save(&expected).await.unwrap();
-        assert_eq!(store.load().unwrap(), Some(expected));
+        assert_eq!(store.load().await.unwrap(), Some(expected));
         assert!(secure.get_secret("session/account-1").unwrap().is_some());
 
-        store.clear().unwrap();
-        assert_eq!(store.load().unwrap(), None);
+        store.clear().await.unwrap();
+        assert_eq!(store.load().await.unwrap(), None);
     }
 }

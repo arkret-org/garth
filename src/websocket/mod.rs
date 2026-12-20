@@ -6,7 +6,9 @@
 //! creates no second finality or stream model.
 
 mod connection;
+mod selector;
 mod shared;
+pub use selector::{CLIENT_MAX_FRAME_BYTES, WebSocketEndpoint, WebSocketTransportSelector};
 pub mod socket;
 
 pub use arkret_models_discovery::{

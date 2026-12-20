@@ -65,6 +65,14 @@ pub enum Error {
     OwnStationSessionChanged,
     #[error("storage error: {0}")]
     Storage(String),
+    #[error("local storage {operation} failed: {source}")]
+    StorageIo {
+        operation: &'static str,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error(transparent)]
+    KeyStore(#[from] crate::SecureKeyStoreError),
 }
 
 impl Error {

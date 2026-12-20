@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use arkret_keystore::{KeyBytes, KeyStore, KeyStoreError};
 use thiserror::Error;
 
-use crate::{Error as GarthError, MaybeSendSync};
+use crate::MaybeSendSync;
 
 /// Character-safe storage namespace for an account authority pair.
 ///
@@ -37,58 +37,13 @@ type BoxSecureStoreFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 #[cfg(target_arch = "wasm32")]
 type BoxSecureStoreFuture<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
 
-/// Durability expectation a caller attaches to a secret write.
-///
-/// NOTE: this is an *advisory* value consumed by concrete [`SecureKeyStore`]
-/// implementations. The blanket default implementation of
-/// [`SecureKeyStore::store_secret_bytes_durable`] does NOT perform any
-/// flush/fsync/commit — it merely wraps the synchronous write — so
-/// [`SecretDurability::DurableBeforeReturn`] behaves identically to
-/// [`SecretDurability::CachedOk`] unless the host backend overrides
-/// `store_secret_bytes_durable` to provide real crash durability. Hosts that
-/// need "persisted before return" guarantees for critical keys MUST override it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SecretDurability {
-    CachedOk,
-    DurableBeforeReturn,
-}
-
-/// Sensitivity class a caller attaches to a secret so a capable host backend can
-/// route high-value material (seeds, MLS secrets) to stronger storage
-/// (hardware-backed / non-exportable).
-///
-/// NOTE: this is an *advisory hint* only. The blanket [`SecureKeyStore`]
-/// implementation of [`SecureKeyStore::put_secret`] branches solely on
-/// [`SecretDurability`] and IGNORES `class`; [`MemorySecureKeyStore`] and
-/// [`SdkKeyStoreSecureAdapter`] likewise store every class identically. A host
-/// that hands a [`SecretClass::Seed`]/[`SecretClass::MlsSecret`] to a store
-/// without a hardware backend gets NO extra protection from this crate — it is
-/// the host backend's responsibility to act on `class` (e.g. by implementing
-/// `put_secret`). Do not rely on `class` alone for tiered hardening.
+/// Classified writes always target the protected, durable store.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SecretClass {
     General,
     Seed,
     SessionCredential,
     MlsSecret,
-}
-
-/// Options for a secret write. Both fields are advisory hints for the concrete
-/// [`SecureKeyStore`] backend — see [`SecretDurability`] and [`SecretClass`] for
-/// the exact (non-)guarantees provided by the blanket/default implementations.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct PutSecretOptions {
-    pub durability: SecretDurability,
-    pub class: SecretClass,
-}
-
-impl Default for PutSecretOptions {
-    fn default() -> Self {
-        Self {
-            durability: SecretDurability::CachedOk,
-            class: SecretClass::General,
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -100,6 +55,12 @@ pub struct SecureKeyStoreBackendInfo {
 
 #[derive(Debug, Error)]
 pub enum SecureKeyStoreError {
+    #[error("key material is invalid or no longer usable")]
+    InvalidKey,
+    #[error("access to secure storage denied")]
+    AccessDenied,
+    #[error("secure storage temporarily unavailable")]
+    Unavailable,
     #[error("secret not found")]
     NotFound,
     #[error("secure key store backend error: {0}")]
@@ -108,9 +69,14 @@ pub enum SecureKeyStoreError {
     Unsupported(&'static str),
 }
 
-impl From<SecureKeyStoreError> for GarthError {
-    fn from(value: SecureKeyStoreError) -> Self {
-        GarthError::Protocol(value.to_string())
+impl From<KeyStoreError> for SecureKeyStoreError {
+    fn from(value: KeyStoreError) -> Self {
+        match value {
+            KeyStoreError::NotFound { .. } => Self::NotFound,
+            KeyStoreError::InvalidId { .. } => Self::InvalidKey,
+            KeyStoreError::Unsupported { .. } => Self::Unsupported("key store backend"),
+            other => Self::Backend(other.to_string()),
+        }
     }
 }
 
@@ -119,14 +85,8 @@ pub type SecureKeyStoreResult<T> = Result<T, SecureKeyStoreError>;
 pub trait SecureKeyStore: MaybeSendSync + 'static {
     fn store_secret_bytes(&self, key: &str, value: &[u8]) -> SecureKeyStoreResult<()>;
 
-    /// Persist a secret with crash durability.
-    ///
-    /// The default implementation provides NO real durability: it simply wraps
-    /// the synchronous [`Self::store_secret_bytes`] result in a ready future
-    /// with no flush/fsync/commit. Hosts that genuinely need "persisted before
-    /// return" (e.g. for recovery seeds) MUST override this to talk to a durable
-    /// backend; otherwise `DurableBeforeReturn` is indistinguishable from
-    /// `CachedOk`.
+    /// Synchronous keyrings commit on return. Write-back stores must
+    /// override this method and await completion of the durable transaction.
     fn store_secret_bytes_durable<'a>(
         &'a self,
         key: &'a str,
@@ -136,27 +96,18 @@ pub trait SecureKeyStore: MaybeSendSync + 'static {
         Box::pin(async move { result })
     }
 
-    /// Write a secret honoring [`PutSecretOptions`].
-    ///
-    /// The default implementation branches only on
-    /// [`PutSecretOptions::durability`] and IGNORES
-    /// [`PutSecretOptions::class`] — the class is an advisory hint that only a
-    /// capability-aware host backend can act on. Override this method to apply
-    /// class-based hardening (e.g. route [`SecretClass::Seed`] to a hardware
-    /// backend). See [`SecretClass`] / [`SecretDurability`] for the full caveat.
+    /// Classified writes never enter a cache-only path. Hosts with multiple
+    /// protected tiers can specialize this method to select a stronger one.
     fn put_secret<'a>(
         &'a self,
         key: &'a str,
         value: &'a [u8],
-        options: PutSecretOptions,
+        class: SecretClass,
     ) -> BoxSecureStoreFuture<'a, SecureKeyStoreResult<()>> {
-        match options.durability {
-            SecretDurability::CachedOk => {
-                let result = self.store_secret_bytes(key, value);
-                Box::pin(async move { result })
-            }
-            SecretDurability::DurableBeforeReturn => self.store_secret_bytes_durable(key, value),
+        if key.is_empty() || (class != SecretClass::General && value.is_empty()) {
+            return Box::pin(async { Err(SecureKeyStoreError::InvalidKey) });
         }
+        self.store_secret_bytes_durable(key, value)
     }
 
     fn get_secret_bytes(&self, key: &str) -> SecureKeyStoreResult<Option<KeyBytes>>;
@@ -462,20 +413,20 @@ where
     ) -> SecureKeyStoreResult<Option<(usize, KeyBytes)>> {
         self.inner
             .load_first(keys)
-            .map_err(|err| SecureKeyStoreError::Backend(err.to_string()))
+            .map_err(SecureKeyStoreError::from)
     }
 
     fn store_secret_bytes(&self, key: &str, value: &[u8]) -> SecureKeyStoreResult<()> {
         self.inner
             .store(key, value)
-            .map_err(|err| SecureKeyStoreError::Backend(err.to_string()))
+            .map_err(SecureKeyStoreError::from)
     }
 
     fn get_secret_bytes(&self, key: &str) -> SecureKeyStoreResult<Option<KeyBytes>> {
         match self.inner.load(key) {
             Ok(bytes) => Ok(Some(bytes)),
             Err(err) if err.is_not_found() => Ok(None),
-            Err(err) => Err(SecureKeyStoreError::Backend(err.to_string())),
+            Err(err) => Err(err.into()),
         }
     }
 
@@ -501,15 +452,13 @@ where
                 KeyStoreError::Unsupported { .. } => {
                     SecureKeyStoreError::Unsupported("atomic secret compare exchange")
                 }
-                other => SecureKeyStoreError::Backend(other.to_string()),
+                other => other.into(),
             });
         Box::pin(async move { result })
     }
 
     fn delete_secret(&self, key: &str) -> SecureKeyStoreResult<()> {
-        self.inner
-            .delete(key)
-            .map_err(|err| SecureKeyStoreError::Backend(err.to_string()))
+        self.inner.delete(key).map_err(SecureKeyStoreError::from)
     }
 
     fn list_secret_keys(&self, prefix: Option<&str>) -> SecureKeyStoreResult<Vec<String>> {
@@ -520,7 +469,7 @@ where
                     .filter(|key| prefix.is_none_or(|prefix| key.starts_with(prefix)))
                     .collect()
             })
-            .map_err(|err| SecureKeyStoreError::Backend(err.to_string()))
+            .map_err(SecureKeyStoreError::from)
     }
 
     // The wrapped `KeyStore` trait exposes no capability query, so these flags

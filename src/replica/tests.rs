@@ -11,7 +11,8 @@ use jiff::SignedDuration;
 
 use super::*;
 
-#[test]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
 fn verified_scan_rejects_uninstalled_authority_without_changing_any_replica_state() {
     let realm_id = crate::test_fixtures::realm_id();
     let stream_ref = crate::test_fixtures::realm_stream();
@@ -59,7 +60,8 @@ fn verified_scan_rejects_uninstalled_authority_without_changing_any_replica_stat
     assert_eq!(replica, before);
 }
 
-#[test]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
 fn verified_scan_rejects_bad_late_commit_atomically_then_accepts_signed_page() {
     let route = crate::service_route_material::test_fixture::current_web_route_fixture(
         "station-a.example",

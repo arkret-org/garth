@@ -148,7 +148,8 @@ impl ClientProjector for LocalProjector {
     }
 }
 
-#[test]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
 fn reconnect_account_control_keeps_the_hint_on_both_transports() {
     let control = AccountStreamInterrupt::Dropped {
         cursor: "ak:cursor:cmVzdW1l".into(),
@@ -171,7 +172,8 @@ fn reconnect_account_control_keeps_the_hint_on_both_transports() {
     );
 }
 
-#[test]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
 fn unauthenticated_rate_limit_body_is_terminal_at_the_queue_boundary() {
     let failure = Error::Api {
         status: 429,
@@ -182,7 +184,8 @@ fn unauthenticated_rate_limit_body_is_terminal_at_the_queue_boundary() {
     assert!(!is_retryable(&failure));
 }
 
-#[test]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
 fn reconnect_schedules_repeat_by_host_spread_by_scope_and_preserve_server_floors() {
     let CursorScope::Account { device_id, .. } = scope() else {
         unreachable!()
@@ -329,7 +332,8 @@ fn lost_batch(cursor: &str) -> Result<AccountSubscribeReadAction> {
     }))
 }
 
-#[tokio::test]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
 async fn cancellation_during_a_long_backoff_never_reconnects() {
     #[derive(Clone)]
     struct Cancel(Arc<Mutex<Option<SyncLoopControl>>>);
@@ -350,7 +354,8 @@ async fn cancellation_during_a_long_backoff_never_reconnects() {
     assert_eq!(provider.provides.load(Ordering::SeqCst), 0);
 }
 
-#[tokio::test]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
 async fn cancellation_before_connect_performs_no_network_call() {
     let runner = AccountRunner::new(ImmediateExecutor, MemoryStore::new());
     runner.control().cancel();
@@ -368,7 +373,8 @@ async fn cancellation_before_connect_performs_no_network_call() {
     assert_eq!(provider.provides.load(Ordering::SeqCst), 0);
 }
 
-#[tokio::test]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
 async fn a_projected_batch_is_checkpointed_before_the_loop_continues() {
     let store = MemoryStore::new();
     let runner = AccountRunner::new(ImmediateExecutor, store.clone());
@@ -389,7 +395,8 @@ async fn a_projected_batch_is_checkpointed_before_the_loop_continues() {
     assert!(provider.events().contains(&RunEvent::Checkpointed));
 }
 
-#[tokio::test]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
 async fn local_non_send_projector_is_checkpointed_after_projection() {
     let store = MemoryStore::new();
     let runner = AccountRunner::new(ImmediateExecutor, store.clone());
@@ -413,7 +420,8 @@ async fn local_non_send_projector_is_checkpointed_after_projection() {
     );
 }
 
-#[tokio::test]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
 async fn station_cas_conflict_clears_cursor_and_restarts_from_initial_baseline() {
     let store = MemoryStore::new();
     let AccountSubscribeReadAction::Batch(seed) =
@@ -464,7 +472,8 @@ async fn station_cas_conflict_clears_cursor_and_restarts_from_initial_baseline()
     assert!(provider.events().contains(&RunEvent::CursorReset));
 }
 
-#[tokio::test]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
 async fn replacing_the_live_filter_requests_catchup_only_on_the_first_page() {
     struct Changing(Provider);
     impl TransportProvider for Changing {
@@ -525,7 +534,8 @@ async fn replacing_the_live_filter_requests_catchup_only_on_the_first_page() {
     assert_eq!(requests[2].catchup, Some(false));
 }
 
-#[tokio::test]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
 async fn to_device_loss_is_projected_before_its_cursor_is_checkpointed() {
     let store = MemoryStore::new();
     let runner = AccountRunner::new(ImmediateExecutor, store.clone());
@@ -552,7 +562,8 @@ async fn to_device_loss_is_projected_before_its_cursor_is_checkpointed() {
     );
 }
 
-#[tokio::test]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
 async fn a_failing_projector_never_advances_the_cursor() {
     let store = MemoryStore::new();
     store
@@ -578,7 +589,8 @@ async fn a_failing_projector_never_advances_the_cursor() {
     assert!(!provider.events().contains(&RunEvent::Checkpointed));
 }
 
-#[tokio::test]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
 async fn a_resync_demand_clears_the_durable_cursor() {
     let store = MemoryStore::new();
     store
@@ -608,7 +620,8 @@ async fn a_resync_demand_clears_the_durable_cursor() {
     assert!(provider.events().contains(&RunEvent::CursorReset));
 }
 
-#[tokio::test]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
 async fn a_reconnect_without_a_projected_batch_keeps_the_baseline_uncommitted() {
     let store = MemoryStore::new();
     let runner = AccountRunner::new(ImmediateExecutor, store.clone());
@@ -640,7 +653,8 @@ async fn a_reconnect_without_a_projected_batch_keeps_the_baseline_uncommitted() 
     assert_eq!(requests[1].catchup, Some(true));
 }
 
-#[tokio::test]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
 async fn dropped_interrupt_does_not_advance_past_committed_cursor() {
     let store = MemoryStore::new();
     store
@@ -687,7 +701,8 @@ async fn dropped_interrupt_does_not_advance_past_committed_cursor() {
     );
 }
 
-#[tokio::test]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
 async fn an_unrecoverable_authorization_failure_stops_the_loop() {
     let runner = AccountRunner::new(ImmediateExecutor, MemoryStore::new());
     let provider = Provider::new(
@@ -712,7 +727,8 @@ async fn an_unrecoverable_authorization_failure_stops_the_loop() {
     assert!(provider.events().contains(&RunEvent::Refreshing));
 }
 
-#[tokio::test]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
 async fn an_expired_cursor_resets_and_resumes_from_catchup() {
     let store = MemoryStore::new();
     store
@@ -748,7 +764,8 @@ async fn an_expired_cursor_resets_and_resumes_from_catchup() {
     );
 }
 
-#[tokio::test]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
 async fn a_retryable_transport_fault_reconnects_instead_of_failing() {
     let store = MemoryStore::new();
     let runner = AccountRunner::new(ImmediateExecutor, store.clone());
@@ -775,7 +792,8 @@ async fn a_retryable_transport_fault_reconnects_instead_of_failing() {
     );
 }
 
-#[tokio::test]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
 async fn account_stale_recovery_keeps_the_request_and_has_a_retry_budget() {
     for failures in [1, 4] {
         let store = MemoryStore::new();
@@ -837,7 +855,8 @@ async fn account_stale_recovery_keeps_the_request_and_has_a_retry_budget() {
     }
 }
 
-#[tokio::test]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
 async fn account_stale_invalid_carrier_fails_without_any_state_change() {
     for continuation in [None, Some("ak:cursor:replaced"), Some("not-a-cursor")] {
         let store = MemoryStore::new();
@@ -878,7 +897,8 @@ async fn account_stale_invalid_carrier_fails_without_any_state_change() {
     }
 }
 
-#[tokio::test]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
 async fn retry_ladder_survives_provision_and_reconnect_until_commit() {
     let store = MemoryStore::new();
     let runner = AccountRunner::new(ImmediateExecutor, store.clone());
@@ -946,7 +966,8 @@ fn bad_baseline() -> Result<AccountSubscribeReadAction> {
     Ok(AccountSubscribeReadAction::Batch(batch))
 }
 
-#[tokio::test]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
 async fn recurring_broken_baseline_stops_before_projection() {
     let store = MemoryStore::new();
     let runner = AccountRunner::new(ImmediateExecutor, store.clone());
@@ -1052,7 +1073,8 @@ impl crate::AccountBatchProjector for Interrupted {
     }
 }
 
-#[tokio::test]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
 async fn both_entries_replay_the_same_demand_until_the_same_durable_cut() {
     let mut traces = Vec::new();
     for managed in [true, false] {

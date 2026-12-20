@@ -408,8 +408,10 @@ fn acquire_store_lock(path: &Path) -> Result<File> {
     if let Some(parent) = lock_path.parent()
         && !parent.as_os_str().is_empty()
     {
-        std::fs::create_dir_all(parent)
-            .map_err(|error| Error::Storage(format!("create {}: {error}", parent.display())))?;
+        std::fs::create_dir_all(parent).map_err(|error| Error::StorageIo {
+            operation: "create",
+            source: error,
+        })?;
     }
     let lock = OpenOptions::new()
         .create(true)
@@ -417,9 +419,14 @@ fn acquire_store_lock(path: &Path) -> Result<File> {
         .write(true)
         .truncate(false)
         .open(&lock_path)
-        .map_err(|error| Error::Storage(format!("open {}: {error}", lock_path.display())))?;
-    lock.lock()
-        .map_err(|error| Error::Storage(format!("lock {}: {error}", lock_path.display())))?;
+        .map_err(|error| Error::StorageIo {
+            operation: "open",
+            source: error,
+        })?;
+    lock.lock().map_err(|error| Error::StorageIo {
+        operation: "lock",
+        source: error,
+    })?;
     Ok(lock)
 }
 
@@ -427,8 +434,10 @@ fn load_state(path: &Path) -> Result<StoreState> {
     if !path.exists() {
         return Ok(StoreState::default());
     }
-    let bytes = std::fs::read(path)
-        .map_err(|error| Error::Storage(format!("read {}: {error}", path.display())))?;
+    let bytes = std::fs::read(path).map_err(|error| Error::StorageIo {
+        operation: "read",
+        source: error,
+    })?;
     if bytes.is_empty() {
         return Ok(StoreState::default());
     }
@@ -439,8 +448,10 @@ fn persist(path: &Path, state: &StoreState) -> Result<()> {
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
     {
-        std::fs::create_dir_all(parent)
-            .map_err(|error| Error::Storage(format!("create {}: {error}", parent.display())))?;
+        std::fs::create_dir_all(parent).map_err(|error| Error::StorageIo {
+            operation: "create",
+            source: error,
+        })?;
     }
     let bytes = serde_json::to_vec(state)?;
     let mut name = path.as_os_str().to_owned();
@@ -451,7 +462,10 @@ fn persist(path: &Path, state: &StoreState) -> Result<()> {
         .create_new(true)
         .write(true)
         .open(&temporary_path)
-        .map_err(|error| Error::Storage(format!("open {}: {error}", temporary_path.display())))?;
+        .map_err(|error| Error::StorageIo {
+            operation: "open",
+            source: error,
+        })?;
     let result = (|| {
         file.write_all(&bytes)?;
         file.sync_all()?;
@@ -469,7 +483,10 @@ fn persist(path: &Path, state: &StoreState) -> Result<()> {
     })();
     result.map_err(|error| {
         let _ = std::fs::remove_file(&temporary_path);
-        Error::Storage(format!("persist {}: {error}", path.display()))
+        Error::StorageIo {
+            operation: "persist",
+            source: error,
+        }
     })
 }
 

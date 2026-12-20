@@ -293,7 +293,8 @@ fn active_state() -> SessionGrantState {
     }
 }
 
-#[test]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
 fn session_credentials_are_redacted_from_debug_output() {
     let state = active_state();
     let state_debug = format!("{state:?}");
@@ -363,7 +364,8 @@ fn refresh_outcome(token: &str, grant: SessionGrantRef) -> SessionGrantResponseB
     }
 }
 
-#[tokio::test]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
 async fn engine_exchanges_closed_agent_login() {
     let transport = MockSessionTransport::with_issue_responses(vec![Ok(issue_outcome(
         "grant-agent",
@@ -392,7 +394,8 @@ async fn engine_exchanges_closed_agent_login() {
     assert!(matches!(requests[0], SessionGrantRequestBody::Agent(_)));
 }
 
-#[tokio::test]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
 async fn initial_receipt_cannot_substitute_the_signed_holder_or_expand_agent_scope() {
     use ed25519_dalek::Signer as _;
     let mut agent = agent_login().into_session_grant_request().unwrap();
@@ -455,7 +458,8 @@ async fn initial_receipt_cannot_substitute_the_signed_holder_or_expand_agent_sco
     assert!(engine.current_state().is_none());
 }
 
-#[tokio::test]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
 async fn opaque_login_and_rotation_check_expiry_after_transport_completion() {
     let response_at = now() + SignedDuration::from_mins(21);
     for (expires, accepted) in [
@@ -493,7 +497,8 @@ async fn opaque_login_and_rotation_check_expiry_after_transport_completion() {
     }
 }
 
-#[tokio::test]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
 async fn rejected_refresh_proof_stops_replay_for_that_session_only() {
     let rejection = || Error::Api {
         status: 401,
@@ -526,7 +531,8 @@ async fn rejected_refresh_proof_stops_replay_for_that_session_only() {
     assert_eq!(transport.refresh_requests().len(), 2);
 }
 
-#[tokio::test]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
 async fn durable_pending_replays_exact_body_after_response_loss_and_cold_expiry() {
     use crate::{MemorySecureKeyStore, SecureSessionGrantStore, SessionGrantStore};
     let store = SecureSessionGrantStore::new(MemorySecureKeyStore::new(), "session/exact-replay");
@@ -542,7 +548,7 @@ async fn durable_pending_replays_exact_body_after_response_loss_and_cold_expiry(
             .is_err()
     );
     let before = arkret_canonical::canonical_json_bytes(&transport.refresh_requests()[0]).unwrap();
-    let restored = store.load().unwrap().unwrap();
+    let restored = store.load().await.unwrap().unwrap();
     assert!(restored.pending_refresh.is_some());
     assert_eq!(restored.grant_ref, grant_ref(1));
     drop(engine);
@@ -564,7 +570,7 @@ async fn durable_pending_replays_exact_body_after_response_loss_and_cold_expiry(
         arkret_canonical::canonical_json_bytes(&transport.refresh_requests()[0]).unwrap(),
         "cold retry must not author a fresh proof/body"
     );
-    let durable = store.load().unwrap().unwrap();
+    let durable = store.load().await.unwrap().unwrap();
     assert_eq!(durable.grant_ref, grant_ref(2));
     assert!(durable.pending_refresh.is_none());
     assert_eq!(replay.current_state().unwrap(), durable);
@@ -576,8 +582,8 @@ struct FailingRefreshStore {
     fail_successor: bool,
 }
 impl super::super::SessionGrantStore for FailingRefreshStore {
-    fn load(&self) -> Result<Option<SessionGrantState>> {
-        self.inner.load()
+    async fn load(&self) -> Result<Option<SessionGrantState>> {
+        self.inner.load().await
     }
     fn save<'a>(
         &'a self,
@@ -602,12 +608,13 @@ impl super::super::SessionGrantStore for FailingRefreshStore {
             self.inner.compare_exchange(expected, next).await
         }
     }
-    fn clear(&self) -> Result<()> {
-        self.inner.clear()
+    async fn clear(&self) -> Result<()> {
+        self.inner.clear().await
     }
 }
 
-#[tokio::test]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
 async fn refresh_dispatch_and_successor_publication_wait_for_durability() {
     use crate::SessionGrantStore;
     for fail_successor in [false, true] {
@@ -639,14 +646,31 @@ async fn refresh_dispatch_and_successor_publication_wait_for_durability() {
             "an uncertain persistence outcome retires this local context"
         );
         if fail_successor {
-            assert!(store.load().unwrap().unwrap().pending_refresh.is_some());
+            assert!(
+                store
+                    .load()
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .pending_refresh
+                    .is_some()
+            );
         } else {
-            assert!(store.load().unwrap().unwrap().pending_refresh.is_none());
+            assert!(
+                store
+                    .load()
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .pending_refresh
+                    .is_none()
+            );
         }
     }
 }
 
-#[tokio::test]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
 async fn fresh_refresh_cannot_start_after_expiry_without_a_pending_exact_request() {
     let transport = MockSessionTransport::with_refresh_responses(Vec::new());
     let engine = SessionEngine::with_state(transport.clone(), active_state());
@@ -662,7 +686,8 @@ async fn fresh_refresh_cannot_start_after_expiry_without_a_pending_exact_request
     assert!(transport.refresh_requests().is_empty());
 }
 
-#[test]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
 fn opaque_state_rejects_jwt_like_credentials() {
     let state = active_state();
     let mut wire = serde_json::to_value(&state).unwrap();
@@ -670,7 +695,8 @@ fn opaque_state_rejects_jwt_like_credentials() {
     assert!(serde_json::from_value::<SessionGrantState>(wire).is_err());
 }
 
-#[test]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
 fn recovery_issue_keeps_device_binding() {
     let wire = serde_json::json!({
         "credential_class": "recovery_session",
@@ -695,7 +721,8 @@ fn recovery_issue_keeps_device_binding() {
     assert_eq!(state.device_id, Some(device_id()));
 }
 
-#[tokio::test]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
 async fn authored_request_uses_the_same_issue_validation_path() {
     let transport = MockSessionTransport::with_issue_responses(vec![Ok(issue_outcome(
         "grant-authored",
@@ -724,7 +751,8 @@ async fn authored_request_uses_the_same_issue_validation_path() {
     assert_eq!(engine.current_state().unwrap().grant_ref, grant_ref(14));
 }
 
-#[tokio::test]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
 async fn engine_rejects_unsafe_issue_outcomes_without_state() {
     let cases = vec![
         SessionGrantResponseBody {
@@ -760,7 +788,8 @@ async fn engine_rejects_unsafe_issue_outcomes_without_state() {
     }
 }
 
-#[tokio::test]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
 async fn refresh_no_grant_or_expired_grant_does_not_call_transport() {
     let transport = MockSessionTransport::default();
     let engine = SessionEngine::new(transport.clone());
@@ -786,7 +815,8 @@ async fn refresh_no_grant_or_expired_grant_does_not_call_transport() {
     assert!(transport.refresh_requests().is_empty());
 }
 
-#[tokio::test]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
 async fn refresh_rejects_missing_required_inputs_without_transport() {
     let cases = vec![
         SessionRefreshOptions {
@@ -810,7 +840,8 @@ async fn refresh_rejects_missing_required_inputs_without_transport() {
     }
 }
 
-#[tokio::test]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
 async fn refresh_sends_old_grant_and_replaces_state() {
     let transport = MockSessionTransport::with_refresh_responses(vec![Ok(refresh_outcome(
         "grant-2",
@@ -844,7 +875,8 @@ async fn refresh_sends_old_grant_and_replaces_state() {
     assert_eq!(state.dpop_jkt, session_dpop_jkt());
 }
 
-#[tokio::test]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
 async fn refresh_rejects_changed_outcomes_without_replacing_state() {
     let mut wrong_issuer = refresh_outcome("grant-wrong-issuer", grant_ref(2));
     wrong_issuer.issuer_id = DidCoreId::new("ak:did_core:web:other-issuer.example").unwrap();
@@ -912,7 +944,8 @@ async fn refresh_rejects_changed_outcomes_without_replacing_state() {
     }
 }
 
-#[tokio::test]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
 async fn refresh_transport_errors_do_not_replace_state() {
     for label in ["revoked", "paused", "expired"] {
         let transport = MockSessionTransport::with_refresh_responses(vec![Err(Error::Protocol(
@@ -966,157 +999,185 @@ impl SessionGrantTransport for GatedRefreshTransport {
     }
 }
 
-#[tokio::test]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
 async fn concurrent_refresh_is_single_flight() {
-    let started = Arc::new(tokio::sync::Notify::new());
-    let release = Arc::new(tokio::sync::Notify::new());
-    let refresh_calls = Arc::new(Mutex::new(0usize));
-    let transport = GatedRefreshTransport {
-        started: Arc::clone(&started),
-        release: Arc::clone(&release),
-        refresh_calls: Arc::clone(&refresh_calls),
-        outcome: refresh_outcome("grant-2", grant_ref(2)),
-    };
-    let engine = Arc::new(SessionEngine::with_state(transport, active_state()));
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let started = Arc::new(tokio::sync::Notify::new());
+            let release = Arc::new(tokio::sync::Notify::new());
+            let refresh_calls = Arc::new(Mutex::new(0usize));
+            let transport = GatedRefreshTransport {
+                started: Arc::clone(&started),
+                release: Arc::clone(&release),
+                refresh_calls: Arc::clone(&refresh_calls),
+                outcome: refresh_outcome("grant-2", grant_ref(2)),
+            };
+            let engine = Arc::new(SessionEngine::with_state(transport, active_state()));
 
-    let winner = {
-        let engine = Arc::clone(&engine);
-        tokio::spawn(async move {
-            engine
+            let winner = {
+                let engine = Arc::clone(&engine);
+                tokio::task::spawn_local(async move {
+                    engine
+                        .refresh_once(refresh_options(), FixedClock(now()))
+                        .await
+                })
+            };
+            // Wait until the winner's transport call is in flight...
+            crate::session::test_timeout(std::time::Duration::from_secs(15), started.notified())
+                .await
+                .expect("the valid refresh request reaches transport");
+            // ...then race a second refresh: it must NOT fire a transport call and
+            // returns the still-valid current handle instead.
+            let loser = engine
                 .refresh_once(refresh_options(), FixedClock(now()))
                 .await
-        })
-    };
-    // Wait until the winner's transport call is in flight...
-    tokio::time::timeout(std::time::Duration::from_secs(15), started.notified())
-        .await
-        .expect("the valid refresh request reaches transport");
-    // ...then race a second refresh: it must NOT fire a transport call and
-    // returns the still-valid current handle instead.
-    let loser = engine
-        .refresh_once(refresh_options(), FixedClock(now()))
-        .await
-        .unwrap();
-    assert_eq!(loser.access_token, active_state().session_grant.as_str());
-    assert_eq!(*refresh_calls.lock().unwrap(), 1);
+                .unwrap();
+            assert_eq!(loser.access_token, active_state().session_grant.as_str());
+            assert_eq!(*refresh_calls.lock().unwrap(), 1);
 
-    release.notify_one();
-    let winner = winner.await.unwrap().unwrap();
-    assert_eq!(
-        winner.access_token,
-        opaque_secret(
-            "grant-2",
-            grant_ref(2),
-            now() + SignedDuration::from_hours(1)
-        )
-        .as_str()
-    );
-    assert_eq!(*refresh_calls.lock().unwrap(), 1);
-    // The winner installed the rotated grant for everyone.
-    assert_eq!(
-        engine.current_state().unwrap().session_grant,
-        opaque_secret(
-            "grant-2",
-            grant_ref(2),
-            now() + SignedDuration::from_hours(1)
-        )
-    );
+            release.notify_one();
+            let winner = winner.await.unwrap().unwrap();
+            assert_eq!(
+                winner.access_token,
+                opaque_secret(
+                    "grant-2",
+                    grant_ref(2),
+                    now() + SignedDuration::from_hours(1)
+                )
+                .as_str()
+            );
+            assert_eq!(*refresh_calls.lock().unwrap(), 1);
+            // The winner installed the rotated grant for everyone.
+            assert_eq!(
+                engine.current_state().unwrap().session_grant,
+                opaque_secret(
+                    "grant-2",
+                    grant_ref(2),
+                    now() + SignedDuration::from_hours(1)
+                )
+            );
+        })
+        .await;
 }
 
-#[tokio::test]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
 async fn a_late_refresh_cannot_overwrite_a_new_durable_login() {
-    use crate::{MemorySecureKeyStore, SecureSessionGrantStore, SessionGrantStore};
-    let store = SecureSessionGrantStore::new(MemorySecureKeyStore::new(), "session/race");
-    store.save(&active_state()).await.unwrap();
-    let started = Arc::new(tokio::sync::Notify::new());
-    let release = Arc::new(tokio::sync::Notify::new());
-    let transport = GatedRefreshTransport {
-        started: started.clone(),
-        release: release.clone(),
-        refresh_calls: Arc::new(Mutex::new(0)),
-        outcome: refresh_outcome("grant-2", grant_ref(2)),
-    };
-    let engine = Arc::new(SessionEngine::with_state(transport, active_state()));
-    let task = {
-        let engine = engine.clone();
-        let store = store.clone();
-        tokio::spawn(async move {
-            engine
-                .refresh_once_with_store(refresh_options(), FixedClock(now()), &store)
-                .await
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            use crate::{MemorySecureKeyStore, SecureSessionGrantStore, SessionGrantStore};
+            let store = SecureSessionGrantStore::new(MemorySecureKeyStore::new(), "session/race");
+            store.save(&active_state()).await.unwrap();
+            let started = Arc::new(tokio::sync::Notify::new());
+            let release = Arc::new(tokio::sync::Notify::new());
+            let transport = GatedRefreshTransport {
+                started: started.clone(),
+                release: release.clone(),
+                refresh_calls: Arc::new(Mutex::new(0)),
+                outcome: refresh_outcome("grant-2", grant_ref(2)),
+            };
+            let engine = Arc::new(SessionEngine::with_state(transport, active_state()));
+            let task = {
+                let engine = engine.clone();
+                let store = store.clone();
+                tokio::task::spawn_local(async move {
+                    engine
+                        .refresh_once_with_store(refresh_options(), FixedClock(now()), &store)
+                        .await
+                })
+            };
+            started.notified().await;
+            let mut newer = active_state();
+            newer.grant_ref = grant_ref(99);
+            newer.session_grant = opaque_secret("new-login", grant_ref(99), newer.expires_at);
+            store.save(&newer).await.unwrap();
+            release.notify_one();
+            assert!(matches!(
+                task.await.unwrap(),
+                Err(Error::OwnStationSessionChanged)
+            ));
+            assert_eq!(store.load().await.unwrap().unwrap(), newer);
+            assert!(engine.current_state().is_none());
         })
-    };
-    started.notified().await;
-    let mut newer = active_state();
-    newer.grant_ref = grant_ref(99);
-    newer.session_grant = opaque_secret("new-login", grant_ref(99), newer.expires_at);
-    store.save(&newer).await.unwrap();
-    release.notify_one();
-    assert!(matches!(
-        task.await.unwrap(),
-        Err(Error::OwnStationSessionChanged)
-    ));
-    assert_eq!(store.load().unwrap().unwrap(), newer);
-    assert!(engine.current_state().is_none());
+        .await;
 }
 
-#[tokio::test]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
 async fn cancelled_refresh_releases_single_flight_without_replacing_state() {
-    let started = Arc::new(tokio::sync::Notify::new());
-    let release = Arc::new(tokio::sync::Notify::new());
-    let refresh_calls = Arc::new(Mutex::new(0usize));
-    let transport = GatedRefreshTransport {
-        started: Arc::clone(&started),
-        release: Arc::clone(&release),
-        refresh_calls: Arc::clone(&refresh_calls),
-        outcome: refresh_outcome("grant-2", grant_ref(2)),
-    };
-    let engine = Arc::new(SessionEngine::with_state(transport, active_state()));
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let started = Arc::new(tokio::sync::Notify::new());
+            let release = Arc::new(tokio::sync::Notify::new());
+            let refresh_calls = Arc::new(Mutex::new(0usize));
+            let transport = GatedRefreshTransport {
+                started: Arc::clone(&started),
+                release: Arc::clone(&release),
+                refresh_calls: Arc::clone(&refresh_calls),
+                outcome: refresh_outcome("grant-2", grant_ref(2)),
+            };
+            let engine = Arc::new(SessionEngine::with_state(transport, active_state()));
 
-    let cancelled = {
-        let engine = Arc::clone(&engine);
-        tokio::spawn(async move {
-            engine
-                .refresh_once(refresh_options(), FixedClock(now()))
+            let cancelled = {
+                let engine = Arc::clone(&engine);
+                tokio::task::spawn_local(async move {
+                    engine
+                        .refresh_once(refresh_options(), FixedClock(now()))
+                        .await
+                })
+            };
+            crate::session::test_timeout(std::time::Duration::from_secs(15), started.notified())
                 .await
-        })
-    };
-    tokio::time::timeout(std::time::Duration::from_secs(15), started.notified())
-        .await
-        .expect("the valid refresh request reaches transport");
-    cancelled.abort();
-    assert!(cancelled.await.unwrap_err().is_cancelled());
-    assert_eq!(
-        engine.current_state().unwrap().session_grant,
-        active_state().session_grant
-    );
+                .expect("the valid refresh request reaches transport");
+            cancelled.abort();
+            assert!(cancelled.await.unwrap_err().is_cancelled());
+            assert_eq!(
+                engine.current_state().unwrap().session_grant,
+                active_state().session_grant
+            );
 
-    let retry = {
-        let engine = Arc::clone(&engine);
-        tokio::spawn(async move {
-            engine
-                .refresh_once(refresh_options(), FixedClock(now()))
+            let retry = {
+                let engine = Arc::clone(&engine);
+                tokio::task::spawn_local(async move {
+                    engine
+                        .refresh_once(refresh_options(), FixedClock(now()))
+                        .await
+                })
+            };
+            crate::session::test_timeout(std::time::Duration::from_secs(15), started.notified())
                 .await
+                .expect("the retried refresh request reaches transport");
+            release.notify_one();
+            assert_eq!(
+                retry.await.unwrap().unwrap().access_token,
+                opaque_secret(
+                    "grant-2",
+                    grant_ref(2),
+                    now() + SignedDuration::from_hours(1)
+                )
+                .as_str()
+            );
+            assert_eq!(*refresh_calls.lock().unwrap(), 2);
         })
-    };
-    tokio::time::timeout(std::time::Duration::from_secs(15), started.notified())
-        .await
-        .expect("the retried refresh request reaches transport");
-    release.notify_one();
-    assert_eq!(
-        retry.await.unwrap().unwrap().access_token,
-        opaque_secret(
-            "grant-2",
-            grant_ref(2),
-            now() + SignedDuration::from_hours(1)
-        )
-        .as_str()
-    );
-    assert_eq!(*refresh_calls.lock().unwrap(), 2);
+        .await;
 }
 
-#[tokio::test]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
 async fn refresh_if_due_honors_success_cooldown() {
+    #[derive(Clone)]
+    struct RefreshClock(web_time::Instant);
+    impl crate::HostClock for RefreshClock {
+        fn now(&self) -> Timestamp {
+            now()
+        }
+        fn monotonic_now(&self) -> web_time::Instant {
+            self.0
+        }
+    }
+    let start = web_time::Instant::now();
+
     // A rotated grant that is still short-lived enough to be immediately
     // `Due` again (the refresh-treadmill shape).
     let mut short_lived = refresh_outcome("grant-2", grant_ref(2));
@@ -1142,7 +1203,7 @@ async fn refresh_if_due_honors_success_cooldown() {
                 grant_ref(1),
                 now() + SignedDuration::from_secs(30),
             )),
-            FixedClock(now()),
+            RefreshClock(start),
         )
         .await
         .unwrap();
@@ -1161,7 +1222,7 @@ async fn refresh_if_due_honors_success_cooldown() {
     let handle = engine
         .refresh_if_due(
             refresh_options(),
-            FixedClock(now() + SignedDuration::from_secs(1)),
+            RefreshClock(start + std::time::Duration::from_secs(1)),
         )
         .await
         .unwrap();
@@ -1184,7 +1245,9 @@ async fn refresh_if_due_honors_success_cooldown() {
                 grant_ref(2),
                 now() + SignedDuration::from_secs(30),
             )),
-            FixedClock(now() + SignedDuration::from_secs(REFRESH_SUCCESS_COOLDOWN_SECS)),
+            RefreshClock(
+                start + std::time::Duration::from_secs(REFRESH_SUCCESS_COOLDOWN_SECS as u64),
+            ),
         )
         .await
         .unwrap();

@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use arkret_wire::{CommittedEventView, StreamRef};
 
-use crate::{ClientEvent, CommittedDelta, DecodedInbound, InboundDecoder};
+use crate::{ClientEvent, CommittedDelta};
 
 fn protocol(error: impl std::fmt::Display) -> crate::Error {
     crate::Error::Protocol(error.to_string())
@@ -697,19 +697,9 @@ pub fn committed_views_to_client_events(
     stream_ref: &StreamRef,
     committed_events: Vec<CommittedEventView>,
 ) -> crate::Result<Vec<ClientEvent>> {
-    let decoder = InboundDecoder::new();
     let mut batch = Vec::with_capacity(committed_events.len());
     for item in committed_events {
         let delta = CommittedDelta::from_committed_event_view(stream_ref, item)?;
-        // Every verified reducer input reaches the product ingests: message
-        // families decoded, all other kinds (Space, Strand, membership,
-        // moderation, RSVP) as the Event itself.
-        if let Some(event) = delta.event() {
-            match decoder.try_decode_event(event.clone())? {
-                DecodedInbound::Message(message) => batch.push(ClientEvent::Message(message)),
-                DecodedInbound::Event(event) => batch.push(ClientEvent::Event(event)),
-            }
-        }
         batch.push(ClientEvent::Committed(delta));
     }
     Ok(batch)

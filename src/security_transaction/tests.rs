@@ -44,10 +44,6 @@ struct FailSaveStore {
 }
 
 impl SecurityTransactionStore for FailSaveStore {
-    fn load(&self, transaction_id: &TransactionId) -> Result<Option<DurableSecurityTransaction>> {
-        self.memory.load(transaction_id)
-    }
-
     async fn save(&self, state: &DurableSecurityTransaction) -> Result<()> {
         let save_number = self.save_count.fetch_add(1, Ordering::SeqCst) + 1;
         if save_number == self.fail_on_save.load(Ordering::SeqCst) {
@@ -74,12 +70,12 @@ impl SecurityTransactionStore for FailSaveStore {
         self.memory.compare_exchange(expected, next).await
     }
 
-    fn clear_staged_secret(&self, reference: &str) -> Result<()> {
-        self.memory.clear_staged_secret(reference)
+    async fn clear_staged_secret(&self, reference: &str) -> Result<()> {
+        self.memory.clear_staged_secret(reference).await
     }
 
-    fn remove(&self, transaction_id: &TransactionId) -> Result<()> {
-        self.memory.remove(transaction_id)
+    async fn remove(&self, transaction_id: &TransactionId) -> Result<()> {
+        self.memory.remove(transaction_id).await
     }
 }
 
@@ -101,7 +97,8 @@ async fn terminal_save_failure_keeps_staged_secret_for_recovery() {
     assert_eq!(store.memory.cleared_secret_refs(), ["secure/recovery/1"]);
     assert!(
         store
-            .load(&state.transaction_id)
+            .load_committed(&state.transaction_id)
+            .await
             .unwrap()
             .unwrap()
             .staged_secret_ref
@@ -116,7 +113,11 @@ async fn cleanup_save_failure_retries_from_durable_terminal_reference() {
     store.fail_on_save.store(2, Ordering::SeqCst);
 
     assert!(persist_observation(&store, &mut state, true).await.is_err());
-    let mut restored = store.load(&state.transaction_id).unwrap().unwrap();
+    let mut restored = store
+        .load_committed(&state.transaction_id)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(
         restored.staged_secret_ref.as_deref(),
         Some("secure/recovery/1")
@@ -129,7 +130,8 @@ async fn cleanup_save_failure_retries_from_durable_terminal_reference() {
     assert_eq!(store.memory.cleared_secret_refs(), ["secure/recovery/1"]);
     assert!(
         store
-            .load(&state.transaction_id)
+            .load_committed(&state.transaction_id)
+            .await
             .unwrap()
             .unwrap()
             .staged_secret_ref
@@ -404,7 +406,11 @@ async fn memory_store_preserves_exact_pending_request_bytes() {
     let store = MemorySecurityTransactionStore::default();
     let state = durable_state();
     store.save(&state).await.unwrap();
-    let restored = store.load(&state.transaction_id).unwrap().unwrap();
+    let restored = store
+        .load_committed(&state.transaction_id)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(
         restored.pending_continue.unwrap().canonical_request,
         br#"{"expected_accepted_step_count":0}"#
@@ -416,10 +422,19 @@ async fn memory_store_tracks_secret_clear_and_removal_independently() {
     let store = MemorySecurityTransactionStore::default();
     let state = durable_state();
     store.save(&state).await.unwrap();
-    store.clear_staged_secret("secure/recovery/1").unwrap();
+    store
+        .clear_staged_secret("secure/recovery/1")
+        .await
+        .unwrap();
     assert_eq!(store.cleared_secret_refs(), ["secure/recovery/1"]);
-    store.remove(&state.transaction_id).unwrap();
-    assert!(store.load(&state.transaction_id).unwrap().is_none());
+    store.remove(&state.transaction_id).await.unwrap();
+    assert!(
+        store
+            .load_committed(&state.transaction_id)
+            .await
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[test]

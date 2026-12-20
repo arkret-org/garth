@@ -117,7 +117,7 @@ async fn gated_provider(rejected: bool) -> (GatedProvider, GatedRefreshTransport
 }
 
 async fn wait_for_refresh(transport: &GatedRefreshTransport) {
-    tokio::time::timeout(
+    crate::session::test_timeout(
         std::time::Duration::from_secs(5),
         transport.started.notified(),
     )
@@ -213,7 +213,8 @@ fn state_secret(n: u64) -> String {
     .into_string()
 }
 
-#[test]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
 fn own_station_live_provider_rejects_aba_new_instance_and_expired_grant() {
     let transport = RefreshTransport {
         outcomes: Arc::new(Mutex::new(VecDeque::new())),
@@ -354,7 +355,8 @@ fn provider() -> (
     )
 }
 
-#[tokio::test]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
 async fn provide_builds_once_per_grant() {
     let (provider, refresh_calls, factory_calls) = provider();
 
@@ -364,7 +366,8 @@ async fn provide_builds_once_per_grant() {
     assert_eq!(*factory_calls.lock().unwrap(), 1);
 }
 
-#[tokio::test]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
 async fn unauthorized_refresh_rebuilds_authenticated_transport() {
     let (provider, refresh_calls, factory_calls) = provider();
     assert_eq!(provider.provide().await.unwrap(), state_secret(1));
@@ -375,7 +378,8 @@ async fn unauthorized_refresh_rebuilds_authenticated_transport() {
     assert_eq!(*factory_calls.lock().unwrap(), 2);
 }
 
-#[tokio::test]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
 async fn sensitive_action_forces_issuer_refresh_while_grant_is_locally_fresh() {
     let (provider, refresh_calls, factory_calls) = provider();
     assert_eq!(provider.provide().await.unwrap(), state_secret(1));
@@ -388,119 +392,146 @@ async fn sensitive_action_forces_issuer_refresh_while_grant_is_locally_fresh() {
     assert_eq!(*factory_calls.lock().unwrap(), 2);
 }
 
-#[tokio::test]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
 async fn sensitive_refresh_never_uses_an_unconfirmed_in_flight_predecessor() {
-    for rejected in [false, true] {
-        let (provider, transport) = gated_provider(rejected).await;
-        assert_eq!(provider.provide().await.unwrap(), state_secret(1));
-        let first = {
-            let provider = provider.clone();
-            tokio::spawn(async move { provider.refresh_for_sensitive_action().await })
-        };
-        wait_for_refresh(&transport).await;
-        let builds = *provider.factory.calls.lock().unwrap();
-        assert!(provider.refresh_for_sensitive_action().await.is_err());
-        assert_eq!(*provider.factory.calls.lock().unwrap(), builds);
-        assert_eq!(transport.requests.lock().unwrap().len(), 1);
-        // Ordinary traffic remains live while the stronger operation fails closed.
-        assert_eq!(provider.provide().await.unwrap(), state_secret(1));
-        // An in-flight 401 recovery must not turn the same pending request
-        // into proof that an issuer has already approved a sensitive call.
-        assert!(provider.refresh_after_unauthorized().await.unwrap());
-        assert!(provider.refresh_for_sensitive_action().await.is_err());
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            for rejected in [false, true] {
+                let (provider, transport) = gated_provider(rejected).await;
+                assert_eq!(provider.provide().await.unwrap(), state_secret(1));
+                let first = {
+                    let provider = provider.clone();
+                    tokio::task::spawn_local(async move {
+                        provider.refresh_for_sensitive_action().await
+                    })
+                };
+                wait_for_refresh(&transport).await;
+                let builds = *provider.factory.calls.lock().unwrap();
+                assert!(provider.refresh_for_sensitive_action().await.is_err());
+                assert_eq!(*provider.factory.calls.lock().unwrap(), builds);
+                assert_eq!(transport.requests.lock().unwrap().len(), 1);
+                // Ordinary traffic remains live while the stronger operation fails closed.
+                assert_eq!(provider.provide().await.unwrap(), state_secret(1));
+                // An in-flight 401 recovery must not turn the same pending request
+                // into proof that an issuer has already approved a sensitive call.
+                assert!(provider.refresh_after_unauthorized().await.unwrap());
+                assert!(provider.refresh_for_sensitive_action().await.is_err());
 
-        transport.release.notify_one();
-        let result = tokio::time::timeout(std::time::Duration::from_secs(5), first)
-            .await
-            .unwrap()
-            .unwrap();
-        let durable = provider.state_store.load().unwrap().unwrap();
-        if rejected {
-            assert!(result.is_err());
-            assert_eq!(durable.grant_ref, grant_ref(1));
-            assert!(durable.pending_refresh.is_some());
-        } else {
-            assert_eq!(result.unwrap(), state_secret(2));
+                transport.release.notify_one();
+                let result = crate::session::test_timeout(std::time::Duration::from_secs(5), first)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                let durable = provider.state_store.load().await.unwrap().unwrap();
+                if rejected {
+                    assert!(result.is_err());
+                    assert_eq!(durable.grant_ref, grant_ref(1));
+                    assert!(durable.pending_refresh.is_some());
+                } else {
+                    assert_eq!(result.unwrap(), state_secret(2));
+                    assert_eq!(durable.grant_ref, grant_ref(2));
+                    assert!(durable.pending_refresh.is_none());
+                    // A late 401 from the old transport rebuilds the committed
+                    // successor inside cooldown without issuing another rotation.
+                    assert!(provider.refresh_after_unauthorized().await.unwrap());
+                    assert_eq!(provider.provide().await.unwrap(), state_secret(2));
+                    assert_eq!(transport.requests.lock().unwrap().len(), 1);
+                }
+            }
+        })
+        .await;
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
+async fn cancelled_sensitive_refresh_releases_gate_and_replays_exact_durable_request() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (provider, transport) = gated_provider(false).await;
+            let cancelled = {
+                let provider = provider.clone();
+                tokio::task::spawn_local(
+                    async move { provider.refresh_for_sensitive_action().await },
+                )
+            };
+            wait_for_refresh(&transport).await;
+            assert!(provider.refresh_for_sensitive_action().await.is_err());
+            let pending = provider.state_store.load().await.unwrap().unwrap();
+            assert!(pending.pending_refresh.is_some());
+            cancelled.abort();
+            assert!(cancelled.await.unwrap_err().is_cancelled());
+
+            let retry = {
+                let provider = provider.clone();
+                tokio::task::spawn_local(
+                    async move { provider.refresh_for_sensitive_action().await },
+                )
+            };
+            wait_for_refresh(&transport).await;
+            assert!(provider.refresh_for_sensitive_action().await.is_err());
+            assert_eq!(provider.state_store.load().await.unwrap().unwrap(), pending);
+            {
+                let requests = transport.requests.lock().unwrap();
+                assert_eq!(requests.len(), 2);
+                assert_eq!(
+                    arkret_canonical::canonical_json_bytes(&requests[0]).unwrap(),
+                    arkret_canonical::canonical_json_bytes(&requests[1]).unwrap(),
+                );
+            }
+            transport.release.notify_one();
+            assert_eq!(
+                crate::session::test_timeout(std::time::Duration::from_secs(5), retry)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .unwrap(),
+                state_secret(2),
+            );
+            let durable = provider.state_store.load().await.unwrap().unwrap();
             assert_eq!(durable.grant_ref, grant_ref(2));
             assert!(durable.pending_refresh.is_none());
-            // A late 401 from the old transport rebuilds the committed
-            // successor inside cooldown without issuing another rotation.
-            assert!(provider.refresh_after_unauthorized().await.unwrap());
-            assert_eq!(provider.provide().await.unwrap(), state_secret(2));
-            assert_eq!(transport.requests.lock().unwrap().len(), 1);
-        }
-    }
+        })
+        .await;
 }
 
-#[tokio::test]
-async fn cancelled_sensitive_refresh_releases_gate_and_replays_exact_durable_request() {
-    let (provider, transport) = gated_provider(false).await;
-    let cancelled = {
-        let provider = provider.clone();
-        tokio::spawn(async move { provider.refresh_for_sensitive_action().await })
-    };
-    wait_for_refresh(&transport).await;
-    assert!(provider.refresh_for_sensitive_action().await.is_err());
-    let pending = provider.state_store.load().unwrap().unwrap();
-    assert!(pending.pending_refresh.is_some());
-    cancelled.abort();
-    assert!(cancelled.await.unwrap_err().is_cancelled());
-
-    let retry = {
-        let provider = provider.clone();
-        tokio::spawn(async move { provider.refresh_for_sensitive_action().await })
-    };
-    wait_for_refresh(&transport).await;
-    assert!(provider.refresh_for_sensitive_action().await.is_err());
-    assert_eq!(provider.state_store.load().unwrap().unwrap(), pending);
-    {
-        let requests = transport.requests.lock().unwrap();
-        assert_eq!(requests.len(), 2);
-        assert_eq!(
-            arkret_canonical::canonical_json_bytes(&requests[0]).unwrap(),
-            arkret_canonical::canonical_json_bytes(&requests[1]).unwrap(),
-        );
-    }
-    transport.release.notify_one();
-    assert_eq!(
-        tokio::time::timeout(std::time::Duration::from_secs(5), retry)
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap(),
-        state_secret(2),
-    );
-    let durable = provider.state_store.load().unwrap().unwrap();
-    assert_eq!(durable.grant_ref, grant_ref(2));
-    assert!(durable.pending_refresh.is_none());
-}
-
-#[tokio::test]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
 async fn sensitive_refresh_cannot_overwrite_a_new_durable_login() {
-    let (provider, transport) = gated_provider(false).await;
-    let pending = {
-        let provider = provider.clone();
-        tokio::spawn(async move { provider.refresh_for_sensitive_action().await })
-    };
-    wait_for_refresh(&transport).await;
-    let mut newer = state();
-    newer.grant_ref = grant_ref(99);
-    newer.session_grant =
-        super::super::engine::tests::opaque_secret("new-login", grant_ref(99), newer.expires_at);
-    provider.state_store.save(&newer).await.unwrap();
-    transport.release.notify_one();
-    assert!(matches!(
-        tokio::time::timeout(std::time::Duration::from_secs(5), pending)
-            .await
-            .unwrap()
-            .unwrap(),
-        Err(Error::OwnStationSessionChanged),
-    ));
-    assert_eq!(provider.state_store.load().unwrap().unwrap(), newer);
-    assert_eq!(*provider.factory.calls.lock().unwrap(), 0);
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (provider, transport) = gated_provider(false).await;
+            let pending = {
+                let provider = provider.clone();
+                tokio::task::spawn_local(
+                    async move { provider.refresh_for_sensitive_action().await },
+                )
+            };
+            wait_for_refresh(&transport).await;
+            let mut newer = state();
+            newer.grant_ref = grant_ref(99);
+            newer.session_grant = super::super::engine::tests::opaque_secret(
+                "new-login",
+                grant_ref(99),
+                newer.expires_at,
+            );
+            provider.state_store.save(&newer).await.unwrap();
+            transport.release.notify_one();
+            assert!(matches!(
+                crate::session::test_timeout(std::time::Duration::from_secs(5), pending)
+                    .await
+                    .unwrap()
+                    .unwrap(),
+                Err(Error::OwnStationSessionChanged),
+            ));
+            assert_eq!(provider.state_store.load().await.unwrap().unwrap(), newer);
+            assert_eq!(*provider.factory.calls.lock().unwrap(), 0);
+        })
+        .await;
 }
 
-#[tokio::test]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
 async fn secure_store_restores_and_tracks_rotated_grant() {
     use crate::{MemorySecureKeyStore, SecureSessionGrantStore};
 
@@ -530,6 +561,7 @@ async fn secure_store_restores_and_tracks_rotated_grant() {
         options.clone(),
         store.clone(),
     )
+    .await
     .unwrap();
     assert_eq!(restored.provide().await.unwrap(), state_secret(1));
     assert!(provider.refresh_after_unauthorized().await.unwrap());
@@ -544,11 +576,13 @@ async fn secure_store_restores_and_tracks_rotated_grant() {
         options,
         store,
     )
+    .await
     .unwrap();
     assert_eq!(after_rotation.provide().await.unwrap(), state_secret(2));
 }
 
-#[tokio::test]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
 async fn two_provider_instances_share_one_forced_refresh_exchange() {
     let (first, refresh_calls, _) = provider();
     let second = first.clone();
@@ -570,7 +604,8 @@ async fn two_provider_instances_share_one_forced_refresh_exchange() {
     );
 }
 
-#[tokio::test]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
 async fn late_sibling_unauthorized_rebuilds_after_shared_rotation() {
     let (first, refresh_calls, factory_calls) = provider();
     let second = first.clone();

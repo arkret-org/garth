@@ -364,7 +364,8 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+    #[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
     async fn revision_stale_waits_with_the_exact_checkpoint_and_never_resets_baseline() {
         for failures in [1, 4] {
             let store = crate::MemoryStore::new();
@@ -439,7 +440,8 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+    #[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
     async fn invalid_stale_continuation_never_retries_resets_or_projects() {
         for continuation in [None, Some("ak:cursor:replaced"), Some("not-a-cursor")] {
             let store = crate::MemoryStore::new();
@@ -488,7 +490,8 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+    #[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
     async fn persistent_stream_gap_is_bounded_without_discarding_the_durable_cursor() {
         let store = crate::MemoryStore::new();
         store
@@ -561,7 +564,8 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+    #[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
     async fn demand_replacement_restores_the_cursor_before_wire_validation() {
         for resumed in [false, true] {
             let store = crate::MemoryStore::new();
@@ -613,7 +617,8 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+    #[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
     async fn cursor_expiry_resets_the_baseline_and_resumes_without_reauthentication() {
         let store = crate::MemoryStore::new();
         store
@@ -671,7 +676,8 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+    #[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
     async fn unauthorized_is_not_treated_as_cursor_expiry() {
         let store = crate::MemoryStore::new();
         store
@@ -720,7 +726,8 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+    #[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
     async fn cancellation_before_start_performs_no_network_call() {
         let subscription = AccountSubscription::new(ImmediateExecutor, crate::MemoryStore::new());
         subscription.control().cancel();
@@ -741,7 +748,8 @@ mod tests {
         assert_eq!(transport.calls.load(Ordering::SeqCst), 0);
     }
 
-    #[tokio::test]
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+    #[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
     async fn reset_reconnect_clears_the_durable_cursor() {
         let store = crate::MemoryStore::new();
         store
@@ -772,7 +780,8 @@ mod tests {
         assert!(store.load(scope()).await.unwrap().is_none());
     }
 
-    #[tokio::test]
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+    #[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
     async fn reconnect_does_not_reopen_a_retired_account_demand() {
         struct Retiring<'a>(&'a ScriptedTransport);
         impl AccountBatchProjector for Retiring<'_> {
@@ -803,7 +812,8 @@ mod tests {
         assert_eq!(transport.calls.load(Ordering::SeqCst), 1);
     }
 
-    #[tokio::test]
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+    #[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
     async fn reconnect_before_projection_keeps_the_initial_baseline() {
         let store = crate::MemoryStore::new();
         let subscription = AccountSubscription::new(ImmediateExecutor, store.clone());
@@ -830,7 +840,8 @@ mod tests {
         assert!(store.load(scope()).await.unwrap().is_none());
     }
 
-    #[tokio::test]
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+    #[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
     async fn successful_projection_is_checkpointed_then_cancelled() {
         let store = crate::MemoryStore::new();
         let subscription = AccountSubscription::new(ImmediateExecutor, store.clone());
@@ -859,7 +870,8 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+    #[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
     async fn local_non_send_projector_is_checkpointed_after_projection() {
         let store = crate::MemoryStore::new();
         let subscription = AccountSubscription::new(ImmediateExecutor, store.clone());
@@ -893,7 +905,8 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+    #[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
     async fn failed_projection_never_advances_the_cursor() {
         let store = crate::MemoryStore::new();
         store
