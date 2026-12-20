@@ -59,10 +59,10 @@ pub fn event(seed: u8, kind: EventKind, payload: Value) -> Event {
         domain: Some("arkret-event-v1".into()),
         audience: None,
         proof_purpose: None,
-        signature: None,
-        jws: Some(arkret_wire::test_support::structural_only_detached_jws(
+        signature: Some(arkret_wire::test_support::structural_only_event_signature(
             &digest,
         )),
+        jws: None,
     });
     event
 }

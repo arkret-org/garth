@@ -96,6 +96,33 @@ fn readable_membership_compensation_verifies_original_device_or_station() {
             serde_json::to_value(SignerKeyResolutionWire::try_from(&resolution).unwrap()).unwrap(),
             response
         );
+        // The Event ID excludes the proof. A matching commit and signer
+        // projection must never substitute for the executor's signature.
+        let mut forged = original.full.clone();
+        let proof = forged.event.producer_proof.as_mut().unwrap();
+        let mut signature =
+            arkret_canonical::base64url_decode(proof.ed25519_signature().unwrap()).unwrap();
+        signature[0] ^= 1;
+        proof.signature = Some(arkret_canonical::base64url_encode(signature));
+        let forged_row = CommittedEventView::Full(forged);
+        let forged = prepare_original(&forged_row, OriginalSource::Ordinary)
+            .unwrap()
+            .unwrap();
+        assert!(
+            verify_original_signer(&forged, &resolution).is_err(),
+            "{sender}"
+        );
+
+        if sender == "account_device" {
+            let mut changed = response.clone();
+            changed["endpoint_bundle_id"] =
+                serde_json::json!(format!("ak:endpoint_bundle:sha256:{}", "01".repeat(32)));
+            let changed = serde_json::from_value::<SignerKeyResolutionWire>(changed)
+                .unwrap()
+                .bind(selector.clone())
+                .unwrap();
+            assert!(verify_original_signer(&original, &changed).is_err());
+        }
         for (field, replacement) in [
             ("accepted_at", serde_json::json!("2020-01-01T00:00:00.000Z")),
             (
