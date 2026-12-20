@@ -3361,10 +3361,7 @@ async fn signed_current_cuts_preserve_commit_coordinates_across_actual_installat
         replica.head(&stream).is_none(),
         "current cuts never install replay predecessors"
     );
-    assert_eq!(
-        staging.snapshot().unwrap().visible_stream_heads.len(),
-        2
-    );
+    assert_eq!(staging.snapshot().unwrap().visible_stream_heads.len(), 2);
     assert_eq!(projection.tail(&stream), Some(9));
 }
 

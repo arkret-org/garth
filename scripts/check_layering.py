@@ -47,7 +47,7 @@ def check_host(host):
         r"(?:\.|::)\s*sidecar_(?:get|list|page|ensure)\s*\("
         r"|\bfn\s+(?:submit_frozen_sidecar_ensure|interleave_private_timeline_rows|"
         r"build_solo_begin_operation|sidecar_repair_plan|solo_history|after_parents|accept_control|accept_response|sidecar_plaintext_message_intent)\s*\("
-        r"|\b(?:SidecarSoloBeginPayload|event_spec\s*::\s*SidecarSoloBegin|enum\s+SidecarRepairPlan)\b"
+        r"|\b(?:SidecarSoloBeginPayload|event_spec\s*::\s*(?:SidecarSoloBegin|SidecarContextAttach)|enum\s+SidecarRepairPlan)\b"
         r"|\bstruct\s+(?:PrivateSendAccess|PendingSidecarSubmission)\b"
         r"|\bcompletion_requested\s*[:=]"
     )
@@ -58,9 +58,13 @@ def check_host(host):
         if (path.relative_to(host).as_posix() != "src/bin/inkson-wire/operation_fixture.rs"
                 and re.search(r"\b(?:event_spec\s*::\s*AgentParticipationSet|AgentParticipationSetPayload)\b", code)):
             raise SystemExit(f"host constructs private Agent participation: {path.relative_to(host).as_posix()}")
+        if (path.relative_to(host).as_posix() != "src/bin/inkson-wire/operation_fixture.rs"
+                and re.search(r"\bbuild_agent_(?:pause|resume|deactivate)_intent\b", code)):
+            raise SystemExit(f"host constructs Agent lifecycle transition: {path.relative_to(host).as_posix()}")
         if agent_query.search(code):
             raise SystemExit(f"host bypasses the owned Agent query: {path.relative_to(host).as_posix()}")
     checks = {
+        "src/app/bootstrap.rs": r"\.\s*accepted_count\b",
         "src/call_media_lease.rs": r"\bstatic\s+(?:mut\s+)?LIVE\b|\bstruct\s+LiveLease\b",
         "src/runtime/session.rs": r"\bstruct\s+SessionCoordinatorState\b|\bfn\s+(?:invalidate_if_generation|refresh)\s*\(",
         "src/transport/media.rs": r"\bfn\s+(?:capture_key|active_capture_segments|capture_segment_is_stopped|call_capture_source)\s*\(",
@@ -80,7 +84,9 @@ def check_host(host):
     }
     checks["src/views/agents/model.rs"] = r"\bfn\s+(?:requested_scope_for_presets|service_actions_for_presets|content_actions_for_presets)\b"
     checks["src/views/agents/admin/model.rs"] = r"\bfn\s+requested_scope_matches_\w+|\.requested_scope\b"
-    for module in ("admin.rs", "admin/controller.rs", "admin/key_auth.rs", "admin/confirmation.rs"):
+    for module in ("admin.rs", "admin/controller.rs", "admin/key_auth.rs", "admin/confirmation.rs",
+                   "admin/controller/refresh_agents.rs", "admin/controller/reconcile_completed_provision.rs",
+                   "admin/sessions.rs", "admin/runtime_keys.rs"):
         checks["src/views/agents/" + module] = (
             r"\b(?:build_agent_key_(?:authorize|revoke)_intent|verify_agent_runtime_key_claim|EndpointCapabilityCandidateProof|issuer_signing_input)\b"
             r"|\b(?:AgentKeyAuthorizePayload|AgentKeyRevokePayload|EndpointAgentCandidate|AgentKeySupersession)\s*\{"
@@ -102,11 +108,14 @@ def check_host(host):
             "permitted_tracks(",
         ),
         "src/event_submit.rs": "garth::event_authoring::EventAuthoringSession",
+        "src/event_submit/ensure_device_authoring_fence.rs": "garth::sidecar_solo::retained_transition(",
+        "src/app/bootstrap.rs": "garth::mls::key_package::accepted_key_package_refs(",
+        "src/views/chat/right_panel.rs": "garth::sidecar_founding::context_attachment(",
         "src/mls/runtime/artifact_consumer.rs": "garth::mls::checkpoint_port::install_checkpoint",
         "src/realm_events_engine.rs": "garth::current_ingest::",
         "src/state/realm_membership.rs": "garth::mls::membership::admission_joined_members",
         "src/identity/agent_participation.rs": "garth::agent_participation::get(",
-        "src/transport/account.rs": "garth::agent_participation::apply(",
+        "src/transport/account/conversations.rs": "garth::agent_participation::apply(",
         "src/sidecar_fold.rs": "garth::sidecar_exchange::rebuild(",
         "src/state/sidecar_commits.rs": "garth::sidecar_exchange::history_prefix(",
         "src/realm_events_engine/own_live.rs": "garth::sidecar_query::project_directory(",
@@ -121,12 +130,17 @@ def check_host(host):
         ),
         "src/views/agents/model.rs": "garth::agent_scope::",
         "src/views/agents/admin/model.rs": "garth::agent_runtime::runtime_scope(",
-        "src/views/agents/admin.rs": ("garth::agent_runtime::", "verify_imported_agent_claim("),
+        "src/views/agents/admin/runtime_keys.rs": "verify_imported_agent_claim(",
         "src/views/agents/admin/controller.rs": (
-            "garth::agent_runtime::owned_agents(",
             "garth::agent_runtime::controller_view(",
-            "garth::agent_runtime::refresh_reviewed_state(",
             "garth::agent_runtime::ReviewedRuntimeKey",
+        ),
+        "src/views/agents/admin/controller/refresh_agents.rs": (
+            "garth::agent_runtime::owned_agents(",
+            "garth::agent_runtime::prepare_lifecycle_change(",
+        ),
+        "src/views/agents/admin/controller/reconcile_completed_provision.rs": (
+            "garth::agent_runtime::refresh_reviewed_state(",
             ".proof_for_issuance(",
             "reviewed.finish(",
             "garth::agent_runtime::revoke_runtime_key(",

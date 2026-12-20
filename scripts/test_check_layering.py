@@ -69,6 +69,7 @@ class LayeringTests(unittest.TestCase):
             "Client::sidecar_page(&http, None, query)",
             "http.sidecar_ensure(&request)",
             "fn sidecar_repair_plan() {}",
+            "TypedEventDraft::<event_spec::SidecarContextAttach>::new(",
             "enum SidecarRepairPlan {}",
             "event_spec :: SidecarSoloBegin",
             "let replay = SidecarSoloBeginPayload { expected_audience_revision: 3 };",
@@ -97,6 +98,25 @@ class LayeringTests(unittest.TestCase):
             with self.subTest(source=source), patch.object(Path, "rglob", return_value=[path]), \
                     patch.object(Path, "read_text", return_value=source):
                 with self.assertRaisesRegex(SystemExit, "host bypasses the owned Agent query"):
+                    check_host(host)
+
+    def test_inventory_cannot_infer_acceptance_from_count_in_host(self):
+        def read(path, **kwargs):
+            if path.as_posix().endswith("/app/bootstrap.rs"):
+                return "if receipt.accepted_count as usize == records.len() { publish(); }"
+            return ""
+
+        with patch.object(Path, "read_text", new=read):
+            with self.assertRaisesRegex(SystemExit, "host layering regression: src/app/bootstrap.rs"):
+                check_host(Path("inkson"))
+
+    def test_lifecycle_builders_cannot_move_into_another_host_module(self):
+        host = Path("inkson")
+        for action in ("pause", "resume", "deactivate"):
+            source = f"use arkret_event_draft::build_agent_{action}_intent;"
+            with self.subTest(action=action), patch.object(Path, "rglob", return_value=[host / "src/helper.rs"]), \
+                    patch.object(Path, "read_text", return_value=source):
+                with self.assertRaisesRegex(SystemExit, "host constructs Agent lifecycle transition"):
                     check_host(host)
 
     def test_participation_writes_belong_to_the_engine(self):
