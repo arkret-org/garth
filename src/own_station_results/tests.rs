@@ -10,6 +10,29 @@ use arkret_http_client::own_station_results::{OwnStationSessionSnapshot, OwnStat
 use super::*;
 
 #[test]
+fn attachment_reader_rejects_same_principal_at_another_station_and_agent_control_originals() {
+    use arkret_wire::EventKind;
+    let (reader, server, requests) = observed_client(vec![]);
+    let session = reader.session().unwrap();
+    let account = session.account_id();
+    let foreign = arkret_wire::AccountId::new(
+        account.principal_id.clone(),
+        arkret_wire::DidCoreId::new("ak:did_core:web:other.example").unwrap(),
+    );
+    for kind in [EventKind::MessageCreate, EventKind::MessageRevise] {
+        check_attachment_reader(session, session, account, &kind).unwrap();
+        assert!(matches!(
+            check_attachment_reader(session, session, &foreign, &kind),
+            Err(Error::OwnStationSessionChanged)
+        ));
+    }
+    let (genesis, ..) = native_self_genesis_fixture("alice");
+    assert!(check_attachment_reader(session, session, account, &genesis.kind).is_err());
+    server.join().unwrap();
+    assert!(requests.lock().unwrap().is_empty());
+}
+
+#[test]
 fn call_create_requires_exact_scope_stream_and_original() {
     let fixture =
         arkret_schema_conformance::spec_json_artifact("fixtures/call-current-fixture.json")
@@ -908,13 +931,40 @@ async fn own_station_full_producer_actual_signature_and_exact_historical_query()
             "failed proof must not publish a head"
         );
         server.join().unwrap();
+        if valid_key {
+            let (source, server) = self::client(bodies.clone());
+            let original = read_window_dependency_by_event_id(&source, &event.event_id)
+                .await
+                .unwrap();
+            assert!(
+                original
+                    .into_attachment_message(
+                        &source,
+                        source.session().unwrap().account_id(),
+                        &arkret_wire::ScopeRef::RealmGenesis,
+                    )
+                    .is_err()
+            );
+            server.join().unwrap();
+        }
         let (source, server) = self::client(bodies);
         let dependency = read_window_dependency_by_event_id(&source, &event.event_id).await;
         assert_eq!(dependency.is_ok(), valid_key);
         if let Ok(dependency) = dependency {
             assert_eq!(dependency.full().unwrap().event, event);
             assert_eq!(dependency.full().unwrap().commit, accepted);
+            let account = source.session().unwrap().account_id();
             assert_eq!(dependency.session().unwrap(), source.session().unwrap());
+            let message = dependency
+                .into_attachment_message(&source, account, &event.scope_ref)
+                .unwrap();
+            assert_eq!(message.full(&source, account).unwrap().event, event);
+            let (reopened, reopened_server) = self::client(vec![]);
+            assert!(matches!(
+                message.full(&reopened, account),
+                Err(Error::OwnStationSessionChanged)
+            ));
+            reopened_server.join().unwrap();
         }
         server.join().unwrap();
     }

@@ -181,6 +181,46 @@ pub async fn read_window_dependency_by_event_id(
     Ok(OwnStationWindowDependency { response })
 }
 
+/// A live, verified message selected for a particular reader and conversation.
+/// Construction requires the original signed Event and its committed row.
+pub struct OwnStationAttachmentMessage(OwnStationWindowDependency);
+
+impl OwnStationAttachmentMessage {
+    /// Check the session before key access and again before releasing plaintext.
+    pub fn full(
+        &self,
+        source: &OwnStationStateClient,
+        account: &arkret_wire::AccountId,
+    ) -> Result<&arkret_wire::CommittedEventFullView> {
+        let full = self.0.full()?;
+        check_attachment_reader(
+            source.session()?,
+            self.0.session()?,
+            account,
+            &full.event.kind,
+        )?;
+        Ok(full)
+    }
+}
+
+fn check_attachment_reader(
+    reader: &OwnStationSessionSnapshot,
+    original: &OwnStationSessionSnapshot,
+    account: &arkret_wire::AccountId,
+    kind: &arkret_wire::EventKind,
+) -> Result<()> {
+    if reader.account_id() != account || reader != original {
+        return Err(Error::OwnStationSessionChanged);
+    }
+    if !matches!(
+        kind,
+        arkret_wire::EventKind::MessageCreate | arkret_wire::EventKind::MessageRevise
+    ) {
+        return Err(protocol("attachment source is not a message original"));
+    }
+    Ok(())
+}
+
 impl OwnStationWindowDependency {
     pub fn full(&self) -> Result<&arkret_wire::CommittedEventFullView> {
         match self.response.value()? {
@@ -193,6 +233,20 @@ impl OwnStationWindowDependency {
     pub fn session(&self) -> Result<&OwnStationSessionSnapshot> {
         self.response.value()?;
         Ok(self.response.session())
+    }
+
+    /// A controller's access to an Agent control record grants no Blob read.
+    pub fn into_attachment_message(
+        self,
+        source: &OwnStationStateClient,
+        account: &arkret_wire::AccountId,
+        scope: &arkret_wire::ScopeRef,
+    ) -> Result<OwnStationAttachmentMessage> {
+        let message = OwnStationAttachmentMessage(self);
+        if &message.full(source, account)?.event.scope_ref != scope {
+            return Err(protocol("attachment original scope differs"));
+        }
+        Ok(message)
     }
 
     pub(crate) fn encoded_len(&self) -> Result<usize> {
