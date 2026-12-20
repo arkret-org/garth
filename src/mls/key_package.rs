@@ -6,8 +6,13 @@
 //! deficit that record implies. The maintenance thresholds themselves are the
 //! SDK's, so every client replenishes on the same rule.
 
+use std::collections::BTreeSet;
+
 use arkret_canonical::Timestamp;
-use arkret_models_crypto::{LocalMlsKeyPackageInventory, MlsEndpointIdentity};
+use arkret_models_crypto::{
+    KeyPackagesUploadResponseBody, LocalMlsKeyPackageInventory, MlsEndpointIdentity,
+    MlsKeyPackageRecord,
+};
 use arkret_wire::{AccountId, DeviceId};
 use zeroize::Zeroizing;
 
@@ -111,6 +116,49 @@ impl<S: SecureKeyStore> MlsKeyPackageInventoryStore<S> {
     }
 }
 
+/// Bind an upload receipt to the ordered batch before updating either host's
+/// inventory. A count alone identifies the accepted records only for all or none.
+pub fn accepted_key_package_refs(
+    records: &[MlsKeyPackageRecord],
+    receipt: &KeyPackagesUploadResponseBody,
+) -> Result<BTreeSet<String>> {
+    match_upload_refs(
+        records.iter().map(|record| record.keypackage_ref.as_str()),
+        receipt,
+    )
+}
+
+fn match_upload_refs<'a>(
+    submitted: impl ExactSizeIterator<Item = &'a str>,
+    receipt: &KeyPackagesUploadResponseBody,
+) -> Result<BTreeSet<String>> {
+    let count = receipt.accepted_count as usize;
+    let total = submitted.len();
+    let invalid = || Error::Protocol("KeyPackage receipt does not match upload batch".to_owned());
+    if total == 0 || count > total || (count == total && !receipt.rejections.is_empty()) {
+        return Err(invalid());
+    }
+    let mut seen = BTreeSet::new();
+    let mut accepted = BTreeSet::new();
+    let mut explicit = receipt.keypackage_refs.iter().peekable();
+    for reference in submitted {
+        if !seen.insert(reference) {
+            return Err(invalid());
+        }
+        if explicit
+            .next_if(|next| next.as_str() == reference)
+            .is_some()
+            || (receipt.keypackage_refs.is_empty() && count == total)
+        {
+            accepted.insert(reference.to_owned());
+        }
+    }
+    if explicit.next().is_some() || accepted.len() != count {
+        return Err(invalid());
+    }
+    Ok(accepted)
+}
+
 /// How many fresh single-use KeyPackages this endpoint should publish now.
 pub fn key_package_deficit(
     inventory: &LocalMlsKeyPackageInventory,
@@ -130,6 +178,50 @@ mod tests {
     use super::*;
     use crate::test_fixtures::{at, device_id};
     use crate::{MemorySecureKeyStore, SecureKeyStoreResult};
+
+    fn receipt(count: u32, refs: &[&str]) -> KeyPackagesUploadResponseBody {
+        KeyPackagesUploadResponseBody {
+            accepted_count: count,
+            rejections: Default::default(),
+            keypackage_refs: refs.iter().map(|r| (*r).to_owned()).collect(),
+        }
+    }
+
+    #[test]
+    fn upload_receipt_can_identify_all_none_or_an_ordered_subset() {
+        let batch = ["a", "b", "c"];
+        for refs in [&[][..], &batch[..]] {
+            assert_eq!(
+                match_upload_refs(batch.into_iter(), &receipt(3, refs)).unwrap(),
+                batch.map(String::from).into()
+            );
+        }
+        assert!(
+            match_upload_refs(batch.into_iter(), &receipt(0, &[]))
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            match_upload_refs(batch.into_iter(), &receipt(2, &["a", "c"])).unwrap(),
+            ["a", "c"].map(String::from).into()
+        );
+    }
+
+    #[test]
+    fn ambiguous_or_cross_batch_receipts_cannot_clear_pending_uploads() {
+        for response in [
+            receipt(1, &[]),
+            receipt(4, &[]),
+            receipt(3, &["a", "b", "other"]),
+            receipt(2, &["c", "a"]),
+            receipt(2, &["a", "a"]),
+            receipt(1, &["a", "b"]),
+            receipt(0, &["b"]),
+        ] {
+            assert!(match_upload_refs(["a", "b", "c"].into_iter(), &response).is_err());
+        }
+        assert!(match_upload_refs(["a", "a"].into_iter(), &receipt(2, &[])).is_err());
+    }
 
     fn account_id() -> AccountId {
         AccountId::new(
