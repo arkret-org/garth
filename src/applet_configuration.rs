@@ -40,6 +40,14 @@ impl ConfigurationRecord {
         Ok(record)
     }
 
+    /// A cold recovery can deliver the same approval as a configure retry.
+    pub fn accepts_approval(command: AppletConfigurationCommand) -> bool {
+        matches!(
+            command,
+            AppletConfigurationCommand::Configure | AppletConfigurationCommand::Recover
+        )
+    }
+
     fn command(
         &self,
         command: AppletConfigurationCommand,
@@ -53,7 +61,7 @@ impl ConfigurationRecord {
         }
         let mut request = self.request(command);
         if !signatures.trim().is_empty() {
-            if command != AppletConfigurationCommand::Configure {
+            if !Self::accepts_approval(command) {
                 return Err(Error::Protocol("unexpected approval signatures".into()));
             }
             self.approval_material()?;
@@ -443,6 +451,10 @@ mod tests {
             AppletConfigurationCommand::Cancel,
             AppletConfigurationCommand::Configure,
         ] {
+            assert_eq!(
+                ConfigurationRecord::accepts_approval(command),
+                command != AppletConfigurationCommand::Cancel
+            );
             assert!(record.command(command, "[]").is_err());
             assert!(record.command(command, "").is_ok());
         }
