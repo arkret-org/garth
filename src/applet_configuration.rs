@@ -254,42 +254,40 @@ pub fn retain(
             "Applet intent changed before result persistence".into(),
         ));
     }
-    if !saved.pending() {
-        return Ok(saved.clone());
-    }
-    if let Some(previous) = &saved.outcome
-        && next
-            .outcome
-            .as_ref()
-            .is_some_and(|outcome| outcome.intent_digest != previous.intent_digest)
-    {
-        return Err(Error::Storage(
-            "Applet execution intent changed across retries".into(),
-        ));
-    }
-
-    if let (Some(old), Some(new)) = (&saved.outcome, &next.outcome)
-        && old.admission_status == Status::Pending
-        && next.pending()
-    {
-        if new.admission_status == Status::NotStarted || new.source_response_body.is_none() {
-            return Ok(saved.clone());
+    if let (Some(old), Some(new)) = (&saved.outcome, &next.outcome) {
+        if old.intent_digest != new.intent_digest {
+            return Err(Error::Storage(
+                "Applet execution intent changed across retries".into(),
+            ));
         }
-        if let Some(event) = old
+        let frozen = old
             .source_response_body
             .as_ref()
-            .and_then(|s| s.create_event.as_ref())
-            && new
-                .source_response_body
-                .as_ref()
-                .and_then(|s| s.create_event.as_ref())
-                .map(|e| &e.event_id)
-                != Some(&event.event_id)
+            .and_then(|s| s.create_event.as_deref());
+        let incoming = new
+            .source_response_body
+            .as_ref()
+            .and_then(|s| s.create_event.as_deref());
+        // An Event ID excludes its producer proof. Compare the complete original
+        // even on the transition to a terminal result.
+        if let (Some(frozen), Some(incoming)) = (frozen, incoming)
+            && frozen != incoming
         {
             return Err(Error::Storage(
                 "Applet candidate changed across retries".into(),
             ));
         }
+        if old.admission_status == Status::Pending
+            && next.pending()
+            && (new.admission_status == Status::NotStarted
+                || new.source_response_body.is_none()
+                || (frozen.is_some() && incoming.is_none()))
+        {
+            return Ok(saved.clone());
+        }
+    }
+    if !saved.pending() {
+        return Ok(saved.clone());
     }
     *saved = next.clone();
     Ok(next)
@@ -521,6 +519,68 @@ mod tests {
         response.admission_status = Status::Pending;
         assert!(!retain(&mut rows, &record, response).unwrap().pending());
         assert!(pending_for(&rows, &record.authority).unwrap().is_empty());
+    }
+
+    #[test]
+    fn same_candidate_id_cannot_replace_the_original_proof_on_acceptance() {
+        let mut rows = Vec::new();
+        let record = freeze(&mut rows, original()).unwrap();
+        let fixture = arkret_schema_conformance::spec_json_artifact(
+            "fixtures/mls-roster-authority-fixture.json",
+        )
+        .unwrap();
+        // Only the persistence boundary is exercised here. Use a signed Event
+        // so that changing the proof alone leaves the Event ID intact.
+        let event: arkret_wire::Event =
+            serde_json::from_value(fixture["reserved_member_event"].clone()).unwrap();
+        let digest: arkret_wire::Hash = format!("sha256:{}", "1".repeat(64)).parse().unwrap();
+        let mut response = AppletConfigurationResponseBody {
+            request_id: record.intent.request_id.clone(),
+            intent_digest: digest.clone(),
+            admission_status: Status::Pending,
+            source_response_body: Some(
+                arkret_models_applet::AppletConfigurationExecutionResponseBody {
+                    request_id: record.intent.request_id.clone(),
+                    service_id: record.intent.service_id.clone(),
+                    intent_digest: digest,
+                    evaluated_at: event.created_at,
+                    actor_id: None,
+                    creation_refs: None,
+                    status: arkret_models_applet::AppletConfigurationExecutionStatus::Candidate,
+                    proof: arkret_models_applet::AppletConfigurationSignature {
+                        verification_method: event
+                            .producer_proof
+                            .as_ref()
+                            .unwrap()
+                            .verification_method
+                            .clone(),
+                        signature: "A".repeat(86),
+                    },
+                    create_event: Some(Box::new(event)),
+                },
+            ),
+        };
+        retain(&mut rows, &record, response.clone()).unwrap();
+        let frozen = serde_json::to_vec(&rows).unwrap();
+        let mut changed = response.clone();
+        changed
+            .source_response_body
+            .as_mut()
+            .unwrap()
+            .create_event
+            .as_mut()
+            .unwrap()
+            .producer_proof = None;
+        for status in [Status::Pending, Status::Accepted] {
+            changed.admission_status = status;
+            assert!(retain(&mut rows, &record, changed.clone()).is_err());
+            assert_eq!(serde_json::to_vec(&rows).unwrap(), frozen);
+        }
+        response.admission_status = Status::Accepted;
+        retain(&mut rows, &record, response.clone()).unwrap();
+        let accepted = serde_json::to_vec(&rows).unwrap();
+        retain(&mut rows, &record, response).unwrap();
+        assert_eq!(serde_json::to_vec(&rows).unwrap(), accepted);
     }
 
     #[test]
