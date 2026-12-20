@@ -331,7 +331,7 @@ async fn verify_installation_add_origins(
                     && proposal.sender_leaf.actor_id == *sender_actor_id
                     && after.actor_id == claim_attestation.actor_id
                     && after.signature_key == claim_attestation.leaf_signature_key_base64url
-                    && after.endpoint_auth_bundle_id == claim_attestation.endpoint_auth_bundle_id
+                    && after.endpoint_bundle_id == claim_attestation.endpoint_bundle_id
                     && arkret_canonical::base64url_encode(&proposal.proposal_wire)
                         == proposal_wire_base64url.as_str()
                     && original.commit.committed_at == *committed_at

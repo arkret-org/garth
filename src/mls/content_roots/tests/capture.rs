@@ -88,7 +88,8 @@ async fn owner_recovers_signed_recording_and_transcript_after_agent_and_owner_ro
             authority_commit_id: StreamCommitId::from_digest([7; 32]),
             secret_storage: BackupActiveSeriesPointer::Active {
                 active_series_id: owner.series_id.clone(),
-                series_pointer_version: 1,
+                series_pointer_revision: 1,
+                series_tail_mutation_revision: 0,
             },
         };
         let recipient =
@@ -171,7 +172,8 @@ async fn owner_recovers_signed_recording_and_transcript_after_agent_and_owner_ro
         .unwrap();
         current.secret_storage = BackupActiveSeriesPointer::Active {
             active_series_id: series.clone(),
-            series_pointer_version: 2,
+            series_pointer_revision: 2,
+            series_tail_mutation_revision: 0,
         };
         let mut policy = prepared.recovery_policy_ref;
         policy.policy_revision += 1;

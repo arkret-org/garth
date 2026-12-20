@@ -162,10 +162,10 @@ fn accepted_commit_in(realm: RealmId, added: &[u8]) -> Event {
 fn claim_record() -> KeyPackageClaimRecord {
     KeyPackageClaimRecord {
         claim_attestation: arkret_wire::KeyPackageClaimAttestation {
-            endpoint_auth_bundle_id: Some(
+            endpoint_bundle_id: Some(
                 crate::test_fixtures::anchor()
                     .endpoint_auth_bundle
-                    .endpoint_auth_bundle_id
+                    .endpoint_bundle_id
                     .clone(),
             ),
             leaf_allocation_digest: None,
@@ -255,7 +255,7 @@ fn bind_test_attestation(outcome: &mut KeyPackagesClaimResponseBody) {
         attestation.actor_id = record.actor_id.clone();
         attestation.claim_authority_ref = receipt.claim_authority_ref.clone();
         if matches!(attestation.actor_id, ActorId::Realm { .. }) {
-            attestation.endpoint_auth_bundle_id = None;
+            attestation.endpoint_bundle_id = None;
         }
     }
     receipt.claims_digest =

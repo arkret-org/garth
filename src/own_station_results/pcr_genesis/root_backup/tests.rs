@@ -160,7 +160,7 @@ fn business_original(
     previous: Option<&CommittedEventFullView>,
 ) -> CommittedEventFullView {
     let fact = arkret_models_kernel::authority_commit::AccountDeviceHistoricalSignerFact {
-        endpoint_auth_bundle_id: f.endpoint_auth_bundle.endpoint_auth_bundle_id.clone(),
+        endpoint_bundle_id: f.endpoint_auth_bundle.endpoint_bundle_id.clone(),
         event_id: event.event_id.clone(),
         actor: event.actor_id.clone(),
         device_id: f.device_id.clone(),
@@ -320,7 +320,7 @@ async fn mnemonic_root_import_checks_original_signers_and_keeps_only_selected_hi
         .unwrap();
         use arkret_signatures::endpoint_auth::candidate::EndpointCapabilityProposal;
         use arkret_signatures::endpoint_auth::sign_endpoint_input;
-        let anchor = authorize.account_generation_cert.take().unwrap();
+        let anchor = authorize.account_generation_certificate.take().unwrap();
         let proposal = EndpointCapabilityProposal {
             account_id: f.account.clone(),
             device_generation: anchor.device_generation,
@@ -335,6 +335,7 @@ async fn mnemonic_root_import_checks_original_signers_and_keeps_only_selected_hi
                 hpke_key: anchor.anchor_hpke_key.clone(),
                 algorithms: anchor.anchor_algorithms.clone(),
             },
+            candidate_issued_at: authorize.not_before,
             not_before: authorize.not_before,
             expires_at: authorize.not_before + jiff::SignedDuration::from_hours(24),
         };
@@ -349,7 +350,7 @@ async fn mnemonic_root_import_checks_original_signers_and_keeps_only_selected_hi
             .issuer_signing_input(&proposal, proposal.not_before)
             .unwrap();
         authorize.expires_at = Some(proposal.expires_at);
-        authorize.endpoint_capability_cert = Some(
+        authorize.endpoint_capability_certificate = Some(
             proof
                 .finish(
                     &proposal,
@@ -705,7 +706,7 @@ async fn mnemonic_root_import_checks_original_signers_and_keeps_only_selected_hi
                     [72; 32],
                 ))
                 .unwrap(),
-                operation: arkret_wire::ServiceOperationId::SELF_KEYS_BACKUPS_COMMAND_UNLOCK_V1
+                operation: arkret_wire::ServiceOperationId::SELF_KEYS_BACKUP_COMMAND_UNLOCK_V1
                     .into(),
                 account_id: f.account.clone(),
                 requesting_device_id: current.clone(),

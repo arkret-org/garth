@@ -106,6 +106,13 @@ pub(super) fn prepare_original(
         return Ok(None);
     };
     let event = &full.event;
+    let payload_value = serde_json::Value::Object(event.payload.clone().into_iter().collect());
+    if event
+        .kind
+        .requires_authority_signature(&payload_value, None)
+    {
+        validate_high_sensitivity_commit_signature_shape(&full.commit)?;
+    }
     let suite = event
         .event_id
         .event_digest()
@@ -245,7 +252,7 @@ pub(super) fn verify_original_signer(
         let (fact, basis, encoded) = match (resolution, &original.selector) {
             (
                 SignerKeyResolution::CompensationDeviceResolved {
-                    endpoint_auth_bundle_id,
+                    endpoint_bundle_id,
                     key,
                     accepted_at,
                     compensation_basis_digest,
@@ -262,7 +269,7 @@ pub(super) fn verify_original_signer(
                 },
             ) => (
                 CompensationExecutorSignerFact::AccountDevice(AccountDeviceHistoricalSignerFact {
-                    endpoint_auth_bundle_id: endpoint_auth_bundle_id.clone(),
+                    endpoint_bundle_id: endpoint_bundle_id.clone(),
                     event_id: event.event_id.clone(),
                     actor: actor.clone(),
                     device_id: device_id.clone(),
@@ -388,7 +395,7 @@ pub(super) fn verify_original_signer(
             }
             SignerKeyQuerySelector::HistoricalEvent { .. } => {
                 let SignerKeyResolution::HistoricalResolved {
-                    endpoint_auth_bundle_id,
+                    endpoint_bundle_id,
                     key,
                     accepted_at,
                     ..
@@ -442,7 +449,7 @@ pub(super) fn verify_original_signer(
                     )
                 }) {
                     let fact = AccountDeviceHistoricalSignerFact {
-                        endpoint_auth_bundle_id: endpoint_auth_bundle_id.clone(),
+                        endpoint_bundle_id: endpoint_bundle_id.clone(),
                         event_id: event.event_id.clone(),
                         actor: event.actual_signer().clone(),
                         device_id: human.device_id.clone(),
@@ -513,12 +520,12 @@ pub(super) fn historical_pins(
     resolution: &SignerKeyResolution,
     entries: &[arkret_wire::EndpointAuthBundleEntry],
 ) -> Result<arkret_wire::EndpointAuthPins> {
-    let Some(id) = resolution.endpoint_auth_bundle_id() else {
+    let Some(id) = resolution.endpoint_bundle_id() else {
         return Ok(arkret_wire::EndpointAuthPins::default());
     };
     let entry = entries
         .iter()
-        .find(|entry| &entry.endpoint_auth_bundle_id == id)
+        .find(|entry| &entry.endpoint_bundle_id == id)
         .ok_or_else(|| protocol("historical endpoint authorization is missing"))?;
     client.retained_pins(&entry.bundle.account_id)
 }
@@ -733,4 +740,48 @@ pub(super) async fn verify_prepared_originals(
     }
     client.check_read_source()?;
     Ok(signers)
+}
+
+fn validate_high_sensitivity_commit_signature_shape(
+    commit: &arkret_wire::StreamCommit,
+) -> Result<()> {
+    if !arkret_canonical::serde_helpers::signature_64::valid(commit.signature.signature.as_str()) {
+        return Err(protocol(
+            "high-sensitivity StreamCommit lacks a canonical 64-byte G authority signature",
+        ));
+    }
+    let did =
+        arkret_identity::verification_method_did(commit.signature.verification_method.as_str())
+            .map_err(|error| protocol(&error.to_string()))?;
+    arkret_wire::project_did_to_core_id(&did).map_err(|error| protocol(&error.to_string()))?;
+    Ok(())
+}
+
+/// Verify the governing Station G's original `StreamCommit` signature whenever
+/// the disclosed Event is in the registered high-sensitivity closure table.
+pub fn verify_high_sensitivity_commit_authority(
+    full: &arkret_wire::CommittedEventFullView,
+    previous_covered_revision: Option<u64>,
+    bundle: &arkret_wire::RealmAuthorityBundle,
+    freshness: &arkret_identity::RealmAuthorityFreshness,
+    keys: &dyn arkret_identity::RealmAuthorityKeyDirectory,
+) -> Result<bool> {
+    full.commit
+        .validate_content_address()
+        .map_err(|error| protocol(&error.to_string()))?;
+    let payload_value = serde_json::Value::Object(full.event.payload.clone().into_iter().collect());
+    if !full
+        .event
+        .kind
+        .requires_authority_signature(&payload_value, previous_covered_revision)
+    {
+        return Ok(false);
+    }
+    validate_high_sensitivity_commit_signature_shape(&full.commit)?;
+    let verified = arkret_identity::verify_realm_authority_bundle(bundle, freshness, keys)
+        .map_err(|error| protocol(&error.to_string()))?;
+    verified
+        .verify_committed_item(full, keys)
+        .map_err(|error| protocol(&error.to_string()))?;
+    Ok(true)
 }

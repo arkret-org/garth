@@ -291,7 +291,7 @@ mod tests {
                 "upserts": [],
                 "removals": [{
                     "account_data_key": "ak.account.invite_delivery",
-                    "revision": revision,
+                    "revision": revision.to_string(),
                     "updated_at": "2026-09-20T01:00:00.000Z"
                 }]
             })
@@ -299,7 +299,7 @@ mod tests {
             json!({
                 "upserts": [{
                     "account_data_key": "ak.account.invite_delivery",
-                    "revision": revision,
+                    "revision": revision.to_string(),
                     "content": {"revision": revision},
                     "updated_at": "2026-09-20T01:00:00.000Z"
                 }],

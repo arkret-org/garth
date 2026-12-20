@@ -308,8 +308,8 @@ mod station_replica;
 use station_replica::*;
 
 mod originals;
-pub use originals::verify_pairing_original;
 use originals::*;
+pub use originals::{verify_high_sensitivity_commit_authority, verify_pairing_original};
 
 /// One original Event from a real Device's accepted Station and current host
 /// context. Its producer key is resolved through the same historical verifier

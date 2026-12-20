@@ -157,24 +157,16 @@ impl Error {
         let Self::Api { error, .. } = self else {
             return false;
         };
-        use arkret_wire::{ErrorCode, ReasonCode};
-        match error.error_code() {
+        use arkret_wire::ErrorCode;
+        matches!(
+            error.error_code(),
             Some(
                 ErrorCode::CursorExpired
-                | ErrorCode::CursorIntegrityInvalid
-                | ErrorCode::CursorInvalid
-                | ErrorCode::StreamResyncRequired,
-            ) => true,
-            Some(ErrorCode::ParamInvalid) => matches!(
-                error
-                    .extensions
-                    .get("reason_code")
-                    .and_then(serde_json::Value::as_str)
-                    .map(ReasonCode::from_wire),
-                Some(ReasonCode::InvalidCursor)
-            ),
-            _ => false,
-        }
+                    | ErrorCode::CursorIntegrityInvalid
+                    | ErrorCode::CursorInvalid
+                    | ErrorCode::StreamResyncRequired
+            )
+        )
     }
 }
 
@@ -228,8 +220,10 @@ mod tests {
         for (code, reason, expected) in [
             ("param_invalid", None, false),
             ("param_invalid", Some("filter_invalid"), false),
-            ("param_invalid", Some("invalid_cursor"), true),
+            ("param_invalid", Some("invalid_cursor"), false),
             ("invalid_cursor", None, false),
+            ("cursor_invalid", None, true),
+            ("cursor_integrity_invalid", None, true),
             ("cursor_expired", None, true),
             ("stream_resync_required", None, true),
         ] {

@@ -28,7 +28,7 @@ fn account_data_batch_rejects_cross_owner_and_ambiguous_carriers() {
         4,
         EventKind::AccountDataSet,
         json!({
-            "key": kat["context"]["account_data_key"], "expected_server_revision":0,
+            "key": kat["context"]["account_data_key"], "expected_server_revision":"0",
             "encrypted_payload": kat["envelope"],
         }),
     );

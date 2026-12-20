@@ -1,7 +1,7 @@
 //! Owned Agent scope selection and projection.
 
 use arkret_models_collaboration::events_payloads::agent::{
-    AgentKeyScope, AgentKeyScopeResource, AgentKeyScopeResourceKind,
+    AgentKeyScope, AgentKeyScopeResource, AgentKeyScopeResourceKind, AgentKeyScopeResourceRef,
 };
 use arkret_models_kernel::governance::grant_constraint::{
     GrantApprovalRelation, GrantConstraint, GrantConstraintEffect, GrantConstraintKind,
@@ -134,8 +134,8 @@ impl AgentServiceScopePreset {
                 ServiceOperationId::SELF_KEYS_KEYPACKAGES_COMMAND_CONSUME_V1,
                 ServiceOperationId::SELF_KEYS_KEYPACKAGE_CLAIM_READ_RESOLVE_V1,
                 ServiceOperationId::SELF_KEYS_KEYPACKAGE_DISPOSAL_READ_RESOLVE_V1,
-                ServiceOperationId::SELF_KEYS_BACKUPS_READ_LIST_V1,
-                ServiceOperationId::SELF_KEYS_BACKUPS_RESOURCE_REPLACE_V1,
+                ServiceOperationId::SELF_KEYS_BACKUP_READ_LIST_V1,
+                ServiceOperationId::SELF_KEYS_BACKUP_RESOURCE_REPLACE_V1,
                 ServiceOperationId::SELF_MLS_CONTENT_RECOVERY_RESOURCE_GET_V1,
                 ServiceOperationId::SELF_BLOB_RESOURCE_GET_V1,
                 ServiceOperationId::SELF_MLS_GROUP_STATE_MATERIAL_READ_RESOLVE_V1,
@@ -293,6 +293,121 @@ pub fn requested_scope_matches_service_preset(
         .all(|action| scope.actions.iter().any(|candidate| candidate == action))
 }
 
+/// Build an explicit runtime key scope locked to a single Sidecar Realm.
+/// Every Sidecar runtime key carries an explicit single-Realm content resource
+/// ceiling in addition to its runtime service operations.
+pub fn requested_scope_for_sidecar_presets(
+    controller: &arkret_wire::DidCoreId,
+    sidecar_realm_id: arkret_wire::RealmId,
+    content_presets: &[AgentGrantPreset],
+    service_presets: &[AgentServiceScopePreset],
+) -> Option<AgentKeyScope> {
+    let mut scope = requested_scope_for_presets(controller, content_presets, service_presets)?;
+    push_unique_action(&mut scope.actions, CapabilityActionId::SIDECAR_WRITE);
+    scope.resources.insert(
+        0,
+        AgentKeyScopeResource {
+            kind: AgentKeyScopeResourceKind::Realm,
+            realm_id: Some(sidecar_realm_id),
+            resource_ref: None,
+            schema_ref: None,
+            operation: None,
+            service_id: None,
+        },
+    );
+    validate_agent_key_scope_sidecar_isolation(&scope).ok()?;
+    Some(scope)
+}
+
+/// Validate Sidecar single-Realm runtime key isolation.
+/// Human-only Sidecar controller actions are forbidden on Agent runtime keys.
+/// Whenever `ak.sidecar.write` is granted, at least one non-service content
+/// resource selector must be present and every non-service selector must lock
+/// onto the exact same single Sidecar `RealmId`.
+pub fn validate_agent_key_scope_sidecar_isolation(
+    scope: &AgentKeyScope,
+) -> Result<Option<arkret_wire::RealmId>, String> {
+    for forbidden in [
+        CapabilityActionId::SIDECAR_ENSURE,
+        CapabilityActionId::SIDECAR_ENDPOINT_CONFIRM,
+        CapabilityActionId::SIDECAR_EXCHANGE_CONTROL,
+    ] {
+        if scope.actions.iter().any(|action| action == forbidden) {
+            return Err(format!(
+                "Agent runtime key scope cannot carry controller-only Sidecar action {forbidden}"
+            ));
+        }
+    }
+    let has_sidecar_write = scope
+        .actions
+        .iter()
+        .any(|action| action == CapabilityActionId::SIDECAR_WRITE);
+    if !has_sidecar_write {
+        return Ok(None);
+    }
+    let mut locked_realm: Option<arkret_wire::RealmId> = None;
+    let mut saw_content_resource = false;
+    for resource in &scope.resources {
+        resource
+            .validate_resource_ref()
+            .map_err(|error| error.to_string())?;
+        if matches!(
+            resource.kind,
+            AgentKeyScopeResourceKind::Operation | AgentKeyScopeResourceKind::Service
+        ) {
+            if resource.realm_id.is_some() {
+                return Err(
+                    "Agent service resource selector cannot carry a content realm_id".to_owned(),
+                );
+            }
+            continue;
+        }
+        saw_content_resource = true;
+        let object_realm = if resource.kind == AgentKeyScopeResourceKind::Realm
+            && let Some(AgentKeyScopeResourceRef::Object(raw)) = &resource.resource_ref
+        {
+            Some(
+                raw.parse::<arkret_wire::RealmId>()
+                    .map_err(|_| "Invalid Sidecar Realm resource_ref".to_owned())?,
+            )
+        } else {
+            None
+        };
+        let realm = match (&resource.realm_id, object_realm) {
+            (Some(explicit), Some(parsed)) if explicit != &parsed => {
+                return Err(
+                    "Sidecar runtime key content resource carries conflicting Realm identifiers"
+                        .to_owned(),
+                );
+            }
+            (Some(explicit), _) => explicit.clone(),
+            (None, Some(parsed)) => parsed,
+            (None, None) => {
+                return Err(
+                    "Sidecar runtime key content resource must bind an explicit single realm_id"
+                        .to_owned(),
+                );
+            }
+        };
+        match &locked_realm {
+            Some(existing) if existing != &realm => {
+                return Err(
+                    "Sidecar runtime key scope cannot span more than one Sidecar Realm".to_owned(),
+                );
+            }
+            None => locked_realm = Some(realm),
+            Some(_) => {}
+        }
+    }
+    if !saw_content_resource {
+        return Err(
+            "Sidecar runtime key scope must declare an explicit single-Realm content resource"
+                .to_owned(),
+        );
+    }
+    Ok(locked_realm)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -398,8 +513,8 @@ mod tests {
                 "ak.self.account.stream.subscribe.v1",
                 "ak.self.signer_keys.read.resolve.v1",
                 "ak.self.committed_event.resource.get.v1",
-                "ak.self.keys.backups.read.list.v1",
-                "ak.self.keys.backups.resource.replace.v1",
+                "ak.self.keys.backup.read.list.v1",
+                "ak.self.keys.backup.resource.replace.v1",
                 "ak.self.mls.content_recovery.resource.get.v1",
                 "ak.self.blob.resource.get.v1",
                 "ak.self.mls.group_state_material.read.resolve.v1",
@@ -494,5 +609,55 @@ mod tests {
         );
         assert_eq!(constraint["approval_relation"], "controller");
         assert!(constraint.get("controller_approval_required").is_none());
+    }
+
+    #[test]
+    fn sidecar_runtime_scope_locks_to_a_single_sidecar_realm() {
+        let controller: arkret_wire::DidCoreId = "ak:did_core:web:alice.example".parse().unwrap();
+        let realm_a =
+            arkret_wire::RealmId::new("ak:realm:AdkQ-RmB1a8zyc52yl9GWAsodQ_EUle1WAVZqbO7pc19")
+                .unwrap();
+        let realm_b = arkret_wire::RealmId::from_event_id(&arkret_wire::EventId::from_digest(
+            arkret_canonical::DigestSuite::Sha256,
+            [55; 32],
+        ));
+        let locked = requested_scope_for_sidecar_presets(
+            &controller,
+            realm_a.clone(),
+            &[AgentGrantPreset::Read, AgentGrantPreset::ReplyAsAgent],
+            &AgentServiceScopePreset::DEFAULTS,
+        )
+        .expect("single-realm Sidecar scope builds cleanly");
+        assert_eq!(
+            validate_agent_key_scope_sidecar_isolation(&locked).unwrap(),
+            Some(realm_a.clone())
+        );
+
+        let mut service_only = locked.clone();
+        service_only
+            .resources
+            .retain(|r| r.kind == AgentKeyScopeResourceKind::Operation);
+        assert!(validate_agent_key_scope_sidecar_isolation(&service_only).is_err());
+
+        let mut wildcard_realm = locked.clone();
+        wildcard_realm.resources[0].realm_id = None;
+        assert!(validate_agent_key_scope_sidecar_isolation(&wildcard_realm).is_err());
+
+        let mut multi_realm = locked.clone();
+        multi_realm.resources.push(AgentKeyScopeResource {
+            kind: AgentKeyScopeResourceKind::Realm,
+            realm_id: Some(realm_b),
+            resource_ref: None,
+            schema_ref: None,
+            operation: None,
+            service_id: None,
+        });
+        assert!(validate_agent_key_scope_sidecar_isolation(&multi_realm).is_err());
+
+        let mut controller_action = locked;
+        controller_action
+            .actions
+            .push(CapabilityActionId::SIDECAR_EXCHANGE_CONTROL.to_owned());
+        assert!(validate_agent_key_scope_sidecar_isolation(&controller_action).is_err());
     }
 }

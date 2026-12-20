@@ -6,24 +6,32 @@ fn reconfirmation_never_substitutes_an_unexpired_proposal() {
     use jiff::SignedDuration;
     let fixture = crate::test_fixtures::anchor();
     let start = crate::test_fixtures::at(30);
-    let frozen = arkret_wire::EndpointCapabilityProposal {
+    let frozen = arkret_wire::EndpointCapabilityCandidatePopInput {
         account_id: fixture.account.clone(),
-        issuer_device_id: DeviceId::new("ak:device:0196419b-0000-7000-8000-000000000021").unwrap(),
         endpoint_subject: terminal_subject(&fixture.endpoint_auth_bundle).unwrap(),
         device_generation: 2,
-        delegation_depth: 1,
-        not_before: start,
-        expires_at: start + jiff::SignedDuration::from_hours(24),
+        candidate_issued_at: start,
     };
     assert!(can_retry_reconfirmation(&frozen, &frozen, start));
     let mut replacement = frozen.clone();
     let end = start + SignedDuration::from_secs(900);
-    replacement.not_before = end;
+    replacement.candidate_issued_at = start + SignedDuration::from_secs(1);
+    assert!(!can_retry_reconfirmation(
+        &frozen,
+        &replacement,
+        start + SignedDuration::from_secs(1)
+    ));
     assert!(!can_retry_reconfirmation(&frozen, &replacement, end));
     let fresh = end + SignedDuration::from_secs(1);
     assert!(!can_retry_reconfirmation(&frozen, &replacement, fresh));
-    replacement.not_before = fresh;
-    assert!(!can_retry_reconfirmation(&frozen, &replacement, end));
+    assert!(!can_retry_reconfirmation(&frozen, &frozen, end));
+    replacement.candidate_issued_at = end;
+    assert!(can_retry_reconfirmation(&frozen, &replacement, end));
+    assert!(!can_retry_reconfirmation(
+        &frozen,
+        &replacement,
+        end - SignedDuration::from_millis(1)
+    ));
     assert!(can_retry_reconfirmation(&frozen, &replacement, fresh));
     replacement.device_generation = 3;
     assert!(!can_retry_reconfirmation(&frozen, &replacement, fresh));

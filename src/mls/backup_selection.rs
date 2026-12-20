@@ -181,7 +181,8 @@ mod tests {
         let selected = select_active_series_tail(&list(
             BackupActiveSeriesPointer::Active {
                 active_series_id: series("0"),
-                series_pointer_version: 4,
+                series_pointer_revision: 4,
+                series_tail_mutation_revision: 0,
             },
             backups,
         ))
@@ -200,7 +201,8 @@ mod tests {
         let list = list(
             BackupActiveSeriesPointer::Active {
                 active_series_id: series("0"),
-                series_pointer_version: 4,
+                series_pointer_revision: 4,
+                series_tail_mutation_revision: 0,
             },
             backups,
         );

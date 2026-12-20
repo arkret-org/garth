@@ -91,9 +91,9 @@ fn founding_original_for_station(
     .unwrap();
     let event = authored.into_event();
     let fact = AccountDeviceHistoricalSignerFact {
-        endpoint_auth_bundle_id: crate::test_fixtures::anchor()
+        endpoint_bundle_id: crate::test_fixtures::anchor()
             .endpoint_auth_bundle
-            .endpoint_auth_bundle_id
+            .endpoint_bundle_id
             .clone(),
         event_id: event.event_id.clone(),
         actor: event.actor_id.clone(),
@@ -436,9 +436,9 @@ fn native_server(
                     SignerKeyResolution::Unavailable { selector }
                 } else {
                     SignerKeyResolution::HistoricalResolved {
-                        endpoint_auth_bundle_id: crate::test_fixtures::anchor()
+                        endpoint_bundle_id: crate::test_fixtures::anchor()
                             .endpoint_auth_bundle
-                            .endpoint_auth_bundle_id
+                            .endpoint_bundle_id
                             .clone(),
                         selector,
                         key: serde_json::from_value(key.clone()).unwrap(),

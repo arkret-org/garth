@@ -191,15 +191,15 @@ pub(super) fn agent_pcr_controller_original(
 ) -> Result<OriginalSource> {
     if !matches!(
         event.kind,
-        arkret_wire::EventKind::ProfileCreate
-            | arkret_wire::EventKind::ProfileUpdate
+        arkret_wire::EventKind::ActorProfileCreate
+            | arkret_wire::EventKind::ActorProfileUpdate
             | arkret_wire::EventKind::KeyBackupActiveSeries
             | arkret_wire::EventKind::MlsHistoryRecovery
             | arkret_wire::EventKind::AgentKeyAuthorize
             | arkret_wire::EventKind::AgentKeyRevoke
-            | arkret_wire::EventKind::SelfAgentPause
-            | arkret_wire::EventKind::SelfAgentResume
-            | arkret_wire::EventKind::SelfAgentDeactivate
+            | arkret_wire::EventKind::AgentPause
+            | arkret_wire::EventKind::AgentResume
+            | arkret_wire::EventKind::AgentDeactivate
     ) || event.executed_by.is_none()
     {
         return Ok(OriginalSource::Ordinary);

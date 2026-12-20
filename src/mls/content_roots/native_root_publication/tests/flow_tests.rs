@@ -59,7 +59,7 @@ fn signed_material(
     })).unwrap();
     let series = arkret_models_collaboration::RealmActorKeyBackupActiveSeriesValue {
         active_series_id: prepared.active_series_id.clone(),
-        series_pointer_version: 1,
+        series_pointer_revision: 1,
         manager_ref: prepared.authorization_binding.manager_ref.clone(),
         recovery_ref: fixture
             .packet
@@ -171,7 +171,8 @@ fn empty_head(
                 .clone(),
             secret_storage: arkret_models_crypto::BackupActiveSeriesPointer::Active {
                 active_series_id: prepared.active_series_id,
-                series_pointer_version: 1,
+                series_pointer_revision: 1,
+                series_tail_mutation_revision: 0,
             },
         },
         items: vec![],

@@ -410,12 +410,17 @@ fn a_transport_fault_leaves_the_commit_outcome_unknown() {
 
 #[test]
 fn an_unavailable_dependency_is_retryable_but_a_refusal_is_not() {
-    let pending = classify_authority_rejection(arkret_wire::ReasonCode::BACKEND_UNAVAILABLE);
-    assert_eq!(
-        pending.recovery(),
-        MessageAuthoringRecovery::RetrySameRequest
-    );
-    assert!(pending.is_not_ready());
+    for code in [
+        arkret_wire::ReasonCode::EXTERNAL_RATE_LIMITED,
+        arkret_wire::ErrorCode::RATE_LIMITED,
+    ] {
+        let pending = classify_authority_rejection(code);
+        assert_eq!(
+            pending.recovery(),
+            MessageAuthoringRecovery::RetrySameRequest
+        );
+        assert!(pending.is_not_ready());
+    }
 
     let refused = classify_authority_rejection("authorization_denied");
     assert_eq!(refused.recovery(), MessageAuthoringRecovery::FailClosed);
@@ -542,7 +547,7 @@ fn registered_specific_reasons_precede_the_generic_precondition_fallback() {
         ));
     }
     for reason in [
-        arkret_wire::ReasonCode::PERMISSION_DENIED,
+        arkret_wire::ReasonCode::CONSENT_REVOKED,
         arkret_wire::ReasonCode::POLICY_REVOKED,
     ] {
         assert!(matches!(

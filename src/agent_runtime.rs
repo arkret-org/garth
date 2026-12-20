@@ -24,6 +24,9 @@ pub use directory::{
     replace_agent_directory,
 };
 
+/// Maximum permitted validity window (90 days) for an owned Agent or Sidecar runtime key.
+pub const MAX_AGENT_RUNTIME_KEY_TTL_HOURS: i64 = 90 * 24;
+
 fn rejected(error: impl std::fmt::Display) -> Error {
     Error::Protocol(error.to_string())
 }
@@ -214,6 +217,15 @@ pub fn verify_imported_agent_claim(
     if claim.principal_control_realm_id != key_state.principal_control_realm_id {
         return Err("Claim principal_control_realm_id does not match this Agent's PCR.".to_owned());
     }
+    if let Some(sidecar_realm) =
+        crate::agent_scope::validate_agent_key_scope_sidecar_isolation(&scope)?
+        && sidecar_realm == key_state.principal_control_realm_id
+    {
+        return Err(
+            "Sidecar runtime key scope cannot target the Agent's own Principal Control Realm."
+                .to_owned(),
+        );
+    }
     let mut replaces_keys: Vec<String> = key_state
         .active_authorizations
         .iter()
@@ -262,6 +274,23 @@ impl VerifiedAgentKeyClaim {
         {
             return Err(rejected(
                 "Candidate does not match the verified Agent claim",
+            ));
+        }
+        if proposal.expires_at <= proposal.not_before
+            || proposal.expires_at - proposal.not_before
+                > jiff::SignedDuration::from_hours(MAX_AGENT_RUNTIME_KEY_TTL_HOURS)
+        {
+            return Err(rejected(
+                "Agent runtime key candidate exceeds the 90-day maximum lifetime",
+            ));
+        }
+        if let Some(sidecar_realm) =
+            crate::agent_scope::validate_agent_key_scope_sidecar_isolation(&self.scope)
+                .map_err(rejected)?
+            && sidecar_realm == state.principal_control_realm_id
+        {
+            return Err(rejected(
+                "Sidecar runtime key candidate cannot target the Agent's PCR",
             ));
         }
         let exchange = EndpointAgentCandidate {
@@ -353,10 +382,19 @@ fn build_direct_authorize_payload(
     };
 
     check_certificate(&certificate, key_state, &subject, now)?;
+    if let Some(sidecar_realm) =
+        crate::agent_scope::validate_agent_key_scope_sidecar_isolation(&verified.scope)
+            .map_err(rejected)?
+        && sidecar_realm == key_state.principal_control_realm_id
+    {
+        return Err(rejected(
+            "Sidecar runtime key authorization cannot target the Agent's PCR",
+        ));
+    }
     let issued_at = certificate.not_before;
     let expires_at = Some(certificate.expires_at);
     let payload = AgentKeyAuthorizePayload {
-        endpoint_capability_cert: Some(certificate),
+        endpoint_capability_certificate: Some(certificate),
         agent_id: key_state.agent_id.clone(),
         key_id,
         verification_method,
@@ -437,10 +475,62 @@ pub fn runtime_scope(state: &KeyState, now: Timestamp) -> Result<Option<AgentKey
         return Ok(None);
     }
     let (payload, _) = current_authorization(state)?;
+    let sidecar_realm =
+        crate::agent_scope::validate_agent_key_scope_sidecar_isolation(&payload.agent_key_scope)
+            .map_err(rejected)?;
+    if sidecar_realm
+        .as_ref()
+        .is_some_and(|realm| realm == &state.principal_control_realm_id)
+    {
+        return Err(rejected(
+            "Sidecar runtime key authorization cannot target the Agent's PCR",
+        ));
+    }
+    if sidecar_realm.is_some() && payload.expires_at.is_none() {
+        return Err(rejected(
+            "Sidecar runtime key authorization requires a bounded <= 90-day expiry",
+        ));
+    }
+    if payload.expires_at.is_some_and(|until| {
+        until <= payload.issued_at
+            || until - payload.issued_at
+                > jiff::SignedDuration::from_hours(MAX_AGENT_RUNTIME_KEY_TTL_HOURS)
+    }) {
+        return Err(rejected(
+            "Agent runtime key authorization exceeds the 90-day maximum lifetime",
+        ));
+    }
     if !authorization_is_current(&payload, now) {
         return Ok(None);
     }
     Ok(Some(payload.agent_key_scope))
+}
+
+/// Verify at usage time that the active runtime key is currently valid, bounded
+/// to at most 90 days, and locked exclusively to `target_sidecar_realm_id`.
+pub fn verify_sidecar_runtime_usage(
+    state: &KeyState,
+    target_sidecar_realm_id: &arkret_wire::RealmId,
+    now: Timestamp,
+) -> Result<AgentKeyScope> {
+    if target_sidecar_realm_id == &state.principal_control_realm_id {
+        return Err(rejected(
+            "Sidecar runtime usage target cannot be the Agent's PCR",
+        ));
+    }
+    let scope = runtime_scope(state, now)?
+        .ok_or_else(|| rejected("No active Agent runtime key authorization"))?;
+    let locked = crate::agent_scope::validate_agent_key_scope_sidecar_isolation(&scope)
+        .map_err(rejected)?
+        .ok_or_else(|| {
+            rejected("Runtime key is not locked to a single Sidecar Realm for Sidecar usage")
+        })?;
+    if &locked != target_sidecar_realm_id {
+        return Err(rejected(
+            "Sidecar runtime key is locked to a different Sidecar Realm",
+        ));
+    }
+    Ok(scope)
 }
 
 fn authorization_is_current(payload: &AgentKeyAuthorizePayload, now: Timestamp) -> bool {
@@ -454,7 +544,7 @@ fn bind_reconfirmation<'a>(
     event_id: &arkret_wire::EventId,
 ) -> Result<Reconfirmation<'a>> {
     let prior = payload
-        .endpoint_capability_cert
+        .endpoint_capability_certificate
         .take()
         .ok_or_else(|| rejected("Missing previous endpoint certificate"))?;
     let subject = arkret_wire::EndpointSubject::OwnedAgentRuntime {
@@ -505,10 +595,20 @@ impl Reconfirmation<'_> {
 
     pub fn finish(self, cert: EndpointCapabilityCert, now: Timestamp) -> Result<EventIntent> {
         check_certificate(&cert, self.state, &self.subject, now)?;
+        if let Some(sidecar_realm) = crate::agent_scope::validate_agent_key_scope_sidecar_isolation(
+            &self.payload.agent_key_scope,
+        )
+        .map_err(rejected)?
+            && sidecar_realm == self.state.principal_control_realm_id
+        {
+            return Err(rejected(
+                "Sidecar runtime key renewal cannot target the Agent's PCR",
+            ));
+        }
         let mut payload = self.payload;
         payload.issued_at = cert.not_before;
         payload.expires_at = Some(cert.expires_at);
-        payload.endpoint_capability_cert = Some(cert);
+        payload.endpoint_capability_certificate = Some(cert);
         payload.expected_control_commit_id = self.state.control_commit_id.clone();
         payload.supersedes = supersessions(self.state);
         payload.validate()?;
@@ -526,6 +626,8 @@ fn check_certificate(
         || cert.endpoint_subject != *subject
         || now < cert.not_before
         || now >= cert.expires_at
+        || cert.expires_at - cert.not_before
+            > jiff::SignedDuration::from_hours(MAX_AGENT_RUNTIME_KEY_TTL_HOURS)
     {
         return Err(rejected(
             "Invalid Agent certificate target or validity window",

@@ -284,7 +284,7 @@ fn station_cas_batch(
             "upserts": [],
             "removals": [{
                 "account_data_key": "ak.account.invite_delivery",
-                "revision": revision,
+                "revision": revision.to_string(),
                 "updated_at": "2026-09-20T01:00:00.000Z"
             }]
         })
@@ -292,7 +292,7 @@ fn station_cas_batch(
         json!({
             "upserts": [{
                 "account_data_key": "ak.account.invite_delivery",
-                "revision": revision,
+                "revision": revision.to_string(),
                 "content": {"revision": revision},
                 "updated_at": "2026-09-20T01:00:00.000Z"
             }],

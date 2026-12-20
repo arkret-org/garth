@@ -630,7 +630,7 @@ pub(crate) fn observed_client_for_account(
                             SignerKeyResolution::Unavailable { selector }
                         } else {
                             SignerKeyResolution::HistoricalResolved {
-                                endpoint_auth_bundle_id: bundle.endpoint_auth_bundle_id.clone(),
+                                endpoint_bundle_id: bundle.endpoint_bundle_id.clone(),
                                 selector,
                                 key,
                                 accepted_at: if body
@@ -854,9 +854,9 @@ async fn own_station_full_producer_actual_signature_and_exact_historical_query()
         governance_generation: 0,
     };
     let original_fact = arkret_models_kernel::authority_commit::AccountDeviceHistoricalSignerFact {
-        endpoint_auth_bundle_id: crate::test_fixtures::anchor()
+        endpoint_bundle_id: crate::test_fixtures::anchor()
             .endpoint_auth_bundle
-            .endpoint_auth_bundle_id
+            .endpoint_bundle_id
             .clone(),
         event_id: event.event_id.clone(),
         actor: event.actual_signer().clone(),
@@ -1171,9 +1171,9 @@ async fn collaboration_genesis_uses_exact_get_and_historical_signature() {
         0,
     );
     let fact = AccountDeviceHistoricalSignerFact {
-        endpoint_auth_bundle_id: crate::test_fixtures::anchor()
+        endpoint_bundle_id: crate::test_fixtures::anchor()
             .endpoint_auth_bundle
-            .endpoint_auth_bundle_id
+            .endpoint_bundle_id
             .clone(),
         event_id: event.event_id.clone(),
         actor: event.actor_id.clone(),
@@ -1272,9 +1272,9 @@ async fn assert_batched_page_signers(
     let resolution =
         |event: &arkret_wire::Event, commit: &arkret_wire::StreamCommit, accepted_at| {
             SignerKeyResolution::HistoricalResolved {
-                endpoint_auth_bundle_id: crate::test_fixtures::anchor()
+                endpoint_bundle_id: crate::test_fixtures::anchor()
                     .endpoint_auth_bundle
-                    .endpoint_auth_bundle_id
+                    .endpoint_bundle_id
                     .clone(),
                 selector: SignerKeyQuerySelector::HistoricalEvent {
                     sender: HistoricalSignerKeyQuerySender::AccountDevice {
@@ -2351,7 +2351,7 @@ fn native_controller_profile_fixture(
     let (mut event, _, historical) = native_self_genesis_fixture(controller);
     let avatar = format!("ak:blob:sha256:{}", "ab".repeat(32));
     event.payload = serde_json::from_value(match kind {
-        arkret_wire::EventKind::ProfileCreate => serde_json::to_value(
+        arkret_wire::EventKind::ActorProfileCreate => serde_json::to_value(
             arkret_models_kernel::events_payloads::actor_profile::ActorProfileCreatePayload {
                 object: arkret_models_identity::ActorProfileDefinition {
                     principal_id: Some(
@@ -2378,7 +2378,7 @@ fn native_controller_profile_fixture(
             },
         )
         .unwrap(),
-        arkret_wire::EventKind::ProfileUpdate => serde_json::to_value(
+        arkret_wire::EventKind::ActorProfileUpdate => serde_json::to_value(
             serde_json::from_value::<
                 arkret_models_kernel::events_payloads::actor_profile::ActorProfileUpdatePayload,
             >(serde_json::json!({
@@ -2438,8 +2438,8 @@ fn native_controller_profile_fixture(
 #[tokio::test]
 async fn bound_controller_profile_requires_exact_historical_key_and_recipient() {
     for kind in [
-        arkret_wire::EventKind::ProfileCreate,
-        arkret_wire::EventKind::ProfileUpdate,
+        arkret_wire::EventKind::ActorProfileCreate,
+        arkret_wire::EventKind::ActorProfileUpdate,
     ] {
         for refusal in [
             "none",
@@ -2543,7 +2543,7 @@ async fn bound_controller_profile_requires_exact_historical_key_and_recipient() 
 #[tokio::test]
 async fn controller_profile_without_bound_acceptance_cannot_bypass_ordinary_fact_digest() {
     let (event, commit, _) =
-        native_controller_profile_fixture(arkret_wire::EventKind::ProfileCreate, "alice");
+        native_controller_profile_fixture(arkret_wire::EventKind::ActorProfileCreate, "alice");
     let (source, idle, observed) = observed_client(vec![]);
     idle.join().unwrap();
     let row = CommittedEventView::Full(arkret_wire::CommittedEventFullView { event, commit });
@@ -3616,4 +3616,254 @@ fn result_consumption_roles_27_registered_policy_cases() {
     }
     // This is the registered semantic policy fixture only. Actual HTTP,
     // producer crypto, durable sessions and MLS have separate tests.
+}
+
+#[test]
+fn high_sensitivity_events_enforce_g_signed_stream_commit_and_reject_stale_authority() {
+    use arkret_identity::{
+        RealmAuthorityFreshness, RealmAuthorityKeyDirectory, RealmAuthorityKeyMap,
+    };
+    use arkret_models_kernel::events_payloads::realm::{
+        RealmCreatePayload, RealmGenesis, RealmPurpose,
+    };
+    use arkret_signatures::PublicKeyMaterial;
+    use arkret_signatures::detached_object::sign_detached_object;
+    use arkret_wire::{
+        CommitStreamHead, DetachedSignatureContext, DidUrl, EventKind, RealmAuthorityBundle,
+        RealmAuthorityCurrentAssertion, StreamCommitAuthorityRef,
+    };
+
+    let station_did = "ak:did_core:web:station.example"
+        .parse::<arkret_wire::DidCoreId>()
+        .unwrap();
+    let current_method = DidUrl::new("did:web:station.example#station-current").unwrap();
+    let superseded_method = DidUrl::new("did:web:station.example#station-superseded").unwrap();
+    let current_key = ed25519_dalek::SigningKey::from_bytes(&[81; 32]);
+    let superseded_key = ed25519_dalek::SigningKey::from_bytes(&[82; 32]);
+
+    let genesis_obj = RealmGenesis::new(
+        RealmPurpose::Collaboration,
+        arkret_wire::GenesisSalt::new("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA").unwrap(),
+        arkret_wire::TrustDomainId::new("ak:trust_domain:station.example").unwrap(),
+        arkret_wire::SecurityClass::Standard,
+        station_did.clone(),
+        arkret_wire::JoinRule::Invite,
+        arkret_wire::HistoryAccess::SinceJoin,
+        arkret_wire::Discoverability::Listed,
+        None,
+        None,
+    )
+    .unwrap();
+    let mut genesis_event = crate::test_fixtures::event(
+        83,
+        EventKind::RealmCreate,
+        RealmCreatePayload::new(genesis_obj).to_value().unwrap(),
+    );
+    genesis_event.scope_ref = arkret_wire::ScopeRef::RealmGenesis;
+    genesis_event.producer_proof = None;
+    let mut authored_genesis = arkret_wire::AuthoredEvent::finalize_with_digest_suite(
+        genesis_event,
+        arkret_canonical::DigestSuite::Sha256,
+    )
+    .unwrap();
+    arkret_signatures::sign_event(
+        &mut authored_genesis,
+        &arkret_signatures::Ed25519DetachedJwsSigner::new(
+            current_key.clone(),
+            current_method.to_string(),
+        ),
+        arkret_signatures::SignEventOptions::new().with_created_at(crate::test_fixtures::at(0)),
+    )
+    .unwrap();
+    genesis_event = authored_genesis.into_event();
+    let realm_id = genesis_event.realm_id().unwrap();
+    let stream_ref = StreamRef::Realm {
+        realm_id: realm_id.clone(),
+    };
+
+    let sign_commit =
+        |mut c: arkret_wire::StreamCommit, method: &DidUrl, key: &ed25519_dalek::SigningKey| {
+            let mut body = serde_json::to_value(&c).unwrap();
+            body.as_object_mut().unwrap().remove("commit_id");
+            body.as_object_mut().unwrap().remove("signature");
+            c.commit_id = arkret_wire::StreamCommitId::from_digest(arkret_canonical::sha256_bytes(
+                arkret_canonical::canonical_json_bytes(&body).unwrap(),
+            ));
+            let mut unsigned = serde_json::to_value(&c).unwrap();
+            unsigned.as_object_mut().unwrap().remove("signature");
+            c.signature = sign_detached_object(
+                &unsigned,
+                DetachedSignatureContext::StreamCommit,
+                method.clone(),
+                c.committed_at,
+                key,
+            )
+            .unwrap();
+            c
+        };
+
+    let mut genesis_commit =
+        crate::test_fixtures::commit(83, &genesis_event, stream_ref.clone(), 0);
+    genesis_commit.authority_ref =
+        StreamCommitAuthorityRef::GenesisOrChangeEvent(genesis_event.event_id.clone());
+    let genesis_commit = sign_commit(genesis_commit, &current_method, &current_key);
+
+    let mut sensitive_event = crate::test_fixtures::event(
+        84,
+        EventKind::AgentInteractionSet,
+        serde_json::json!({
+            "agent_account_id": {
+                "principal_id": "ak:did_core:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK",
+                "station_id": "ak:did_core:web:station.example"
+            },
+            "interaction_mode": "public"
+        }),
+    );
+    sensitive_event.scope_ref = arkret_wire::ScopeRef::Realm {
+        realm_id: realm_id.clone(),
+    };
+    sensitive_event.producer_proof = None;
+    let mut authored_sensitive = arkret_wire::AuthoredEvent::finalize_with_digest_suite(
+        sensitive_event,
+        arkret_canonical::DigestSuite::Sha256,
+    )
+    .unwrap();
+    arkret_signatures::sign_event(
+        &mut authored_sensitive,
+        &arkret_signatures::Ed25519DetachedJwsSigner::new(
+            current_key.clone(),
+            current_method.to_string(),
+        ),
+        arkret_signatures::SignEventOptions::new().with_created_at(crate::test_fixtures::at(0)),
+    )
+    .unwrap();
+    sensitive_event = authored_sensitive.into_event();
+
+    // Missing/placeholder G signature on a high-sensitivity commit is rejected in prepare_original.
+    let mut unsigned_commit =
+        crate::test_fixtures::commit(84, &sensitive_event, stream_ref.clone(), 1);
+    unsigned_commit.previous_commit_ref = Some(genesis_commit.commit_id.clone());
+    unsigned_commit.authority_ref =
+        StreamCommitAuthorityRef::GenesisOrChangeEvent(genesis_event.event_id.clone());
+    let mut body = serde_json::to_value(&unsigned_commit).unwrap();
+    body.as_object_mut().unwrap().remove("commit_id");
+    body.as_object_mut().unwrap().remove("signature");
+    unsigned_commit.commit_id = arkret_wire::StreamCommitId::from_digest(
+        arkret_canonical::sha256_bytes(arkret_canonical::canonical_json_bytes(&body).unwrap()),
+    );
+    let unsigned_full = arkret_wire::CommittedEventFullView {
+        event: sensitive_event.clone(),
+        commit: unsigned_commit.clone(),
+    };
+    assert!(
+        prepare_original(
+            &CommittedEventView::Full(unsigned_full.clone()),
+            OriginalSource::Ordinary
+        )
+        .is_err()
+    );
+
+    let valid_commit = sign_commit(unsigned_commit.clone(), &current_method, &current_key);
+    let stale_commit = sign_commit(unsigned_commit, &superseded_method, &superseded_key);
+
+    let head = CommitStreamHead {
+        stream_ref: stream_ref.clone(),
+        stream_position: 1,
+        commit_id: valid_commit.commit_id.clone(),
+    };
+    let nonce =
+        arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode([55; 32])).unwrap();
+    let mut assertion = RealmAuthorityCurrentAssertion {
+        realm_id: realm_id.clone(),
+        current_generation: 0,
+        current_service_id: station_did.clone(),
+        last_handoff_ref: None,
+        realm_stream_head: head,
+        nonce: nonce.clone(),
+        expires_at: valid_commit.committed_at + jiff::SignedDuration::from_secs(300),
+        signature: genesis_commit.signature.clone(),
+    };
+    let mut unsigned_assertion = serde_json::to_value(&assertion).unwrap();
+    unsigned_assertion
+        .as_object_mut()
+        .unwrap()
+        .remove("signature");
+    assertion.signature = sign_detached_object(
+        &unsigned_assertion,
+        DetachedSignatureContext::RealmAuthorityCurrentAssertion,
+        current_method.clone(),
+        valid_commit.committed_at,
+        &current_key,
+    )
+    .unwrap();
+    let route_doc: arkret_wire::W3cDidDocument = serde_json::from_value(serde_json::json!({
+        "@context": ["https://www.w3.org/ns/did/v1"],
+        "id": "did:web:station.example",
+        "verificationMethod": [{
+            "id": current_method.as_str(),
+            "controller": "did:web:station.example",
+            "type": "Multikey",
+            "publicKeyMultibase": arkret_canonical::ed25519_pubkey_to_did_key_multibase(
+                current_key.verifying_key().as_bytes()
+            ),
+        }],
+        "authentication": [current_method.as_str()],
+        "assertionMethod": [current_method.as_str()],
+        "service": [{
+            "id": "did:web:station.example#station",
+            "type": "ArkretService",
+            "serviceEndpoint": "https://station.example/",
+            "service_kind": "station",
+        }],
+    }))
+    .unwrap();
+    let current_route_record = arkret_identity::build_authenticated_did_web_service_resolution(
+        station_did,
+        "station".to_owned(),
+        route_doc,
+        valid_commit.committed_at,
+    )
+    .unwrap();
+    let bundle = RealmAuthorityBundle {
+        realm_id,
+        genesis_event,
+        genesis_commit,
+        producer_signer_fact: None,
+        authority_transitions: Vec::new(),
+        current_route_record,
+        current_assertion: assertion,
+    };
+    let freshness = RealmAuthorityFreshness::new(valid_commit.committed_at, nonce);
+    let mut keys = RealmAuthorityKeyMap::default();
+    keys.insert(
+        &current_method,
+        PublicKeyMaterial::Ed25519Raw {
+            bytes: current_key.verifying_key().to_bytes().to_vec(),
+        },
+    );
+
+    // 1) Unsigned/placeholder G signature -> rejected.
+    assert!(
+        verify_high_sensitivity_commit_authority(&unsigned_full, None, &bundle, &freshness, &keys)
+            .is_err()
+    );
+    // 2) Signed by an old/superseded key not authorized in current directory -> rejected.
+    let stale_full = arkret_wire::CommittedEventFullView {
+        event: sensitive_event.clone(),
+        commit: stale_commit,
+    };
+    assert!(
+        verify_high_sensitivity_commit_authority(&stale_full, None, &bundle, &freshness, &keys)
+            .is_err()
+    );
+    // 3) Signed by current authorized G -> accepted and returns true.
+    let valid_full = arkret_wire::CommittedEventFullView {
+        event: sensitive_event,
+        commit: valid_commit,
+    };
+    assert!(
+        verify_high_sensitivity_commit_authority(&valid_full, None, &bundle, &freshness, &keys)
+            .unwrap()
+    );
+    let _ = &keys as &dyn RealmAuthorityKeyDirectory;
 }

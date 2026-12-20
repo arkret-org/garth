@@ -105,9 +105,9 @@ pub fn personal_sidecar_create(
     .unwrap();
     let create = create.into_event();
     let fact = arkret_models_kernel::authority_commit::AccountDeviceHistoricalSignerFact {
-        endpoint_auth_bundle_id: crate::test_fixtures::anchor()
+        endpoint_bundle_id: crate::test_fixtures::anchor()
             .endpoint_auth_bundle
-            .endpoint_auth_bundle_id
+            .endpoint_bundle_id
             .clone(),
         event_id: create.event_id.clone(),
         actor: create.actor_id.clone(),

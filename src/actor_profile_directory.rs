@@ -390,7 +390,7 @@ mod tests {
 
     fn peer_row(display_name: &str) -> ResolvedActorProfile {
         let mut event = arkret_wire::test_support::raw_event_at(
-            "ak.profile.create",
+            "ak.actor_profile.create",
             ScopeRef::Realm {
                 realm_id: RealmId::new(PEER_PCR).unwrap(),
             },

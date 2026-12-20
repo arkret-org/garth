@@ -595,9 +595,10 @@ fn classify_registered_error(
 ) -> Option<MessageAuthoringFailure> {
     use arkret_wire::ErrorCode;
     match code? {
-        ErrorCode::TemporarilyUnavailable => {
+        ErrorCode::TemporarilyUnavailable | ErrorCode::RateLimited => {
             Some(MessageAuthoringFailure::DependencyUnavailable { detail })
         }
+        ErrorCode::DuplicateConflict => Some(MessageAuthoringFailure::DuplicateConflict { detail }),
         ErrorCode::CasConflict => Some(MessageAuthoringFailure::RevisionConflict { detail }),
         ErrorCode::FailedPrecondition => {
             Some(MessageAuthoringFailure::PreconditionFailed { detail })
@@ -621,13 +622,10 @@ fn classify_reason(
 ) -> MessageAuthoringFailure {
     use arkret_wire::ReasonCode;
     match reason {
-        ReasonCode::PermissionDenied | ReasonCode::PolicyRevoked | ReasonCode::ConsentRevoked => {
+        ReasonCode::PolicyRevoked | ReasonCode::ConsentRevoked => {
             MessageAuthoringFailure::PermissionRevoked { detail }
         }
-        ReasonCode::DuplicateConflict => MessageAuthoringFailure::DuplicateConflict { detail },
-        ReasonCode::RateLimited
-        | ReasonCode::ExternalRateLimited
-        | ReasonCode::BackendUnavailable => {
+        ReasonCode::ExternalRateLimited => {
             MessageAuthoringFailure::DependencyUnavailable { detail }
         }
         ReasonCode::SignalPlaintextForbidden
