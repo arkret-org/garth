@@ -5,23 +5,74 @@ use arkret_models_collaboration::agent_operations::SidecarView;
 use arkret_models_collaboration::events_payloads::sidecar::{
     SidecarAudienceConfirmPayload, SidecarSoloBeginPayload,
 };
-use arkret_models_collaboration::sidecar::{SidecarAudienceMode, SidecarState};
+use arkret_models_collaboration::sidecar::{
+    SidecarAccessReadiness, SidecarAudienceMode, SidecarState,
+};
 use arkret_models_kernel::sidecar_types::SidecarEncryptionMode;
 use arkret_wire::{ActorId, ScopeRef, event_spec};
 
 use crate::{Error, Result};
 
+pub fn is_audience_transition(kind: &arkret_wire::EventKind) -> bool {
+    matches!(
+        kind,
+        arkret_wire::EventKind::SidecarSoloBegin | arkret_wire::EventKind::SidecarAudienceConfirm
+    )
+}
+
+/// Call under the outbound writer lock, before signing. A lost reply may
+/// leave a transition in the durable queue across component or app restarts.
+/// A newer CAS basis is independent of an older, no longer admissible attempt.
+pub fn retained_transition<'a>(
+    intent: &EventIntent,
+    items: &'a [crate::SendQueueItem],
+) -> Option<&'a crate::SendQueueItem> {
+    let revision = intent.payload().get("expected_audience_revision")?;
+    if !is_audience_transition(intent.kind()) {
+        return None;
+    }
+    items.iter().find(|item| {
+        let original = item.submission.primary_event();
+        if !is_audience_transition(&original.kind)
+            || &original.scope_ref != intent.scope_ref()
+            || &original.actor_id != intent.actor_id()
+            || original.payload.get("expected_audience_revision") != Some(revision)
+        {
+            return false;
+        }
+        match item.status {
+            crate::SendQueueStatus::Committed => {
+                &original.kind == intent.kind() && &original.payload == intent.payload()
+            }
+            crate::SendQueueStatus::Withdrawn | crate::SendQueueStatus::Cancelled
+                if !item.transport_started =>
+            {
+                false
+            }
+            _ => !item.is_definitively_rejected(),
+        }
+    })
+}
+
 /// Only a user gesture may initiate a new transition. Retry uses the original.
 pub fn begin(view: &SidecarView) -> Result<EventIntent> {
     view.validate()?;
     let audience = &view.audience_state;
+    // Failed source access or a replacement authority requiring fresh
+    // confirmation may strand a project recovery (§7.1). Only the Station
+    // can check that exception under the source lock. Never interrupt a
+    // matching project while key rotation or Welcome delivery is pending.
+    let blocked_project = matches!(
+        view.access_readiness,
+        SidecarAccessReadiness::Failed | SidecarAccessReadiness::Opening
+    );
     if view.sidecar.state != SidecarState::Active
         || view.participant_authority.mode != SidecarAudienceMode::Project
-        || audience.confirmation_pending
+        || (audience.confirmation_pending && !blocked_project)
         || audience.audience_revision == u64::MAX
     {
         return Err(Error::Protocol(
-            "Solo requires an active project without a pending transition".into(),
+            "Solo requires an active project with no ongoing key transition".into(),
         ));
     }
     TypedEventDraft::<event_spec::SidecarSoloBegin>::new(
@@ -91,6 +142,7 @@ pub fn matches_confirmation(view: &SidecarView, payload: &SidecarAudienceConfirm
         && payload.validate().is_ok()
         && !view.audience_state.confirmation_pending
         && view.participant_authority.mode == SidecarAudienceMode::Solo
+        && payload.expected_audience_revision == view.audience_state.audience_revision
         && payload.participant_authority == view.participant_authority
         && view.sidecar.encryption_mode == payload.encryption_mode
         && view.mls_context.as_ref().is_some_and(|context| {

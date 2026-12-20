@@ -3,7 +3,7 @@
 
 use arkret_canonical::{Timestamp, canonical_sha256};
 use arkret_event_draft::EventIntent;
-use arkret_models_collaboration::agent_operations::KeyState;
+use arkret_models_collaboration::agent_operations::{AgentLifecycleState, KeyState};
 use arkret_models_collaboration::events_payloads::agent::{
     AgentKeyAuthorizePayload, AgentKeyAuthorizePayloadRuntimeAttestation, AgentKeyRevokePayload,
     AgentKeyRuntimeAttestationKind, AgentKeyScope, AgentKeySupersession,
@@ -63,6 +63,15 @@ pub async fn refresh_reviewed_state(
     http: &arkret_http_client::Client,
     reviewed: &KeyState,
 ) -> Result<KeyState> {
+    refresh_reviewed_control(http, reviewed)
+        .await
+        .map(|(state, _)| state)
+}
+
+async fn refresh_reviewed_control(
+    http: &arkret_http_client::Client,
+    reviewed: &KeyState,
+) -> Result<(KeyState, AgentLifecycleState)> {
     let view = controller_view(
         http,
         &reviewed.controller_account_id,
@@ -73,7 +82,81 @@ pub async fn refresh_reviewed_state(
         .key_state
         .ok_or_else(|| rejected("Missing Agent key state"))?;
     check_review(&canonical_sha256(reviewed)?, &current)?;
-    Ok(current)
+    Ok((current, view.agent.lifecycle))
+}
+
+/// The state displayed before a permanent deactivation is part of the approval.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LifecycleAction {
+    Pause,
+    Resume,
+    Deactivate(AgentLifecycleState),
+}
+
+/// Recheck the exact reviewed authorization and lifecycle before authoring.
+pub async fn prepare_lifecycle_change(
+    http: &arkret_http_client::Client,
+    reviewed: &KeyState,
+    action: LifecycleAction,
+    clock: &impl crate::HostClock,
+) -> Result<(EventIntent, AgentLifecycleState)> {
+    let (state, lifecycle) = refresh_reviewed_control(http, reviewed).await?;
+    lifecycle_intent(
+        &state,
+        lifecycle,
+        action,
+        arkret_canonical::normalize_timestamp_canonical(clock.now()),
+    )
+}
+
+fn lifecycle_intent(
+    state: &KeyState,
+    lifecycle: AgentLifecycleState,
+    action: LifecycleAction,
+    now: Timestamp,
+) -> Result<(EventIntent, AgentLifecycleState)> {
+    use AgentLifecycleState::{Active, Deactivated, Paused};
+    let agent = agent_actor(state);
+    let controller = ActorId::account(state.controller_account_id.clone());
+    let scope = ScopeRef::Realm {
+        realm_id: state.principal_control_realm_id.clone(),
+    };
+    let genesis = state.principal_control_realm_id.event_id();
+    let (intent, next) = match (lifecycle, action) {
+        (Active, LifecycleAction::Pause) => (
+            arkret_event_draft::build_agent_pause_intent(
+                agent,
+                controller,
+                scope,
+                genesis,
+                Some(AuditReasonText::new("controller_paused").map_err(rejected)?),
+                now,
+            ),
+            Paused,
+        ),
+        (Paused, LifecycleAction::Resume) => (
+            arkret_event_draft::build_agent_resume_intent(agent, controller, scope, genesis, now),
+            Active,
+        ),
+        (Active | Paused, LifecycleAction::Deactivate(expected)) if expected == lifecycle => (
+            arkret_event_draft::build_agent_deactivate_intent(
+                agent,
+                controller,
+                scope,
+                genesis,
+                lifecycle,
+                Some(AuditReasonText::new("controller_deactivated").map_err(rejected)?),
+                now,
+            ),
+            Deactivated,
+        ),
+        _ => {
+            return Err(rejected(
+                "Agent lifecycle changed. Refresh and review the current status.",
+            ));
+        }
+    };
+    Ok((intent.map_err(rejected)?, next))
 }
 
 fn check_review(expected: &str, current: &KeyState) -> Result<()> {
@@ -952,6 +1035,40 @@ mod tests {
         changed.active_authorizations = Default::default();
         assert!(check_review(&empty, &changed).is_err());
         assert!(check_review(&reviewed, &changed).is_err());
+    }
+
+    #[test]
+    fn lifecycle_actions_require_the_reviewed_transition_and_original_controller() {
+        use AgentLifecycleState::{Active, Deactivated, Paused};
+        use LifecycleAction::{Deactivate, Pause, Resume};
+
+        let (controller, agent, state) = sample_key_state();
+        let now = Timestamp::from_millisecond(1_760_000_000_000).unwrap();
+        for (prior, action, expected) in [
+            (Active, Pause, Paused),
+            (Paused, Resume, Active),
+            (Active, Deactivate(Active), Deactivated),
+            (Paused, Deactivate(Paused), Deactivated),
+        ] {
+            let (event, next) = lifecycle_intent(&state, prior, action, now).unwrap();
+            assert_eq!(next, expected);
+            assert_eq!(event.actor_id(), &ActorId::account(agent.clone()));
+            assert_eq!(
+                event.executed_by(),
+                Some(&ActorId::account(controller.clone()))
+            );
+            assert_eq!(
+                event.realm_id_opt(),
+                Some(&state.principal_control_realm_id)
+            );
+            assert_eq!(event.payload()["expected_status"], prior.as_wire_str());
+            for stale in [Active, Paused, Deactivated] {
+                if stale != prior {
+                    assert!(lifecycle_intent(&state, stale, action, now).is_err());
+                }
+            }
+        }
+        assert!(lifecycle_intent(&state, Deactivated, Deactivate(Deactivated), now).is_err());
     }
 
     #[test]

@@ -220,6 +220,49 @@ fn solo_begin_is_a_distinct_project_cas_and_cannot_repeat() {
 }
 
 #[test]
+fn failed_resume_permits_explicit_solo_cas_but_does_not_interrupt_rekey() {
+    let mut view = solo();
+    let review = Review::capture(&view).unwrap();
+    review.intent(&view).unwrap();
+    view.participant_authority = view
+        .project_resume_candidate
+        .take()
+        .unwrap()
+        .participant_authority;
+    let digest = view.participant_authority.digest().unwrap();
+    view.audience_state.participant_authority_digest = digest.clone();
+    view.mls_context
+        .as_mut()
+        .unwrap()
+        .participant_authority_digest = digest;
+    view.audience_state.audience_revision += 1;
+    view.audience_state.confirmation_pending = true;
+    for readiness in [
+        SidecarAccessReadiness::EpochUpdateRequired,
+        SidecarAccessReadiness::KeyMaterialPending,
+    ] {
+        view.access_readiness = readiness;
+        assert_eq!(review.status(&view).unwrap(), ProjectStatus::AwaitingKeys);
+        assert!(crate::sidecar_solo::begin(&view).is_err());
+    }
+    for readiness in [
+        SidecarAccessReadiness::Failed,
+        SidecarAccessReadiness::Opening,
+    ] {
+        view.access_readiness = readiness;
+        let fallback = crate::sidecar_solo::begin(&view).unwrap();
+        assert_eq!(fallback.payload()["expected_audience_revision"], "8");
+        assert!(review.intent(&view).is_err());
+        assert!(
+            crate::sidecar_send::solo_note_main(&view, &view.sidecar.controller_account_id)
+                .is_err()
+        );
+    }
+    view.audience_state.audience_revision = u64::MAX;
+    assert!(crate::sidecar_solo::begin(&view).is_err());
+}
+
+#[test]
 fn solo_confirmation_requires_exact_accepted_epoch_and_begin() {
     use crate::sidecar_solo::confirmation;
     let mut view = solo();
@@ -326,4 +369,66 @@ fn solo_notes_bind_owner_main_and_epoch_without_creating_agent_exchanges() {
         .participant_authority_digest = digest;
     assert!(solo_note_main(&view, &owner).is_err());
     assert!(addressed_agents(&view, &owner, vec![]).is_err());
+}
+
+#[test]
+fn explicit_context_attach_chains_versions_and_rejects_solo_before_signing() {
+    use arkret_wire::SidecarContextRef;
+    let mut view = solo();
+    let owner = view.sidecar.controller_account_id.clone();
+    let source = view.sidecar.source_realm_id.clone();
+    let context = SidecarContextRef::Strand {
+        strand_id: StrandId::from_event_id(&event(44)),
+    };
+    let attach = |view: &SidecarView, rows: &[arkret_wire::Event]| {
+        crate::sidecar_founding::context_attachment(
+            view,
+            &owner,
+            &source,
+            context.clone(),
+            rows,
+            Timestamp::now(),
+        )
+    };
+    assert!(attach(&view, &[]).is_err());
+    view.participant_authority = view
+        .project_resume_candidate
+        .take()
+        .unwrap()
+        .participant_authority;
+    let digest = view.participant_authority.digest().unwrap();
+    view.audience_state.participant_authority_digest = digest.clone();
+    view.mls_context
+        .as_mut()
+        .unwrap()
+        .participant_authority_digest = digest;
+    let intent = attach(&view, &[]).unwrap();
+    assert_eq!(intent.kind(), &EventKind::SidecarContextAttach);
+    let method = arkret_wire::DidUrl::new(
+        "did:web:owner.example#ak:device:01964137-0000-7000-8000-00000000cafe",
+    )
+    .unwrap();
+    let signer = arkret_test_kit::keys::seeded_signer(
+        arkret_wire::Did::new("did:web:owner.example").unwrap(),
+        method,
+    );
+    let first = arkret_test_kit::signed_event::SignedEventFixtureBuilder::new(
+        intent.kind().as_str(),
+        intent.scope_ref().clone(),
+        intent.actor_id().clone(),
+        serde_json::to_value(intent.payload()).unwrap(),
+    )
+    .with_created_at(intent.created_at())
+    .sign_verifiable(&signer)
+    .unwrap()
+    .expect_verifiable();
+    let update = attach(&view, std::slice::from_ref(&first)).unwrap();
+    let payload: arkret_models_collaboration::events_payloads::sidecar::SidecarContextAttachPayload =
+        serde_json::from_value(serde_json::to_value(update.payload()).unwrap()).unwrap();
+    assert_eq!(payload.version, 2);
+    assert_eq!(
+        payload.predecessor_event_ref.as_ref(),
+        Some(&first.event_id)
+    );
+    assert!(attach(&view, &[first.clone(), first]).is_err());
 }

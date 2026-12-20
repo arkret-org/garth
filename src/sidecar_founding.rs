@@ -73,20 +73,74 @@ pub fn main_intent(create: &Event, at: Timestamp) -> Result<EventIntent> {
     .map_err(rejected)
 }
 
-pub fn initial_context(
+/// A project mention can discover an existing solo Realm. Do not author
+/// context, MLS or Agent changes on behalf of that route.
+pub fn require_project(view: &SidecarView, owner: &AccountId, source: &RealmId) -> Result<()> {
+    use arkret_models_collaboration::sidecar::{SidecarAudienceMode, SidecarState};
+    view.validate()?;
+    if view.sidecar.state != SidecarState::Active
+        || &view.sidecar.controller_account_id != owner
+        || &view.sidecar.source_realm_id != source
+        || view.participant_authority.mode != SidecarAudienceMode::Project
+    {
+        return Err(rejected(
+            "Project context requires the owner's active project audience",
+        ));
+    }
+    Ok(())
+}
+
+/// Supply the verified private prefix for an explicit update, or an empty
+/// iterator only after a verified current proves this context is absent.
+pub fn context_attachment<'a>(
+    view: &SidecarView,
     owner: &AccountId,
-    realm_id: RealmId,
+    source: &RealmId,
     source_context_ref: SidecarContextRef,
+    history: impl IntoIterator<Item = &'a Event>,
     at: Timestamp,
 ) -> Result<EventIntent> {
+    require_project(view, owner, source)?;
+    let scope = ScopeRef::Realm {
+        realm_id: view.sidecar.id.clone(),
+    };
+    let mut next = SidecarContextAttachPayload {
+        source_context_ref,
+        version: 1,
+        predecessor_event_ref: None,
+    };
+    for event in history {
+        if event.kind != arkret_wire::EventKind::SidecarContextAttach {
+            continue;
+        }
+        let accepted: SidecarContextAttachPayload =
+            serde_json::from_value(serde_json::to_value(&event.payload)?)?;
+        accepted.validate()?;
+        if accepted.source_context_ref != next.source_context_ref {
+            continue;
+        }
+        if event.actor_id.as_account_id() != Some(owner)
+            || event.scope_ref != scope
+            || event.executed_by.is_some()
+            || event.applet_id.is_some()
+            || accepted.version != next.version
+            || accepted.predecessor_event_ref != next.predecessor_event_ref
+        {
+            return Err(rejected(
+                "Private context attachment history is inconsistent",
+            ));
+        }
+        next.version = accepted
+            .version
+            .checked_add(1)
+            .ok_or_else(|| rejected("Private attachment version exhausted"))?;
+        next.predecessor_event_ref = Some(event.event_id.clone());
+    }
+    next.validate()?;
     TypedEventDraft::<event_spec::SidecarContextAttach>::new(
-        ScopeRef::Realm { realm_id },
+        scope,
         ActorId::account(owner.clone()),
-        SidecarContextAttachPayload {
-            source_context_ref,
-            version: 1,
-            predecessor_event_ref: None,
-        },
+        next,
     )
     .and_then(|draft| draft.into_intent(at))
     .map_err(rejected)

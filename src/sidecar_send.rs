@@ -14,7 +14,7 @@ use arkret_wire::{AccountId, DidCoreId, EventId, Hlc, SchemaId, StrandId};
 use crate::{Error, Result};
 
 mod history;
-pub use history::solo_history;
+pub use history::{solo_history, solo_history_ready};
 
 /// Local authorization at the explicit send action. Replay compares this
 /// complete cut to a fresh, bound view without rebuilding the signed Event.

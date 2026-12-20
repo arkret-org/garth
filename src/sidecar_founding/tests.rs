@@ -277,12 +277,14 @@ fn solo_history_requires_current_confirmed_begin_and_native_owner_main_discussio
     let mut begin = main.clone();
     begin.event_id = id(1);
     begin.kind = EventKind::SidecarSoloBegin;
+    begin.payload =
+        serde_json::from_value(serde_json::json!({"expected_audience_revision":"8"})).unwrap();
     let mut confirm = main.clone();
     confirm.event_id = id(2);
     confirm.kind = EventKind::SidecarAudienceConfirm;
     confirm.payload = serde_json::from_value(
         serde_json::to_value(SidecarAudienceConfirmPayload {
-            expected_audience_revision: 8,
+            expected_audience_revision: 9,
             participant_authority: authority.clone(),
             encryption_mode: live.encryption_mode,
             genesis_event_ref: Some(id(5)),
@@ -333,12 +335,13 @@ fn solo_history_requires_current_confirmed_begin_and_native_owner_main_discussio
         .payload
         .insert("track_name".into(), serde_json::json!("board"));
     let select = |rows: Vec<&Event>, state: &SidecarAudienceState| {
-        crate::sidecar_send::solo_history(owner, &realm, &authority, 9, state, rows).map(|events| {
-            events
-                .into_iter()
-                .map(|event| event.event_id.clone())
-                .collect::<Vec<_>>()
-        })
+        crate::sidecar_send::solo_history(owner, &realm, &authority, 9, state, rows.into_iter())
+            .map(|events| {
+                events
+                    .into_iter()
+                    .map(|event| event.event_id.clone())
+                    .collect::<Vec<_>>()
+            })
     };
     let valid = vec![
         genesis,
@@ -357,7 +360,17 @@ fn solo_history_requires_current_confirmed_begin_and_native_owner_main_discussio
         &redact,
     ];
     assert_eq!(select(valid.clone(), &live).unwrap(), vec![id(3), id(4)]);
+    let mut stale_confirm = confirm.clone();
+    stale_confirm
+        .payload
+        .insert("expected_audience_revision".into(), serde_json::json!("8"));
+    let mut stale_begin = begin.clone();
+    stale_begin
+        .payload
+        .insert("expected_audience_revision".into(), serde_json::json!("7"));
     for invalid in [
+        vec![genesis, main, &begin, &stale_confirm, &note],
+        vec![genesis, main, &stale_begin, &confirm, &note],
         vec![genesis, main, &confirm, &note],
         vec![genesis, main, &begin, &note],
         vec![genesis, main, &begin, &confirm, &note, &begin],
@@ -374,4 +387,54 @@ fn solo_history_requires_current_confirmed_begin_and_native_owner_main_discussio
     let mut wrong_realm = live.clone();
     wrong_realm.realm_id = authority.source_realm_id.clone();
     assert!(select(valid, &wrong_realm).is_err());
+}
+
+#[test]
+fn restarting_audience_switch_reuses_the_exact_pending_original_per_realm_and_revision() {
+    use arkret_models_collaboration::events_payloads::sidecar::SidecarSoloBeginPayload;
+
+    use crate::sidecar_solo::retained_transition;
+    let pair = attach_request();
+    let draft = |main: &Event, revision| {
+        TypedEventDraft::<event_spec::SidecarSoloBegin>::new(
+            main.scope_ref.clone(),
+            main.actor_id.clone(),
+            SidecarSoloBeginPayload {
+                expected_audience_revision: revision,
+            },
+        )
+        .unwrap()
+        .into_intent(Timestamp::now())
+        .unwrap()
+    };
+    let intent = draft(&pair.main_strand_event, 8);
+    let original = signed(intent.clone());
+    let submission = crate::QueuedSubmission::new(arkret_wire::AuthoritySubmitRequestBody::Event(
+        arkret_wire::EventAdmissionSubmission::new(original.clone()),
+    ))
+    .unwrap();
+    let mut queue = crate::SendQueue::default();
+    queue.enqueue(submission, Timestamp::now()).unwrap();
+    let mut recovered = crate::SendQueue::from_snapshot(queue.snapshot()).into_snapshot();
+    let retry = draft(&pair.main_strand_event, 8);
+    assert_eq!(
+        retained_transition(&retry, &recovered.items)
+            .unwrap()
+            .event_id(),
+        &original.event_id
+    );
+    assert!(retained_transition(&draft(&pair.main_strand_event, 9), &recovered.items).is_none());
+    assert!(
+        retained_transition(
+            &draft(&attach_request().main_strand_event, 8),
+            &recovered.items
+        )
+        .is_none()
+    );
+    recovered.items[0].status = crate::SendQueueStatus::Failed;
+    recovered.items[0].transport_started = true;
+    assert!(retained_transition(&retry, &recovered.items).is_some());
+    recovered.items[0].status = crate::SendQueueStatus::Withdrawn;
+    recovered.items[0].transport_started = false;
+    assert!(retained_transition(&retry, &recovered.items).is_none());
 }
