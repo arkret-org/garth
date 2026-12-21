@@ -189,8 +189,7 @@ pub fn historical_signer(
     pins: &EndpointAuthPins,
 ) -> Result<()> {
     let key = match row {
-        SignerKeyResolution::HistoricalResolved { key, .. }
-        | SignerKeyResolution::CompensationDeviceResolved { key, .. } => &key.public_key_base64url,
+        SignerKeyResolution::HistoricalResolved { key, .. } => &key.public_key_base64url,
         SignerKeyResolution::HistoricalServiceResolved { .. }
         | SignerKeyResolution::HistoricalRealmDeviceResolved { .. }
         | SignerKeyResolution::CompensationStationResolved { .. }

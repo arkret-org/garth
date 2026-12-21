@@ -245,41 +245,10 @@ pub(super) fn verify_original_signer(
         ));
     }
     use arkret_models_kernel::authority_commit::{
-        CompensationExecutorSignerFact, CompensationStationSigner,
-        MembershipCompensationSignerFact, uses_compensation_delegation,
+        CompensationStationSigner, MembershipCompensationSignerFact, uses_compensation_delegation,
     };
     let encoded_key = if uses_compensation_delegation(event) {
         let (fact, basis, encoded) = match (resolution, &original.selector) {
-            (
-                SignerKeyResolution::CompensationDeviceResolved {
-                    endpoint_bundle_id,
-                    key,
-                    accepted_at,
-                    compensation_basis_digest,
-                    ..
-                },
-                SignerKeyQuerySelector::HistoricalEvent {
-                    sender:
-                        HistoricalSignerKeyQuerySender::AccountDevice {
-                            actor,
-                            device_id,
-                            verification_method,
-                            ..
-                        },
-                },
-            ) => (
-                CompensationExecutorSignerFact::AccountDevice(AccountDeviceHistoricalSignerFact {
-                    endpoint_bundle_id: endpoint_bundle_id.clone(),
-                    event_id: event.event_id.clone(),
-                    actor: actor.clone(),
-                    device_id: device_id.clone(),
-                    verification_method: verification_method.clone(),
-                    key: key.clone(),
-                    accepted_at: *accepted_at,
-                }),
-                compensation_basis_digest,
-                key.public_key_base64url.as_str(),
-            ),
             (
                 SignerKeyResolution::CompensationStationResolved {
                     key,
@@ -296,13 +265,13 @@ pub(super) fn verify_original_signer(
                         },
                 },
             ) => (
-                CompensationExecutorSignerFact::Station(CompensationStationSigner {
+                CompensationStationSigner {
                     event_id: event.event_id.clone(),
                     actor: actor.clone(),
                     verification_method: verification_method.clone(),
                     public_key_base64url: key.public_key_base64url.clone(),
                     accepted_at: *accepted_at,
-                }),
+                },
                 compensation_basis_digest,
                 key.public_key_base64url.as_str(),
             ),

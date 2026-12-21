@@ -271,6 +271,7 @@ pub fn validate_floor_product_rows(
                     if &parsed.message_id != message_id {
                         return Err(protocol("signed message revision names another Message"));
                     }
+                    messages.push((parsed.creation_context.strand_id, revision.stream_position));
                 } else {
                     let parsed: arkret_models_collaboration::events_payloads::MessageCreatePayload =
                         closed_current_value(value, "message_revision")?;

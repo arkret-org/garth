@@ -375,10 +375,6 @@ pub(crate) fn accepted_items(
             .zip(&accepted.commits)
             .map(|(event, commit)| pair(&event.event, commit))
             .collect(),
-        (
-            SelfAuthoritySubmitRequestBody::MembershipCompensation(value),
-            SelfAuthoritySubmitResponseBody::MembershipCompensation(accepted),
-        ) => vec![pair(&value.event_submission.event, &accepted.commit)],
         _ => {
             return Err(Error::Protocol(
                 "acceptance branch does not bind its frozen request".to_owned(),
@@ -525,11 +521,6 @@ impl QueuedSubmission {
                 }
                 value.events[0].event.event_id.clone()
             }
-            _ => {
-                return Err(Error::Protocol(
-                    "unsupported queued self submission unit".to_owned(),
-                ));
-            }
         };
         Ok(Self {
             request,
@@ -556,7 +547,6 @@ impl QueuedSubmission {
             SelfAuthoritySubmitRequestBody::DirectConversationFounding(value) => {
                 &value.events[0].event
             }
-            _ => unreachable!("validated queued submission branch"),
         }
     }
 
@@ -597,9 +587,6 @@ impl QueuedSubmission {
                 };
                 Ok(())
             }
-            _ => Err(Error::Protocol(
-                "unsupported queued aggregate outcome".to_owned(),
-            )),
         }
     }
 

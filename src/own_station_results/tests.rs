@@ -85,10 +85,7 @@ fn readable_timeout_compensation_requires_governing_station() {
             .unwrap();
     let replica = &fixture["compensation_replica"];
     let results = &replica["client_results"];
-    for (sender, committed) in [
-        ("account_device", &results["device_committed_event"]),
-        ("service", &replica["replica"]["committed_event"]),
-    ] {
+    for (sender, committed) in [("service", &replica["replica"]["committed_event"])] {
         let row = CommittedEventView::Full(arkret_wire::CommittedEventFullView {
             event: serde_json::from_value(committed["event_submission"]["event"].clone()).unwrap(),
             commit: serde_json::from_value(committed["source_commit"].clone()).unwrap(),
@@ -113,11 +110,11 @@ fn readable_timeout_compensation_requires_governing_station() {
             serde_json::from_value(pair["request"]["queries"][0].clone()).unwrap();
         let response = pair["response"]["resolutions"][0].clone();
         let wire: SignerKeyResolutionWire = serde_json::from_value(response.clone()).unwrap();
+        let mut invalid = response.clone();
+        invalid["endpoint_bundle_id"] =
+            serde_json::json!(format!("ak:endpoint_bundle:sha256:{}", "01".repeat(32)));
+        assert!(serde_json::from_value::<SignerKeyResolutionWire>(invalid).is_err());
         let resolution = wire.bind(selector.clone()).unwrap();
-        if sender == "account_device" {
-            assert!(verify_original_signer(&original, &resolution).is_err());
-            continue;
-        }
         verify_original_signer(&original, &resolution).unwrap();
         assert_eq!(
             serde_json::to_value(SignerKeyResolutionWire::try_from(&resolution).unwrap()).unwrap(),
@@ -140,16 +137,6 @@ fn readable_timeout_compensation_requires_governing_station() {
             "{sender}"
         );
 
-        if sender == "account_device" {
-            let mut changed = response.clone();
-            changed["endpoint_bundle_id"] =
-                serde_json::json!(format!("ak:endpoint_bundle:sha256:{}", "01".repeat(32)));
-            let changed = serde_json::from_value::<SignerKeyResolutionWire>(changed)
-                .unwrap()
-                .bind(selector.clone())
-                .unwrap();
-            assert!(verify_original_signer(&original, &changed).is_err());
-        }
         for (field, replacement) in [
             ("accepted_at", serde_json::json!("2020-01-01T00:00:00.000Z")),
             (
@@ -3333,7 +3320,7 @@ async fn call_current_cut_rejects_changed_same_revision_key_partial_and_delayed_
 }
 
 #[tokio::test]
-async fn hidden_call_stream_keeps_axis_integrity_when_it_reappears_at_a_newer_head() {
+async fn missing_realm_axis_is_rejected_and_call_roster_cannot_regress() {
     let fixture =
         arkret_schema_conformance::spec_json_artifact("fixtures/call-current-fixture.json")
             .expect("the pinned Call fixture must be available");
@@ -3397,14 +3384,12 @@ async fn hidden_call_stream_keeps_axis_integrity_when_it_reappears_at_a_newer_he
                 .unwrap(),
         )
         .unwrap();
-    replica
-        .install_bound_snapshot(
-            &client
-                .snapshot_head(&hidden.visible_stream_heads[0].stream_ref)
-                .await
-                .unwrap(),
-        )
-        .unwrap();
+    assert!(
+        client
+            .snapshot_head(&hidden.visible_stream_heads[0].stream_ref)
+            .await
+            .is_err()
+    );
     assert!(
         replica
             .install_bound_snapshot(
@@ -3415,7 +3400,7 @@ async fn hidden_call_stream_keeps_axis_integrity_when_it_reappears_at_a_newer_he
             )
             .is_err()
     );
-    assert_eq!(replica.snapshot().unwrap(), &hidden);
+    assert_eq!(replica.snapshot().unwrap(), &initial);
     server.join().unwrap();
 }
 
@@ -3463,7 +3448,11 @@ async fn signed_current_cuts_preserve_commit_coordinates_across_actual_installat
         stream_position: 0,
         commit_id: arkret_wire::StreamCommitId::from_digest([66; 32]),
     };
-    let hidden = signed(vec![other_head.clone()]);
+    assert!(
+        signed(vec![other_head.clone()])
+            .require_full_recovery()
+            .is_err()
+    );
     let independent = signed(vec![head_at(9, 9), other_head]);
     let cases = vec![
         (initial.clone(), true),
@@ -3472,7 +3461,6 @@ async fn signed_current_cuts_preserve_commit_coordinates_across_actual_installat
         (signed(vec![head_at(8, 7)]), false),
         (signed(vec![head_at(7, 7)]), false),
         (advanced.clone(), true),
-        (hidden, true),
         (signed(vec![head_at(10, 9)]), false),
         (independent, true),
     ];
