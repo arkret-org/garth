@@ -9,44 +9,31 @@ use arkret_wire::{
 
 use crate::{Error, Result};
 
-/// Strict local input to the governor's private escrow command.
-#[derive(serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct EscrowDelivery {
-    pub submission: EventAdmissionSubmission,
-    pub claim_attestation: KeyPackageClaimAttestation,
-}
-
-impl EscrowDelivery {
-    /// Match an already authenticated private original against the candidate
-    /// immediately before Add. A successful match does not attest G's custody.
-    pub fn verify_allocation(
-        &self,
-        receipt: &MlsJoinAdmissionReceipt,
-        join: &StreamCommitId,
-        claim: &KeyPackageClaimAttestation,
-        leaf: u32,
-        now: Timestamp,
-    ) -> Result<()> {
-        let compensation = self
-            .submission
-            .mls_join_timeout_compensation
-            .as_deref()
-            .ok_or_else(|| Error::Protocol("missing timeout compensation".into()))?;
-        compensation.verify_post_join_claim(receipt, join, claim, now)?;
-        compensation.verify_remove_proposal(leaf)?;
-        if self.claim_attestation != *claim
-            || self.submission.mls_join_admission_receipt.as_deref() != Some(receipt)
-        {
-            return Err(Error::Protocol(
-                "escrow differs from the frozen allocation".into(),
-            ));
-        }
-        receipt
-            .reservation
-            .verify_member_event(&self.submission.event)?;
-        Ok(())
+/// Match an already authenticated private original against the candidate
+/// immediately before Add. A successful match does not attest G's custody.
+pub fn verify_allocation(
+    submission: &EventAdmissionSubmission,
+    receipt: &MlsJoinAdmissionReceipt,
+    join: &StreamCommitId,
+    claim: &KeyPackageClaimAttestation,
+    leaf: u32,
+    now: Timestamp,
+) -> Result<()> {
+    let compensation = submission
+        .mls_join_timeout_compensation
+        .as_deref()
+        .ok_or_else(|| Error::Protocol("missing timeout compensation".into()))?;
+    compensation.verify_post_join_claim(receipt, join, claim, now)?;
+    compensation.verify_remove_proposal(leaf)?;
+    if submission.post_join_claim_attestation.as_deref() != Some(claim)
+        || submission.mls_join_admission_receipt.as_deref() != Some(receipt)
+    {
+        return Err(Error::Protocol(
+            "escrow differs from the frozen allocation".into(),
+        ));
     }
+    receipt.reservation.verify_member_event(&submission.event)?;
+    Ok(())
 }
 
 /// Resolve the proposed leaf in the candidate tree, before the Add is submitted.
@@ -168,19 +155,20 @@ mod tests {
             serde_json::from_value(data["reserved_member_event"].clone()).unwrap(),
         );
         submission.mls_join_admission_receipt = Some(Box::new(receipt.clone()));
-        let mut delivery = EscrowDelivery {
-            submission,
-            claim_attestation: claim.clone(),
+        submission.post_join_claim_attestation = Some(Box::new(claim.clone()));
+        let check = |d: &EventAdmissionSubmission, leaf| {
+            verify_allocation(d, &receipt, &j, &claim, leaf, claim.claimed_at)
         };
-        let check = |d: &EscrowDelivery, leaf| {
-            d.verify_allocation(&receipt, &j, &claim, leaf, claim.claimed_at)
-        };
-        assert!(check(&delivery, 1).is_err());
-        delivery.submission.mls_join_timeout_compensation = Some(Box::new(bind(&claim).unwrap()));
-        check(&delivery, 1).unwrap();
-        assert!(check(&delivery, 2).is_err());
-        delivery.claim_attestation.endpoint = r.committer.endpoint.clone();
-        assert!(check(&delivery, 1).is_err());
+        assert!(check(&submission, 1).is_err());
+        submission.mls_join_timeout_compensation = Some(Box::new(bind(&claim).unwrap()));
+        check(&submission, 1).unwrap();
+        assert!(check(&submission, 2).is_err());
+        submission
+            .post_join_claim_attestation
+            .as_mut()
+            .unwrap()
+            .endpoint = r.committer.endpoint.clone();
+        assert!(check(&submission, 1).is_err());
         let mut changed = claim.clone();
         changed.target_membership_commit_id = None;
         assert!(bind(&changed).is_err());

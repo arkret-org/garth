@@ -1,6 +1,6 @@
 //! Reaction authoring over the verified active row of a single target.
 use arkret_models_collaboration::events_payloads::reaction::{
-    MessageReactionsCurrentValue, ReactionCurrentEntry, ReactionEncryptedPayloadPlaintext,
+    MessageReactionsCurrentValue, ReactionAddEncryptedPayloadPlaintext, ReactionCurrentEntry,
     ReactionRemovePayload,
 };
 use arkret_wire::{AccountId, MessageId, ScopeRef, StreamRef};
@@ -15,10 +15,9 @@ pub struct EncryptedAdd {
 
 impl EncryptedAdd {
     pub fn new(key: &str) -> Result<Self> {
-        let content = ReactionEncryptedPayloadPlaintext {
+        let content = ReactionAddEncryptedPayloadPlaintext {
             key: arkret_canonical::canonical::to_nfc(key),
             annotation: None,
-            remove_add_event_ids: None,
         };
         content.validate()?;
         Ok(Self {
