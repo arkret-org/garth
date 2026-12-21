@@ -390,6 +390,8 @@ mod tests {
                     &View {
                         agent_id: DidCoreId::new(AGENT).unwrap(),
                         participation_entries: Vec::new(),
+                        has_more: false,
+                        next_cursor: None,
                     },
                     &scope(),
                 )

@@ -762,7 +762,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .iter()
-                .find(|case| case["name"] == "signed_installation_genesis")
+                .find(|case| case["case_id"] == "signed_installation_genesis")
                 .unwrap()["instance"]
                 .clone(),
         )

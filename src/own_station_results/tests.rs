@@ -3611,7 +3611,7 @@ fn result_consumption_roles_27_registered_policy_cases() {
             if accepted { "accept" } else { "reject" },
             case["expected"].as_str().unwrap(),
             "registered semantic role policy: {}",
-            case["name"]
+            case["case_id"]
         );
     }
     // This is the registered semantic policy fixture only. Actual HTTP,
