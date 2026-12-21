@@ -274,6 +274,8 @@ mod tests {
 
     fn view(version: u64, selection: ParticipationBits) -> View {
         View {
+            has_more: false,
+            next_cursor: None,
             agent_id: DidCoreId::new(AGENT).unwrap(),
             participation_entries: vec![Entry {
                 target_scope: scope(),

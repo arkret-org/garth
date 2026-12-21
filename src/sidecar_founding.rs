@@ -106,7 +106,7 @@ pub fn context_attachment<'a>(
     };
     let mut next = SidecarContextAttachPayload {
         source_context_ref,
-        version: 1,
+        revision: 1,
         predecessor_event_ref: None,
     };
     for event in history {
@@ -123,17 +123,17 @@ pub fn context_attachment<'a>(
             || event.scope_ref != scope
             || event.executed_by.is_some()
             || event.applet_id.is_some()
-            || accepted.version != next.version
+            || accepted.revision != next.revision
             || accepted.predecessor_event_ref != next.predecessor_event_ref
         {
             return Err(rejected(
                 "Private context attachment history is inconsistent",
             ));
         }
-        next.version = accepted
-            .version
+        next.revision = accepted
+            .revision
             .checked_add(1)
-            .ok_or_else(|| rejected("Private attachment version exhausted"))?;
+            .ok_or_else(|| rejected("Private attachment revision exhausted"))?;
         next.predecessor_event_ref = Some(event.event_id.clone());
     }
     next.validate()?;
