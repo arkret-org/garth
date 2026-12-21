@@ -7,7 +7,7 @@ use arkret_models_kernel::device_messages::DeviceMessagesGetResponseBody;
 
 use crate::{Error, Result};
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct DurableWindow {
     next: Option<String>,
     token: Option<String>,
@@ -126,8 +126,14 @@ pub async fn drain_device_pages<E: From<Error>>(
             let cursor = window.next_cursor().map(str::to_owned);
             let page = fetch(cursor.as_deref()).await?;
             page.validate().map_err(Error::from)?;
-            persist(&page.deliveries).await?;
-            window.record(cursor.as_deref(), &page)?;
+            // Reject a gap or repeated continuation before journalling the
+            // page. Only publish the staged ACK after the write barrier.
+            let mut staged = window.clone();
+            staged.record(cursor.as_deref(), &page)?;
+            if !page.deliveries.is_empty() {
+                persist(&page.deliveries).await?;
+            }
+            window = staged;
         }
         if !window.complete() {
             return Err(Error::Protocol("device backfill exceeded 32 pages".into()).into());

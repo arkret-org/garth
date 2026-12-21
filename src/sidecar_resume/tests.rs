@@ -53,6 +53,7 @@ fn solo() -> SidecarView {
         genesis_event_ref: event(5),
     };
     SidecarView {
+        current_permissions: None,
         sidecar: Sidecar {
             id: realm_id.clone(),
             schema: SchemaId::SIDECAR_V1.into(),
@@ -425,7 +426,7 @@ fn explicit_context_attach_chains_versions_and_rejects_solo_before_signing() {
     let update = attach(&view, std::slice::from_ref(&first)).unwrap();
     let payload: arkret_models_collaboration::events_payloads::sidecar::SidecarContextAttachPayload =
         serde_json::from_value(serde_json::to_value(update.payload()).unwrap()).unwrap();
-    assert_eq!(payload.version, 2);
+    assert_eq!(payload.revision, 2);
     assert_eq!(
         payload.predecessor_event_ref.as_ref(),
         Some(&first.event_id)
