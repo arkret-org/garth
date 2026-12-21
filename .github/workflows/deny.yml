@@ -24,7 +24,7 @@ jobs:
         with:
           repository: ${{ github.repository_owner }}/arkret-rust-sdk
           path: arkret-rust-sdk
-          ref: ab0e019ad088919db54049a28c95f1c09c95bc55
+          ref: ee06a07ed8a95a7ca7b2f3ddaed90ed1ba20a599
           token: ${{ secrets.CI_REPO_TOKEN || github.token }}
       - uses: EmbarkStudios/cargo-deny-action@v2
         continue-on-error: true
