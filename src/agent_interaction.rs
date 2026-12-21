@@ -53,6 +53,7 @@ pub(crate) fn present_from_snapshot(
     let value = serde_json::from_value(value.clone())
         .map_err(|error| Error::Protocol(format!("invalid Agent mode snapshot value: {error}")))?;
     let outcome = ExactCurrentStateReadResponseBody::Present {
+        carrier_event_ref: None,
         attribution: None,
         governance_generation: snapshot.governance_generation,
         effective_stream_head: head.clone(),

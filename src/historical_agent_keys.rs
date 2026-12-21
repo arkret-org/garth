@@ -184,7 +184,7 @@ pub async fn resolve_historical_agent_keys(
                 verification_method: selected.verification_method.clone(),
                 public_key_base64url: key.public_key_base64url,
                 authorization_ref: key.authorization_ref,
-                revision: key.revision,
+                revision: key.revision_anchor,
                 governance_generation: key.governance_generation,
                 cached_at_unix_ms: clock.now().as_millisecond().max(0) as u64,
             };
@@ -331,7 +331,7 @@ pub fn historical_key(
         key: arkret_models_identity::signer_key_operations::ResolvedSignerKey {
             public_key_base64url: entry.public_key_base64url.clone(),
             authorization_ref: entry.authorization_ref.clone(),
-            revision: entry.revision.clone(),
+            revision_anchor: entry.revision.clone(),
             governance_generation: entry.governance_generation,
         },
     };

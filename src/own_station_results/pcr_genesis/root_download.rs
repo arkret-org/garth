@@ -181,7 +181,7 @@ impl OwnStationContentHistoryEvent<'_> {
                 let mut proof = AccountKeyBackupUnlockProof {
                     schema: AccountKeyBackupUnlockProof::SCHEMA.into(),
                     authority: KeyBackupUnlockAuthority::CurrentDevice {
-                        challenge_id: challenge.challenge_id.clone(),
+                        challenge_token: challenge.challenge_token.clone(),
                     },
                     account_id: account.clone(),
                     requesting_device_id: reader.device.clone(),
@@ -266,7 +266,7 @@ impl OwnStationContentHistoryEvent<'_> {
         proof.validate_for_challenge(challenge)?;
         if proof.authority
             != (KeyBackupUnlockAuthority::CurrentDevice {
-                challenge_id: challenge.challenge_id.clone(),
+                challenge_token: challenge.challenge_token.clone(),
             })
             || proof.account_id != challenge.account_id
             || proof.requesting_device_id != *reader.device

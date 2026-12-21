@@ -158,7 +158,7 @@ async fn control_history_joins_the_registered_pair_to_an_exact_successor_on_the_
         )
         .unwrap(),
         authorization_ref: reference(&pair[1]),
-        revision: CurrentRevision {
+        revision_anchor: CurrentRevision {
             commit_id: pair[1].commit.commit_id.clone(),
             stream_position: 1,
         },
@@ -237,7 +237,7 @@ async fn durable_pcr_prefix_resumes_without_refetching_verified_founding_page() 
         )
         .unwrap(),
         authorization_ref: reference(&pair[1]),
-        revision: CurrentRevision {
+        revision_anchor: CurrentRevision {
             commit_id: pair[1].commit.commit_id.clone(),
             stream_position: 1,
         },
@@ -351,7 +351,7 @@ async fn registered_human_pcr_history_verifies_originals_without_old_private_sta
                 )
                 .unwrap(),
                 authorization_ref: authorization,
-                revision: CurrentRevision {
+                revision_anchor: CurrentRevision {
                     commit_id: pair[1].commit.commit_id.clone(),
                     stream_position: 1,
                 },

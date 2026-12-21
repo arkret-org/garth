@@ -88,7 +88,7 @@ fn active_reaction_metadata_needs_no_old_add_original_and_cannot_roll_back() {
         )
         .is_err()
     );
-    assert!(validate_reaction_current(&active, &[], &head, None).is_err());
+    assert!(validate_reaction_current(&active, &[], &head, None).is_ok());
     let redaction = CurrentState::Value {
         selector: CurrentSelector::ObjectRedaction {
             target_ref: target.to_string(),

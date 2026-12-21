@@ -145,7 +145,7 @@ fn historical_key(
             stream_ref: pair[1].commit.stream_ref.clone(),
             stream_position: 1,
         },
-        revision: CurrentRevision {
+        revision_anchor: CurrentRevision {
             commit_id: pair[1].commit.commit_id.clone(),
             stream_position: 1,
         },
@@ -698,7 +698,7 @@ async fn mnemonic_root_import_checks_original_signers_and_keeps_only_selected_hi
                 - jiff::SignedDuration::from_secs(2);
         if download_case && refusal != "request_flush_failure" {
             let mut challenge = arkret_models_crypto::KeysBackupsUnlockChallenge {
-                challenge_id: arkret_wire::Base64UrlString::new(
+                challenge_token: arkret_wire::Base64UrlString::new(
                     arkret_canonical::base64url_encode([71; 32]),
                 )
                 .unwrap(),
@@ -744,7 +744,7 @@ async fn mnemonic_root_import_checks_original_signers_and_keeps_only_selected_hi
                 if matches!(refusal, "expired_retry" | "expired_response") {
                     challenge.issued_at = challenge_epoch + jiff::SignedDuration::from_secs(1);
                     challenge.expires_at = challenge_epoch + jiff::SignedDuration::from_secs(120);
-                    challenge.challenge_id = arkret_wire::Base64UrlString::new(
+                    challenge.challenge_token = arkret_wire::Base64UrlString::new(
                         arkret_canonical::base64url_encode([75; 32]),
                     )
                     .unwrap();

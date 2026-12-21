@@ -1,38 +1,40 @@
 //! Bind the package allocated after admission to the exact signed reservation.
 use arkret_canonical::Timestamp;
-use arkret_identity::keypackage_claim_receipt::verify_keypackage_claim_attestation;
-use arkret_models_identity::AuthenticatedServiceResolution;
-use arkret_wire::{
-    Base64UrlString, DidUrl, EventAdmissionSubmission, Hash, KeyPackageClaimAttestation,
-    MlsJoinAdmissionReceipt, MlsJoinTimeoutCompensation, StreamCommitId,
-};
+use arkret_wire::{KeyPackageClaimAttestation, MlsJoinAdmissionReceipt, StreamCommitId};
 
 use crate::{Error, Result};
 
-/// Match an already authenticated private original against the candidate
-/// immediately before Add. A successful match does not attest G's custody.
+/// Check the authenticated allocation immediately before Add. The endpoint
+/// signed the timeout authorization in its original reservation.
 pub fn verify_allocation(
-    submission: &EventAdmissionSubmission,
     receipt: &MlsJoinAdmissionReceipt,
     join: &StreamCommitId,
     claim: &KeyPackageClaimAttestation,
-    leaf: u32,
     now: Timestamp,
 ) -> Result<()> {
-    let compensation = submission
-        .mls_join_timeout_compensation
-        .as_deref()
-        .ok_or_else(|| Error::Protocol("missing timeout compensation".into()))?;
-    compensation.verify_post_join_claim(receipt, join, claim, now)?;
-    compensation.verify_remove_proposal(leaf)?;
-    if submission.post_join_claim_attestation.as_deref() != Some(claim)
-        || submission.mls_join_admission_receipt.as_deref() != Some(receipt)
+    receipt.validate_linkage()?;
+    claim.validate_shape()?;
+    let r = &receipt.reservation;
+    if r.post_join_claim_max_count != Some(1)
+        || r.timeout_authorization.is_none()
+        || claim.leaf_allocation_digest.is_some()
+        || claim.target_membership_commit_id.as_ref() != Some(join)
+        || claim.actor_id != r.target.actor_id
+        || claim.endpoint != r.target.endpoint
+        || claim.authorization_event_ref != r.target.authorization_event_ref
+        || claim.requester_actor_id != r.committer.actor_id
+        || claim.source_station_id != r.issuer_station_id
+        || claim.mls_group_id != r.effective_scope.canonical_mls_group_id()?
+        || claim.intended_scope != r.effective_scope
+        || claim.claimed_at < receipt.receipt.issued_at
+        || claim.claimed_at > now
+        || now >= claim.expires_at
+        || now >= r.expires_at
     {
         return Err(Error::Protocol(
-            "escrow differs from the frozen allocation".into(),
+            "claim does not bind the live reserved join".into(),
         ));
     }
-    receipt.reservation.verify_member_event(&submission.event)?;
     Ok(())
 }
 
@@ -68,54 +70,6 @@ pub fn candidate_leaf(
     Ok(leaf.leaf_index)
 }
 
-/// Prepare a timeout compensation for the device signer. The returned value
-/// has an empty signature slot and must be signed before private import at G.
-pub fn prepare(
-    receipt: &MlsJoinAdmissionReceipt,
-    join: &StreamCommitId,
-    claim: &KeyPackageClaimAttestation,
-    history: &AuthenticatedServiceResolution,
-    leaf: u32,
-    method: DidUrl,
-    now: Timestamp,
-) -> Result<MlsJoinTimeoutCompensation> {
-    let target = receipt
-        .reservation
-        .target
-        .actor_id
-        .as_account_id()
-        .ok_or_else(|| Error::Protocol("expected a Human reservation".into()))?;
-    verify_keypackage_claim_attestation(claim, &target.station_id, history)?;
-    unsigned(receipt, join, claim, leaf, method, now)
-}
-
-fn unsigned(
-    receipt: &MlsJoinAdmissionReceipt,
-    join: &StreamCommitId,
-    claim: &KeyPackageClaimAttestation,
-    leaf: u32,
-    method: DidUrl,
-    now: Timestamp,
-) -> Result<MlsJoinTimeoutCompensation> {
-    let r = &receipt.reservation;
-    let value = MlsJoinTimeoutCompensation {
-        realm_id: r.realm_id.clone(),
-        join_commit_id: join.clone(),
-        allocated_leaf_index: u64::from(leaf),
-        keypackage_ref: Hash::new(claim.keypackage_ref.as_str().to_owned())
-            .map_err(|e| Error::Protocol(e.to_string()))?,
-        claim_id: claim.claim_id.clone(),
-        remove_proposal_or_commit_digest: MlsJoinTimeoutCompensation::remove_proposal_digest(leaf)?,
-        expires_at: r.expires_at,
-        verification_method: method,
-        signature: Base64UrlString::new(arkret_canonical::base64url_encode([0u8; 64]))
-            .map_err(|e| Error::Protocol(e.to_string()))?,
-    };
-    value.verify_post_join_claim(receipt, join, claim, now)?;
-    value.verify_remove_proposal(leaf)?;
-    Ok(value)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -132,54 +86,21 @@ mod tests {
         let claim: KeyPackageClaimAttestation =
             serde_json::from_value(v["claim_outcome"]["claims"][0]["claim_attestation"].clone())
                 .unwrap();
-        let j: StreamCommitId =
-            serde_json::from_value(v["timeout_compensation"]["join_commit_id"].clone()).unwrap();
-        let r = &receipt.reservation;
-        let bind = |proof: &KeyPackageClaimAttestation| {
-            unsigned(
+        let j: StreamCommitId = serde_json::from_value(v["accepted_join_ref"].clone()).unwrap();
+        verify_allocation(&receipt, &j, &claim, claim.claimed_at).unwrap();
+        assert!(verify_allocation(&receipt, &j, &claim, receipt.reservation.expires_at).is_err());
+        assert!(
+            verify_allocation(
                 &receipt,
-                &j,
-                proof,
-                1,
-                r.target.verification_method.clone(),
-                claim.claimed_at,
+                &StreamCommitId::from_digest([44; 32]),
+                &claim,
+                claim.claimed_at
             )
-        };
-        assert_eq!(
-            bind(&claim).unwrap().keypackage_ref.as_str(),
-            v["timeout_compensation"]["keypackage_ref"]
-                .as_str()
-                .unwrap()
+            .is_err()
         );
-        let mut submission = EventAdmissionSubmission::new(
-            serde_json::from_value(data["reserved_member_event"].clone()).unwrap(),
-        );
-        submission.mls_join_admission_receipt = Some(Box::new(receipt.clone()));
-        submission.post_join_claim_attestation = Some(Box::new(claim.clone()));
-        let check = |d: &EventAdmissionSubmission, leaf| {
-            verify_allocation(d, &receipt, &j, &claim, leaf, claim.claimed_at)
-        };
-        assert!(check(&submission, 1).is_err());
-        submission.mls_join_timeout_compensation = Some(Box::new(bind(&claim).unwrap()));
-        check(&submission, 1).unwrap();
-        assert!(check(&submission, 2).is_err());
-        submission
-            .post_join_claim_attestation
-            .as_mut()
-            .unwrap()
-            .endpoint = r.committer.endpoint.clone();
-        assert!(check(&submission, 1).is_err());
-        let mut changed = claim.clone();
-        changed.target_membership_commit_id = None;
-        assert!(bind(&changed).is_err());
-        changed = claim.clone();
-        changed.endpoint = r.committer.endpoint.clone();
-        assert!(bind(&changed).is_err());
-        changed = claim.clone();
-        changed.authorization_event_ref = r.committer.authorization_event_ref.clone();
-        assert!(bind(&changed).is_err());
-        changed = claim.clone();
-        changed.claimed_at = r.expires_at;
-        assert!(bind(&changed).is_err());
+        let mut wrong = claim.clone();
+        wrong.authorization_event_ref =
+            arkret_wire::EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [43; 32]);
+        assert!(verify_allocation(&receipt, &j, &wrong, claim.claimed_at).is_err());
     }
 }

@@ -782,16 +782,9 @@ fn validate_reaction_current(
                 .map(|(value, revision)| (value, *revision)),
         )
         .map_err(protocol)?;
-    let message = arkret_wire::MessageId::new(target_ref).map_err(protocol)?;
-    if !rows.iter().any(|entry| {
-        matches!(entry, CurrentState::Value {
-            selector: CurrentSelector::MessageRevision { message_id }, ..
-        } if message_id == &message)
-    }) {
-        return Err(protocol(
-            "reaction current has no currently disclosed target",
-        ));
-    }
+    // The governor gates visibility at issuance. A state page never carries
+    // the message body. Rendering still requires a locally readable target.
+    arkret_wire::MessageId::new(target_ref).map_err(protocol)?;
     if rows.iter().any(|entry| {
         matches!(entry, CurrentState::Value {
         selector: CurrentSelector::ObjectRedaction { target_ref: redacted }, ..
@@ -833,33 +826,8 @@ pub(crate) fn validate_reaction_current_continuity(
         });
         validate_reaction_current(row, &snapshot.current_state_entries, head, old)?;
     }
-    if let Some(previous) = previous {
-        for old in &previous.current_state_entries {
-            let CurrentState::Value {
-                selector: CurrentSelector::MessageReactions { target_ref },
-                ..
-            } = old
-            else {
-                continue;
-            };
-            let message = arkret_wire::MessageId::new(target_ref).map_err(protocol)?;
-            let target_visible = snapshot.current_state_entries.iter().any(|row| {
-                matches!(row, CurrentState::Value {
-                    selector: CurrentSelector::MessageRevision { message_id }, ..
-                } if message_id == &message)
-            });
-            if target_visible
-                && !snapshot
-                    .current_state_entries
-                    .iter()
-                    .any(|row| current_selector(row) == current_selector(old))
-            {
-                return Err(protocol(
-                    "complete current Snapshot omits an initialized visible reaction row",
-                ));
-            }
-        }
-    }
+    // Missing rows can reflect a changed disclosure cut. Retained rows
+    // above must still pass the full monotonicity check.
     Ok(())
 }
 

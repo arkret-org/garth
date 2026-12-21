@@ -79,7 +79,7 @@ fn call_create_requires_exact_scope_stream_and_original() {
 }
 
 #[test]
-fn readable_membership_compensation_verifies_original_device_or_station() {
+fn readable_timeout_compensation_requires_governing_station() {
     let fixture =
         arkret_schema_conformance::spec_json_artifact("fixtures/mls-roster-authority-fixture.json")
             .unwrap();
@@ -114,6 +114,10 @@ fn readable_membership_compensation_verifies_original_device_or_station() {
         let response = pair["response"]["resolutions"][0].clone();
         let wire: SignerKeyResolutionWire = serde_json::from_value(response.clone()).unwrap();
         let resolution = wire.bind(selector.clone()).unwrap();
+        if sender == "account_device" {
+            assert!(verify_original_signer(&original, &resolution).is_err());
+            continue;
+        }
         verify_original_signer(&original, &resolution).unwrap();
         assert_eq!(
             serde_json::to_value(SignerKeyResolutionWire::try_from(&resolution).unwrap()).unwrap(),
@@ -847,7 +851,7 @@ async fn own_station_full_producer_actual_signature_and_exact_historical_query()
         )
         .unwrap(),
         authorization_ref: authorization_ref.clone(),
-        revision: arkret_wire::CurrentRevision {
+        revision_anchor: arkret_wire::CurrentRevision {
             commit_id: authorization.commit_id.clone(),
             stream_position: 0,
         },
@@ -895,7 +899,7 @@ async fn own_station_full_producer_actual_signature_and_exact_historical_query()
             )
             .unwrap(),
             authorization_ref: authorization_ref.clone(),
-            revision: arkret_wire::CurrentRevision {
+            revision_anchor: arkret_wire::CurrentRevision {
                 commit_id: authorization.commit_id.clone(),
                 stream_position: 0,
             },
@@ -1070,7 +1074,7 @@ async fn own_station_full_producer_actual_signature_and_exact_historical_query()
                 )
                 .unwrap(),
                 authorization_ref: authorization_ref.clone(),
-                revision: arkret_wire::CurrentRevision {
+                revision_anchor: arkret_wire::CurrentRevision {
                     commit_id: authorization.commit_id.clone(),
                     stream_position: 0,
                 },
@@ -1458,7 +1462,7 @@ async fn assert_bounded_window_dependencies(
             e2ee_epoch: None,
         };
         let original = serde_json::json!({"commit":accepted,"event":event});
-        let mut bodies = vec![serde_json::to_value(old).unwrap()];
+        let mut bodies = vec![wire_snapshot(&old)];
         if failure != "wrong_ref" {
             bodies.push(if failure == "withheld" {
                 withheld(accepted.clone())
@@ -1653,7 +1657,7 @@ fn native_self_genesis_fixture(
             },
             stream_position: 0,
         },
-        revision: arkret_wire::CurrentRevision {
+        revision_anchor: arkret_wire::CurrentRevision {
             commit_id: revision_commit,
             stream_position: 1,
         },
@@ -1721,7 +1725,7 @@ fn native_human_pcr_successor_fixture(
         .unwrap()
         .clone();
     historical.authorization_ref.stream_position = 1;
-    historical.revision.stream_position = 2;
+    historical.revision_anchor.stream_position = 2;
     let signing_key = ed25519_dalek::SigningKey::from_bytes(&[41; 32]);
     let method = if account_name == "alice" {
         crate::test_fixtures::anchor()
@@ -1745,7 +1749,7 @@ fn native_human_pcr_successor_fixture(
                 .unwrap(),
                 1,
                 vec![],
-                historical.revision.commit_id.clone(),
+                historical.revision_anchor.commit_id.clone(),
                 crate::test_fixtures::at(2),
                 method.clone(),
                 ControllerBackupTrustAnchor {
@@ -1801,7 +1805,7 @@ fn native_human_pcr_successor_fixture(
     let event = authored.into_event();
     let mut commit =
         crate::test_fixtures::commit(92, &event, StreamRef::Realm { realm_id: realm }, 3);
-    commit.previous_commit_ref = Some(historical.revision.commit_id.clone());
+    commit.previous_commit_ref = Some(historical.revision_anchor.commit_id.clone());
     (event, seal_native_fixture_commit(commit), historical)
 }
 
@@ -2688,11 +2692,11 @@ async fn own_station_bound_scan_preserves_originals_and_all_state_on_refusal() {
         ..head(&second)
     }]);
     let (client, server) = client(vec![
-        serde_json::to_value(&current).unwrap(),
+        wire_snapshot(&current),
         bad,
         outcome.clone(),
         outcome,
-        serde_json::to_value(substituted).unwrap(),
+        wire_snapshot(&substituted),
         empty.clone(),
     ]);
     let mut replica = OwnStationReplica::for_stream(first.stream_ref.clone());
@@ -2831,9 +2835,9 @@ async fn own_station_live_bootstrap_admits_only_current_original_and_continuous_
         floor_reason: arkret_wire::ReadableFloorReason::MembershipJoin,
     };
     let (client, server) = client(vec![
-        serde_json::to_value(snapshot_at_floor(vec![head(&anchor)], 5)).unwrap(),
+        wire_snapshot(&snapshot_at_floor(vec![head(&anchor)], 5)),
         serde_json::json!({"committed_events":[withheld(anchor.clone())],"readable_floor":floor,"truncated":false}),
-        serde_json::to_value(snapshot_at_floor(vec![head(&next)], 5)).unwrap(),
+        wire_snapshot(&snapshot_at_floor(vec![head(&next)], 5)),
         serde_json::json!({"committed_events":[withheld(next.clone())],"readable_floor":floor,"truncated":false}),
     ]);
     let mut replica = OwnStationReplica::for_stream(anchor.stream_ref.clone());
@@ -2913,10 +2917,10 @@ async fn own_station_scan_race_requires_a_fresh_covering_bound_current() {
         "truncated":false
     });
     let (client, server) = client(vec![
-        serde_json::to_value(old).unwrap(),
+        wire_snapshot(&old),
         page.clone(),
         page,
-        serde_json::to_value(current).unwrap(),
+        wire_snapshot(&current),
     ]);
     let mut replica = OwnStationReplica::for_stream(first.stream_ref.clone());
     replica
@@ -3053,12 +3057,12 @@ async fn own_station_historical_snapshot_basis_preserves_newer_current_after_han
         floor_reason: arkret_wire::ReadableFloorReason::MembershipJoin,
     };
     let (client, server) = client(vec![
-        serde_json::to_value(&current).unwrap(),
-        serde_json::to_value(&current).unwrap(),
-        serde_json::to_value(&historical).unwrap(),
-        serde_json::to_value(&historical).unwrap(),
-        serde_json::to_value(&historical).unwrap(),
-        serde_json::to_value(&historical).unwrap(),
+        wire_snapshot(&current),
+        wire_snapshot(&current),
+        wire_snapshot(&historical),
+        wire_snapshot(&historical),
+        wire_snapshot(&historical),
+        wire_snapshot(&historical),
     ]);
     let mut replica =
         OwnStationReplica::for_stream(historical.visible_stream_heads[0].stream_ref.clone());
@@ -3207,12 +3211,7 @@ async fn signed_pin_floor_changes_only_on_a_new_reader_bound_cut() {
         (cut(6, 4, vec![entry]), true),
         (cut(7, 4, vec![]), true),
     ];
-    let (client, server) = client(
-        cases
-            .iter()
-            .map(|(cut, _)| serde_json::to_value(cut).unwrap())
-            .collect(),
-    );
+    let (client, server) = client(cases.iter().map(|(cut, _)| wire_snapshot(&cut)).collect());
     let mut replica =
         OwnStationReplica::for_stream(initial.visible_stream_heads[0].stream_ref.clone());
     for (cut, accepted) in cases {
@@ -3235,7 +3234,7 @@ async fn signed_pin_floor_changes_only_on_a_new_reader_bound_cut() {
         arkret_wire::DidCoreId::new("ak:did_core:web:station.example").unwrap(),
     );
     let (other, other_server, _) = observed_client_for_account(
-        vec![serde_json::to_value(cut(8, 4, vec![])).unwrap()],
+        vec![wire_snapshot(&cut(8, 4, vec![]))],
         bob,
         Arc::new(std::sync::atomic::AtomicBool::new(true)),
     );
@@ -3262,8 +3261,7 @@ async fn call_current_cut_rejects_changed_same_revision_key_partial_and_delayed_
     let fixture =
         arkret_schema_conformance::spec_json_artifact("fixtures/call-current-fixture.json")
             .expect("the pinned Call fixture must be available");
-    let initial: RealmStateSnapshot =
-        serde_json::from_value(fixture["checkpoints"][10].clone()).unwrap();
+    let initial: RealmStateSnapshot = call_checkpoint(fixture["checkpoints"][10].clone());
     let resign_identity = |mut snapshot: RealmStateSnapshot| {
         let mut core = serde_json::to_value(&snapshot).unwrap();
         core.as_object_mut().unwrap().remove("snapshot_id");
@@ -3301,13 +3299,12 @@ async fn call_current_cut_rejects_changed_same_revision_key_partial_and_delayed_
         )
     });
     let partial = resign_identity(partial);
-    let delayed: RealmStateSnapshot =
-        serde_json::from_value(fixture["checkpoints"][9].clone()).unwrap();
+    let delayed: RealmStateSnapshot = call_checkpoint(fixture["checkpoints"][9].clone());
     let (client, server) = client(vec![
-        serde_json::to_value(&initial).unwrap(),
-        serde_json::to_value(changed_key).unwrap(),
-        serde_json::to_value(partial).unwrap(),
-        serde_json::to_value(delayed).unwrap(),
+        wire_snapshot(&initial),
+        wire_snapshot(&changed_key),
+        wire_snapshot(&partial),
+        wire_snapshot(&delayed),
     ]);
     let mut replica =
         OwnStationReplica::for_stream(initial.visible_stream_heads[0].stream_ref.clone());
@@ -3340,8 +3337,7 @@ async fn hidden_call_stream_keeps_axis_integrity_when_it_reappears_at_a_newer_he
     let fixture =
         arkret_schema_conformance::spec_json_artifact("fixtures/call-current-fixture.json")
             .expect("the pinned Call fixture must be available");
-    let initial: RealmStateSnapshot =
-        serde_json::from_value(fixture["checkpoints"][10].clone()).unwrap();
+    let initial: RealmStateSnapshot = call_checkpoint(fixture["checkpoints"][10].clone());
     let fix_identity = |mut snapshot: RealmStateSnapshot| {
         let core =
             arkret_canonical::unsigned_value(&snapshot, &["snapshot_id", "signature"]).unwrap();
@@ -3387,9 +3383,9 @@ async fn hidden_call_stream_keeps_axis_integrity_when_it_reappears_at_a_newer_he
         .unwrap() = serde_json::from_value(old.clone()).unwrap();
     let regressed = fix_identity(regressed);
     let (client, server) = client(vec![
-        serde_json::to_value(&initial).unwrap(),
-        serde_json::to_value(&hidden).unwrap(),
-        serde_json::to_value(regressed).unwrap(),
+        wire_snapshot(&initial),
+        wire_snapshot(&hidden),
+        wire_snapshot(&regressed),
     ]);
     let mut replica =
         OwnStationReplica::for_stream(initial.visible_stream_heads[0].stream_ref.clone());
@@ -3480,12 +3476,7 @@ async fn signed_current_cuts_preserve_commit_coordinates_across_actual_installat
         (signed(vec![head_at(10, 9)]), false),
         (independent, true),
     ];
-    let (client, server) = client(
-        cases
-            .iter()
-            .map(|(cut, _)| serde_json::to_value(cut).unwrap())
-            .collect(),
-    );
+    let (client, server) = client(cases.iter().map(|(cut, _)| wire_snapshot(&cut)).collect());
     let mut replica =
         OwnStationReplica::for_stream(initial.visible_stream_heads[0].stream_ref.clone());
     let mut staging = crate::RealmReplica::new(initial.realm_id.clone());
@@ -3543,10 +3534,10 @@ async fn own_station_current_watermark_survives_hidden_stream_and_empty_cut_mism
         commit_id: arkret_wire::StreamCommitId::from_digest([9; 32]),
     };
     let (client, server) = client(vec![
-        serde_json::to_value(snapshot(vec![realm_head.clone(), first.clone()])).unwrap(),
+        wire_snapshot(&snapshot(vec![realm_head.clone(), first.clone()])),
         serde_json::json!({"committed_events":[],"readable_floor":ReadableFloor { oldest_position: 7, floor_commit_id: arkret_wire::StreamCommitId::from_digest([7;32]), floor_reason: arkret_wire::ReadableFloorReason::MembershipJoin },"truncated":false}),
-        serde_json::to_value(snapshot(vec![realm_head.clone()])).unwrap(),
-        serde_json::to_value(snapshot(vec![realm_head, lower])).unwrap(),
+        wire_snapshot(&snapshot(vec![realm_head.clone()])),
+        wire_snapshot(&snapshot(vec![realm_head, lower])),
     ]);
     let mut replica = OwnStationReplica::new(crate::test_fixtures::realm_id());
     replica
@@ -3866,4 +3857,39 @@ fn high_sensitivity_events_enforce_g_signed_stream_commit_and_reject_stale_autho
             .unwrap()
     );
     let _ = &keys as &dyn RealmAuthorityKeyDirectory;
+}
+
+fn wire_snapshot(snapshot: &RealmStateSnapshot) -> serde_json::Value {
+    let mut pages = snapshot.compact_pages().unwrap();
+    assert_eq!(pages.len(), 1);
+    serde_json::json!({"manifest":snapshot,"page":arkret_wire::SnapshotPage{
+        snapshot_id:snapshot.snapshot_id.clone(),page_index:0,entries:pages.pop().unwrap(),next_cursor:None
+    }})
+}
+
+fn call_checkpoint(mut manifest: serde_json::Value) -> RealmStateSnapshot {
+    let mut rows = manifest
+        .as_object_mut()
+        .unwrap()
+        .remove("current_state_entries")
+        .unwrap();
+    rows.as_array_mut()
+        .unwrap()
+        .sort_by_key(|r| r["selector"]["kind"].as_str().unwrap().to_owned());
+    let manifest: arkret_wire::SnapshotManifest = serde_json::from_value(manifest).unwrap();
+    let page = arkret_wire::SnapshotPage {
+        snapshot_id: manifest.snapshot_id.clone(),
+        page_index: 0,
+        entries: serde_json::from_value(rows).unwrap(),
+        next_cursor: None,
+    };
+    arkret_wire::SnapshotFirst {
+        manifest,
+        page: Some(page),
+        next_cursor: None,
+    }
+    .start()
+    .unwrap()
+    .finish()
+    .unwrap()
 }

@@ -278,7 +278,7 @@ fn challenge_reply(
     .unwrap();
     let context = fixture.client.context().unwrap();
     let challenge = arkret_models_crypto::RealmActorBackupUnlockChallenge {
-        challenge_id: arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(
+        challenge_token: arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(
             [21; 32],
         ))
         .unwrap(),

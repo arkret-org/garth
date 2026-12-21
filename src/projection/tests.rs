@@ -378,7 +378,7 @@ fn an_account_frame_emits_context_then_per_stream_deltas() {
         sidecar_admissions: None,
         kind: AccountSubscribeFrameKind::Delta,
         cursor: Some("ak:cursor:b25l".to_owned()),
-        realms: Some(AccountSubscribeRealms {
+        realms_page: Some(AccountSubscribeRealms {
             entries: BTreeMap::from([(
                 realm_id().to_string(),
                 RealmSyncEntry {

@@ -563,7 +563,7 @@ pub fn account_frame_to_client_events(
     }
 
     let mut realm_events = Vec::new();
-    if let Some(realms) = &frame.realms {
+    if let Some(realms) = &frame.realms_page {
         for (realm, entry) in &realms.entries {
             let realm_id = RealmId::new(realm.clone())?;
             if entry.unavailable.is_some() {

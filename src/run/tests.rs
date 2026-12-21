@@ -250,7 +250,7 @@ fn delta_frame(cursor: &str) -> AccountSubscribeFrame {
         sidecar_admissions: None,
         kind: AccountSubscribeFrameKind::Delta,
         cursor: Some(cursor.to_owned()),
-        realms: None,
+        realms_page: None,
         to_device: None,
         device_lists: None,
         account_data: None,

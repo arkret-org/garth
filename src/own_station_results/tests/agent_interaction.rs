@@ -19,11 +19,11 @@ fn current(position: u64, generation: u64) -> RealmStateSnapshot {
 }
 
 fn wire(snapshot: &RealmStateSnapshot) -> serde_json::Value {
-    serde_json::to_value(snapshot).unwrap()
+    wire_snapshot(snapshot)
 }
 
 fn seal(mut snapshot: RealmStateSnapshot) -> RealmStateSnapshot {
-    let mut value = wire(&snapshot);
+    let mut value = serde_json::to_value(&snapshot).unwrap();
     value.as_object_mut().unwrap().remove("snapshot_id");
     value.as_object_mut().unwrap().remove("signature");
     snapshot.snapshot_id = RealmSnapshotId::from_digest(arkret_canonical::sha256_bytes(

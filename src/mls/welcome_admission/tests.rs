@@ -171,7 +171,7 @@ fn claim_record() -> KeyPackageClaimRecord {
             leaf_allocation_digest: None,
             issuer_station_id: station(),
             source_station_id: committer().station_id,
-            claim_request_id: Base64UrlString::new("Y2xhaW0tcmVxdWVzdC1pZC0x").unwrap(),
+            claim_request_token: Base64UrlString::new("Y2xhaW0tcmVxdWVzdC1pZC0x").unwrap(),
             request_digest: arkret_wire::Hash::new(format!("sha256:{}", "1".repeat(64))).unwrap(),
             claim_id: welcome("0").keypackage_claim_ref,
 
@@ -221,12 +221,12 @@ fn claim_record() -> KeyPackageClaimRecord {
 /// The claim outcome as the recipient's Station first serialized it,
 /// with the receipt's `claims_digest` over `claims`.
 fn outcome(claims: Vec<KeyPackageClaimRecord>) -> KeyPackagesClaimResponseBody {
-    let claim_request_id = Base64UrlString::new("Y2xhaW0tcmVxdWVzdC1pZC0x").unwrap();
+    let claim_request_token = Base64UrlString::new("Y2xhaW0tcmVxdWVzdC1pZC0x").unwrap();
     KeyPackagesClaimResponseBody {
         endpoint_auth_bundles: Vec::new(),
-        claim_request_id: claim_request_id.clone(),
+        claim_request_token: claim_request_token.clone(),
         claim_receipt: arkret_models_crypto::PeerKeyPackageClaimReceipt {
-            claim_request_id,
+            claim_request_token,
             request_digest: arkret_wire::Hash::new(format!("sha256:{}", "1".repeat(64))).unwrap(),
             claims_digest: arkret_wire::Hash::new(
                 arkret_canonical::canonical_sha256(&claims).unwrap(),
@@ -740,7 +740,7 @@ fn the_welcome_consume_command_binds_the_durable_join() {
     .unwrap();
     let receipt = &request;
     assert_eq!(request.claim_id, welcome.keypackage_claim_ref);
-    assert_eq!(receipt.claim_request_id, claims.claim_request_id);
+    assert_eq!(receipt.claim_request_token, claims.claim_request_token);
     assert_eq!(
         receipt.keypackage_ref.as_str(),
         claim_record().keypackage_ref
