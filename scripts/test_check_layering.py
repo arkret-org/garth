@@ -66,9 +66,9 @@ class LayeringTests(unittest.TestCase):
         path = host / "src/extra.rs"
         for source in (
             "source.\n self_mls_roster_authority(request)",
-            "roster::verify_frozen_member_roster_prefix(pages, request)",
-            "struct RosterHistoryTask {}",
-            "enum RosterHistoryPhase {}",
+            "roster::install_verified_member_roster_bindings(group, verified, material, recovery)",
+            "arkret::install_verified_mls_self_roster_bindings(group, pages, request, material)",
+            "arkret::install_verified_mls_self_roster_bindings_with_recovery(group, pages, request, material, recovery)",
         ):
             with self.subTest(source=source), patch.object(Path, "rglob", return_value=[path]), \
                     patch.object(Path, "read_text", return_value=source):

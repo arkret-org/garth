@@ -39,8 +39,7 @@ def check_tree(output, target, history):
 def check_host(host):
     # Check new modules too, so moving an SDK call to a helper cannot bypass the gate.
     roster = re.compile(
-        r"\b(?:struct\s+RosterHistoryTask|enum\s+RosterHistoryPhase)\b"
-        r"|\b(?:self_mls_roster_authority|verify_frozen_member_roster_prefix|install_verified_member_roster_bindings|verify_installation_add_origins)\s*\("
+        r"\b(?:self_mls_roster_authority|install_verified_member_roster_bindings|install_verified_mls_self_roster_bindings(?:_with_recovery)?)\s*\("
     )
     configuration = re.compile(
         r"\b(?:applet_configuration_submit|applet_bot_command_prepare|classify_preview_error_priority)\b"

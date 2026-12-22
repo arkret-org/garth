@@ -309,7 +309,10 @@ use station_replica::*;
 
 mod originals;
 use originals::*;
-pub use originals::{verify_high_sensitivity_commit_authority, verify_pairing_original};
+pub use originals::{
+    match_segment_original, verify_high_sensitivity_commit_authority, verify_pairing_original,
+    verify_realm_segment_authority,
+};
 
 /// One original Event from a real Device's accepted Station and current host
 /// context. Its producer key is resolved through the same historical verifier
@@ -451,6 +454,92 @@ pub async fn consume_own_station_device_event(
 
 fn request_id() -> RequestId {
     RequestId::new_v7_at(arkret_canonical::Timestamp::now().as_millisecond().max(0) as u64)
+}
+
+/// Only the display layer consumes this value. It never replaces the signed
+/// account profile that was used to confirm a contact's identity.
+pub async fn realm_display_override(
+    client: &OwnStationStateClient,
+    realm: &RealmId,
+    profile: &arkret_models_identity::actor_profile_operations::ResolvedActorProfile,
+) -> Result<Option<String>> {
+    use arkret_models_applet::exact_current_state::{
+        ActorProfileRealmOverrideSelector, ActorProfileRealmOverrideSelectorKind,
+        ExactCurrentState, ExactCurrentStateReadRequestBody, ExactCurrentStateReadResponseBody,
+        ExactCurrentStateSelector,
+    };
+    let id =
+        arkret_models_collaboration::actor_profile_resolution::validate_resolved_actor_profile(
+            profile,
+        )
+        .map_err(|_| protocol("invalid profile ownership evidence"))?;
+    let stream = StreamRef::Realm {
+        realm_id: realm.clone(),
+    };
+    let snapshot = client.snapshot_head(&stream).await?;
+    consume_bound_snapshot(&snapshot, &stream)?;
+    let state = snapshot.value()?;
+    let head = state
+        .visible_stream_heads
+        .iter()
+        .find(|head| head.stream_ref == stream)
+        .ok_or_else(|| protocol("missing profile realm head"))?;
+    let request = ExactCurrentStateReadRequestBody {
+        stream_ref: stream.clone(),
+        selector: ExactCurrentStateSelector::ActorProfileRealmOverride(
+            ActorProfileRealmOverrideSelector {
+                kind: ActorProfileRealmOverrideSelectorKind::ActorProfileRealmOverride,
+                actor_profile_id: id,
+            },
+        ),
+    };
+    let answer = client
+        .exact_current_state(&request, state.governance_generation)
+        .await?;
+    let row = match answer.value()? {
+        ExactCurrentStateReadResponseBody::NeverWritten {
+            effective_stream_head,
+            ..
+        } if effective_stream_head == head => return Ok(None),
+        ExactCurrentStateReadResponseBody::Present {
+            effective_stream_head,
+            current_state: ExactCurrentState::ActorProfileRealmOverride(row),
+            ..
+        } if effective_stream_head == head => row,
+        _ => return Err(protocol("profile override crossed its read cut")),
+    };
+    let mut positions = BTreeMap::new();
+    for assertion in &row.value.assertions {
+        let event_id = assertion.tag_id.event_id();
+        let original = client.committed_event_get(event_id).await?;
+        let CommittedEventView::Full(full) = original.value()? else {
+            return Err(protocol("missing profile override original"));
+        };
+        if full.commit.stream_ref != stream
+            || &full.commit.event_ref != event_id
+            || &full.event.event_id != event_id
+            || full.event.actor_id != profile.actor_id
+            || full.event.kind != arkret_wire::EventKind::ActorProfileRealmOverride
+            || full.event.applet_id.is_some()
+            || full.event.executed_by.is_some()
+            || serde_json::json!(full.event.payload) != serde_json::json!(assertion.value)
+            || (full.commit.stream_position == row.revision.stream_position
+                && full.commit.commit_id != row.revision.commit_id)
+        {
+            return Err(protocol(
+                "profile override does not match its accepted original",
+            ));
+        }
+        positions.insert(event_id.clone(), full.commit.stream_position);
+    }
+    answer.value()?;
+    let folded = row
+        .fold_in_commit_order(&positions)
+        .map_err(|_| protocol("invalid profile override history"))?;
+    Ok(folded
+        .get("display_name")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned))
 }
 
 fn protocol(message: &str) -> Error {

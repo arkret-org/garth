@@ -111,7 +111,7 @@ pub(super) fn prepare_original(
         .kind
         .requires_authority_signature(&payload_value, None)
     {
-        validate_high_sensitivity_commit_signature_shape(&full.commit)?;
+        validate_commit_signature_shape(&full.commit)?;
     }
     let suite = event
         .event_id
@@ -711,12 +711,10 @@ pub(super) async fn verify_prepared_originals(
     Ok(signers)
 }
 
-fn validate_high_sensitivity_commit_signature_shape(
-    commit: &arkret_wire::StreamCommit,
-) -> Result<()> {
+fn validate_commit_signature_shape(commit: &arkret_wire::StreamCommit) -> Result<()> {
     if !arkret_canonical::serde_helpers::signature_64::valid(commit.signature.signature.as_str()) {
         return Err(protocol(
-            "high-sensitivity StreamCommit lacks a canonical 64-byte G authority signature",
+            "StreamCommit lacks a canonical 64-byte G authority signature",
         ));
     }
     let did =
@@ -746,11 +744,68 @@ pub fn verify_high_sensitivity_commit_authority(
     {
         return Ok(false);
     }
-    validate_high_sensitivity_commit_signature_shape(&full.commit)?;
+    validate_commit_signature_shape(&full.commit)?;
     let verified = arkret_identity::verify_realm_authority_bundle(bundle, freshness, keys)
         .map_err(|error| protocol(&error.to_string()))?;
     verified
         .verify_committed_item(full, keys)
         .map_err(|error| protocol(&error.to_string()))?;
     Ok(true)
+}
+
+use arkret_models_collaboration::sync_frames::committed_event_subscribe::{
+    AnchoredStreamCommit, SelfReadCommit,
+};
+
+/// Bind a checkpoint to a separately admitted original from the same station.
+/// This comparison does not establish independent evidence of authorship.
+pub fn match_segment_original(
+    anchor: &AnchoredStreamCommit,
+    original: &arkret_wire::StreamCommit,
+) -> Result<()> {
+    original
+        .validate_content_address()
+        .map_err(|error| protocol(&error.to_string()))?;
+    validate_commit_signature_shape(original)?;
+    if &AnchoredStreamCommit::from(original) != anchor {
+        return Err(protocol("checkpoint differs from admitted segment tail"));
+    }
+    Ok(())
+}
+
+/// Audit an ordered Realm segment against its historical authority. Callers
+/// separately establish the disclosed Events' producer and admission evidence.
+pub fn verify_realm_segment_authority(
+    cores: &[SelfReadCommit],
+    anchor: &AnchoredStreamCommit,
+    bundle: &arkret_wire::RealmAuthorityBundle,
+    freshness: &arkret_identity::RealmAuthorityFreshness,
+    keys: &dyn arkret_identity::RealmAuthorityKeyDirectory,
+) -> Result<()> {
+    let tail = cores.last().ok_or_else(|| protocol("empty segment"))?;
+    for core in cores {
+        core.validate_content_address()
+            .map_err(|error| protocol(&error.to_string()))?;
+        if core.stream_ref != tail.stream_ref
+            || core.governance_generation != tail.governance_generation
+            || core.authority_ref != tail.authority_ref
+        {
+            return Err(protocol("stream or tenure changed inside segment"));
+        }
+    }
+    for pair in cores.windows(2) {
+        if pair[0].stream_position.checked_add(1) != Some(pair[1].stream_position)
+            || pair[1].previous_commit_id.as_ref() != Some(&pair[0].commit_id)
+        {
+            return Err(protocol("segment predecessor mismatch"));
+        }
+    }
+    let original = anchor
+        .bind(tail)
+        .map_err(|error| protocol(&error.to_string()))?;
+    validate_commit_signature_shape(&original)?;
+    arkret_identity::verify_realm_authority_bundle(bundle, freshness, keys)
+        .map_err(|error| protocol(&error.to_string()))?
+        .verify_commit(&original, keys)
+        .map_err(|error| protocol(&error.to_string()))
 }

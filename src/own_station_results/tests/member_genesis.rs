@@ -39,12 +39,12 @@ pub(crate) fn founding_original() -> (CommittedEventFullView, ResolvedSignerKey)
 fn founding_original_with_purpose(
     purpose: arkret_models_kernel::events_payloads::realm::RealmPurpose,
 ) -> (CommittedEventFullView, ResolvedSignerKey) {
-    founding_original_for_station(purpose, None)
+    founding_original_for_station(purpose, &native_station())
 }
 
 fn founding_original_for_station(
     purpose: arkret_models_kernel::events_payloads::realm::RealmPurpose,
-    station: Option<&arkret_test_kit::service_identity::ServiceIdentityFixture>,
+    station: &arkret_test_kit::service_identity::ServiceIdentityFixture,
 ) -> (CommittedEventFullView, ResolvedSignerKey) {
     use arkret_models_kernel::authority_commit::AccountDeviceHistoricalSignerFact;
     use arkret_models_kernel::events_payloads::realm::{RealmCreatePayload, RealmGenesis};
@@ -56,7 +56,7 @@ fn founding_original_for_station(
         arkret_wire::GenesisSalt::new("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA").unwrap(),
         arkret_wire::TrustDomainId::new("ak:trust_domain:station.example").unwrap(),
         arkret_wire::SecurityClass::Standard,
-        station.map_or_else(|| account.station_id.clone(), |s| s.service_id.clone()),
+        station.service_id.clone(),
         arkret_wire::JoinRule::Invite,
         arkret_wire::HistoryAccess::SinceJoin,
         arkret_wire::Discoverability::Listed,
@@ -118,18 +118,24 @@ fn founding_original_for_station(
     commit.authority_ref =
         arkret_wire::StreamCommitAuthorityRef::GenesisOrChangeEvent(event.event_id.clone());
     commit.producer_signer_fact_digest = Some(fact.digest().unwrap());
-    let mut commit = seal_native_fixture_commit(commit);
-    if let Some(station) = station {
-        commit.signature = arkret_signatures::detached_object::sign_detached_object(
-            &arkret_canonical::canonical::unsigned_value(&commit, &["signature"]).unwrap(),
-            DetachedSignatureContext::StreamCommit,
-            station.verification_method.clone(),
-            commit.committed_at,
-            &station.signing_key,
-        )
-        .unwrap();
-    }
+    let commit = seal_founding_commit(commit, station);
     (CommittedEventFullView { event, commit }, key)
+}
+
+fn seal_founding_commit(
+    commit: arkret_wire::StreamCommit,
+    station: &arkret_test_kit::service_identity::ServiceIdentityFixture,
+) -> arkret_wire::StreamCommit {
+    let mut commit = seal_native_fixture_commit(commit);
+    commit.signature = arkret_signatures::detached_object::sign_detached_object(
+        &arkret_canonical::canonical::unsigned_value(&commit, &["signature"]).unwrap(),
+        DetachedSignatureContext::StreamCommit,
+        station.verification_method.clone(),
+        commit.committed_at,
+        &station.signing_key,
+    )
+    .unwrap();
+    commit
 }
 
 pub(crate) fn native_client(
@@ -152,7 +158,19 @@ pub(crate) fn native_client_materials(
     base: &str,
     original: &CommittedEventFullView,
 ) -> NativeClientMaterials {
-    native_client_materials_for_station(base, original, None)
+    native_client_materials_for_station(base, original, &native_station())
+}
+
+fn native_station() -> arkret_test_kit::service_identity::ServiceIdentityFixture {
+    arkret_test_kit::service_identity::ServiceIdentityFixture::webvh(
+        &url::Url::parse("https://station.example/").unwrap(),
+        743,
+        [43; 32],
+        "signing-1",
+        crate::test_fixtures::at(0) - jiff::SignedDuration::from_hours(24),
+        arkret_canonical::Timestamp::now(),
+    )
+    .unwrap()
 }
 
 /// Historical consumers receive a genuine, reproducible WebVH Station history.
@@ -163,27 +181,19 @@ pub(crate) fn historical_native_client_materials(
     NativeClientMaterials,
     arkret_test_kit::service_identity::ServiceIdentityFixture,
 ) {
-    let station = arkret_test_kit::service_identity::ServiceIdentityFixture::webvh(
-        &url::Url::parse("https://station.example/").unwrap(),
-        743,
-        [43; 32],
-        "signing-1",
-        crate::test_fixtures::at(0) - jiff::SignedDuration::from_hours(24),
-        arkret_canonical::Timestamp::now(),
-    )
-    .unwrap();
+    let station = native_station();
     let (original, _) = founding_original_for_station(
         arkret_models_kernel::events_payloads::realm::RealmPurpose::Collaboration,
-        Some(&station),
+        &station,
     );
-    let materials = native_client_materials_for_station(base, &original, Some(&station));
+    let materials = native_client_materials_for_station(base, &original, &station);
     (original, materials, station)
 }
 
 fn native_client_materials_for_station(
     base: &str,
     original: &CommittedEventFullView,
-    station: Option<&arkret_test_kit::service_identity::ServiceIdentityFixture>,
+    station: &arkret_test_kit::service_identity::ServiceIdentityFixture,
 ) -> NativeClientMaterials {
     use arkret_identity::{
         RealmAuthorityFreshness, RealmAuthorityKeyMap, verify_realm_authority_bundle,
@@ -193,7 +203,7 @@ fn native_client_materials_for_station(
         "station",
         43,
     );
-    let method = if let Some(station) = station {
+    let method = {
         route.service_id = station.service_id.clone();
         route.resolution = station.resolution.clone();
         route.document = station.resolution.normalized_did_document.to_w3c().unwrap();
@@ -205,8 +215,6 @@ fn native_client_materials_for_station(
             version_id: projection.version_id,
         };
         station.verification_method.clone()
-    } else {
-        arkret_wire::DidUrl::new("did:web:station.example#signing-1").unwrap()
     };
     let now = arkret_canonical::Timestamp::now();
     let nonce = arkret_wire::Base64UrlString::new("AAAAAAAAAAAAAAAAAAAAAA").unwrap();
@@ -581,7 +589,7 @@ async fn native_genesis_rejects_bad_key_target_unavailable_and_retirement() {
                 arkret_wire::Hash::new(arkret_canonical::sha256_digest(b"different original fact"))
                     .unwrap(),
             );
-            full.commit = seal_native_fixture_commit(full.commit);
+            full.commit = seal_founding_commit(full.commit, &native_station());
         }
         if failure == "key" {
             key.public_key_base64url =
@@ -664,7 +672,7 @@ async fn native_genesis_rejects_uncommitted_fact_and_wrong_realm_before_signer_q
         match failure {
             "fact" => {
                 full.commit.producer_signer_fact_digest = None;
-                full.commit = seal_native_fixture_commit(full.commit);
+                full.commit = seal_founding_commit(full.commit, &native_station());
             }
             "position" => full.commit.stream_position = 1,
             "predecessor" => {

@@ -1505,7 +1505,7 @@ async fn assert_bounded_window_dependencies(
         assert_eq!(
             requests
                 .iter()
-                .filter(|line| line.contains("/scan "))
+                .filter(|line| line.contains("/scan?include_authority_signatures=true "))
                 .count(),
             usize::from(matches!(
                 failure,
@@ -2586,7 +2586,10 @@ async fn native_genesis_disclosed_full_remains_ordinary_missing_digest_unavailab
         "GET must confirm its exact original scan row"
     );
     assert!(observed[0].starts_with("get /_arkret/self/committed-events/"));
-    assert!(observed[1].starts_with("post /_arkret/self/streams/scan "));
+    assert!(
+        observed[1]
+            .starts_with("post /_arkret/self/streams/scan?include_authority_signatures=true ")
+    );
     assert!(
         !observed
             .iter()
@@ -3844,6 +3847,20 @@ fn high_sensitivity_events_enforce_g_signed_stream_commit_and_reject_stale_autho
         verify_high_sensitivity_commit_authority(&valid_full, None, &bundle, &freshness, &keys)
             .unwrap()
     );
+    use arkret_models_collaboration::sync_frames::committed_event_subscribe::{
+        AnchoredStreamCommit, SelfReadCommit,
+    };
+    let core = SelfReadCommit::from(&valid_full.commit);
+    let anchor = AnchoredStreamCommit::from(&valid_full.commit);
+    match_segment_original(&anchor, &valid_full.commit).unwrap();
+    let audit = |cores: &[SelfReadCommit], sig: &AnchoredStreamCommit| {
+        verify_realm_segment_authority(cores, sig, &bundle, &freshness, &keys)
+    };
+    audit(std::slice::from_ref(&core), &anchor).unwrap();
+    assert!(audit(&[core.clone(), core.clone()], &anchor).is_err());
+    let stale = AnchoredStreamCommit::from(&stale_full.commit);
+    assert!(match_segment_original(&stale, &valid_full.commit).is_err());
+    assert!(audit(&[core], &stale).is_err());
     let _ = &keys as &dyn RealmAuthorityKeyDirectory;
 }
 

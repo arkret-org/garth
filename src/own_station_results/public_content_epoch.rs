@@ -33,8 +33,6 @@ pub async fn read_public_content_epoch(
     );
     let request =
         arkret_models_kernel::mls_roster_authority::MlsMemberRosterAuthorityReadRequestBody {
-            installation_nonce: None,
-            full_manifest_digest: None,
             effective_scope: context.effective_scope.clone(),
             target_commit_event_ref: current.current_mls_commit_event_ref.clone(),
             target_epoch: current.epoch,

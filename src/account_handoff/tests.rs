@@ -475,35 +475,31 @@ fn bound_completion_resume_routes_contradictions_and_stale_grants_without_guessi
 }
 
 #[test]
-fn oidc_handoff_digest_and_signature_are_built_in_canonical_order() {
-    let request = oidc_account_handoff_request(
-        OidcAccountHandoffInput {
-            request_id: RequestId::new(
-                "ak:request:01964137-0000-7000-8000-000000000001".to_owned(),
-            )
+fn oidc_handoff_uses_flat_canonical_request() {
+    let request = oidc_account_handoff_request(OidcAccountHandoffInput {
+        request_id: RequestId::new("ak:request:01964137-0000-7000-8000-000000000001".to_owned())
             .unwrap(),
-            audience_id: DidCoreId::new("ak:did_core:webvh:z6mkfixture:service.example").unwrap(),
-            issuer_uri: "https://auth.example".to_owned(),
-            client_id: "inkson".to_owned(),
-            redirect_uri: "https://app.example/auth/callback".to_owned(),
-            state: "state".to_owned(),
-            nonce: "nonce".to_owned(),
-            authorization_code: "code".to_owned(),
-            code_verifier: "verifier".to_owned(),
-        },
-        |bytes| Ok(arkret_canonical::base64url_encode(bytes)),
-    )
+        audience_id: DidCoreId::new("ak:did_core:webvh:z6mkfixture:service.example").unwrap(),
+        issuer_uri: "https://auth.example".to_owned(),
+        client_id: "inkson".to_owned(),
+        redirect_uri: "https://app.example/auth/callback".to_owned(),
+        state: "state-for-testing".to_owned(),
+        nonce: "nonce-for-testing".to_owned(),
+        authorization_code: "code".to_owned(),
+        code_verifier: "v".repeat(43),
+    })
     .unwrap();
-
-    assert_eq!(request.proof.challenge, "nonce");
-    assert!(
-        request
-            .proof
-            .request_canonical_digest
-            .as_str()
-            .starts_with("sha256:")
+    assert_eq!(request.challenge, request.nonce);
+    assert_eq!(
+        request.canonical_request_digest().unwrap().as_str(),
+        arkret_canonical::canonical_sha256(&request).unwrap()
     );
-    assert!(!request.proof.signature.is_empty());
+    assert!(
+        serde_json::to_value(&request)
+            .unwrap()
+            .get("proof")
+            .is_none()
+    );
 }
 
 #[test]
