@@ -1,7 +1,6 @@
 //! Durable reservations shared across hosts. The backend atomically advances
 //! an exclusive high-water and only then returns the first allocated number.
 use std::collections::BTreeMap;
-use std::ops::Range;
 use std::sync::Mutex;
 
 use arkret_models_collaboration::signal_plaintext::SignalSequence;
@@ -54,7 +53,7 @@ pub trait SignalCounterStore {
 
 #[derive(Default)]
 pub struct SignalCounters {
-    sequences: Mutex<BTreeMap<(String, String), Range<u64>>>,
+    sequence_floors: Mutex<BTreeMap<(String, String), u64>>,
 }
 
 impl SignalCounters {
@@ -65,42 +64,38 @@ impl SignalCounters {
         device: &arkret_wire::DeviceId,
         scope: &arkret_wire::ScopeRef,
     ) -> crate::Result<SignalSequence> {
-        const BLOCK: u64 = 256;
+        // A second tab may issue a higher sequence between any two calls.
+        // Never spend a local block tail after that shared high-water moved.
         let domain = signal_sequence_domain(actor, device, scope)?;
         let key = (store.namespace().to_owned(), domain.clone());
-        let minimum = {
-            let mut map = self.sequences.lock().unwrap_or_else(|err| err.into_inner());
-            if let Some(range) = map.get_mut(&key) {
-                if let Some(value) = range.next() {
-                    return Ok(SignalSequence::new(value));
-                }
-                range.end
-            } else {
-                1
-            }
-        };
+        let minimum = self
+            .sequence_floors
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .get(&key)
+            .copied()
+            .unwrap_or(1);
         let first = store
             .reserve(Reservation {
                 domain,
-                size: BLOCK,
+                size: 1,
                 minimum,
                 allow_missing: minimum == 1,
             })
             .await?;
-        let end = first
-            .checked_add(BLOCK)
+        let next = first
+            .checked_add(1)
             .ok_or_else(|| crate::Error::Storage("Signal sequence exhausted".into()))?;
-        let mut map = self.sequences.lock().unwrap_or_else(|err| err.into_inner());
-        let range = map.entry(key).or_insert(1..1);
-        // An overlapping reservation can finish late, even after a newer
-        // block has been exhausted. Never install a lower block in that case.
-        if let Some(value) = range.next() {
-            return Ok(SignalSequence::new(value));
-        }
-        if first < range.end {
+        let mut floors = self
+            .sequence_floors
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        let floor = floors.entry(key).or_insert(1);
+        // A slower concurrent reservation may finish after a higher one.
+        if first < *floor {
             return Err(crate::Error::Storage("Signal reservation regressed".into()));
         }
-        *range = (first + 1)..end;
+        *floor = next;
         Ok(SignalSequence::new(first))
     }
 
