@@ -717,7 +717,7 @@ fn signer(
     }
 }
 
-/// decision 0121: the consume command's durable receipt names the claim
+/// the consume command's durable receipt names the claim
 /// the Welcome was verified against, this Station, the scope's group, the
 /// joined epoch and the delivery's durable receipt digest, and both the
 /// receipt and the command carry the endpoint signature over their exact

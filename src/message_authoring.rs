@@ -415,7 +415,6 @@ impl std::fmt::Display for MessageAuthoringFailure {
 }
 
 /// The two current MLS send-gate refusals (encryption-and-audit §2.5.2,
-/// decision 0100).
 ///
 /// Every encrypted application Event path classifies a Station answer through
 /// this typed view of the registered codes, never through problem detail text,

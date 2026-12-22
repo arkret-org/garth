@@ -261,7 +261,7 @@ pub fn verify_welcome_claim<'a>(
 
 /// The signed `keypackages/consume` command a Welcome's endpoint sends once
 /// the group state the Welcome joined is durable (device-lifecycle.md §9
-/// consume, decision 0121).
+/// consume).
 ///
 /// `outcome` is the claim outcome the Welcome was verified against
 /// ([`verify_welcome_claim`]); the receipt names its claim request and the
