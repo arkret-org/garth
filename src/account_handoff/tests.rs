@@ -475,35 +475,27 @@ fn bound_completion_resume_routes_contradictions_and_stale_grants_without_guessi
 }
 
 #[test]
-fn oidc_handoff_digest_and_signature_are_built_in_canonical_order() {
-    let request = oidc_account_handoff_request(
-        OidcAccountHandoffInput {
-            request_id: RequestId::new(
-                "ak:request:01964137-0000-7000-8000-000000000001".to_owned(),
-            )
+fn oidc_handoff_request_keeps_only_the_http_proof() {
+    let request = oidc_account_handoff_request(OidcAccountHandoffInput {
+        request_id: RequestId::new("ak:request:01964137-0000-7000-8000-000000000001".to_owned())
             .unwrap(),
-            audience_id: DidCoreId::new("ak:did_core:webvh:z6mkfixture:service.example").unwrap(),
-            issuer_uri: "https://auth.example".to_owned(),
-            client_id: "inkson".to_owned(),
-            redirect_uri: "https://app.example/auth/callback".to_owned(),
-            state: "state".to_owned(),
-            nonce: "nonce".to_owned(),
-            authorization_code: "code".to_owned(),
-            code_verifier: "verifier".to_owned(),
-        },
-        |bytes| Ok(arkret_canonical::base64url_encode(bytes)),
-    )
+        audience_id: DidCoreId::new("ak:did_core:webvh:z6mkfixture:service.example").unwrap(),
+        issuer_uri: "https://auth.example".to_owned(),
+        client_id: "inkson".to_owned(),
+        redirect_uri: "https://app.example/auth/callback".to_owned(),
+        state: "state".repeat(4),
+        nonce: "nonce".repeat(4),
+        authorization_code: "code".to_owned(),
+        code_verifier: "verifier".repeat(6),
+    })
     .unwrap();
-
-    assert_eq!(request.proof.challenge, "nonce");
-    assert!(
-        request
-            .proof
-            .request_canonical_digest
-            .as_str()
-            .starts_with("sha256:")
+    assert_eq!(request.challenge, request.nonce);
+    let mut changed = request.clone();
+    changed.authorization_code.push('2');
+    assert_ne!(
+        request.canonical_request_digest().unwrap(),
+        changed.canonical_request_digest().unwrap()
     );
-    assert!(!request.proof.signature.is_empty());
 }
 
 #[test]

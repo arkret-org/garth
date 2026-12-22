@@ -7,21 +7,19 @@
 use std::collections::BTreeSet;
 
 use arkret_models_identity::{
-    AccountHandoffBinding, AccountHandoffRequestBody, AccountHandoffResponseBody,
-    IdentityBindingPurpose, IdentityCreationCommandKind, IdentityCreationControlProofKind,
-    IdentityCreationGoal, IdentityCreationLease, IdentityCreationLeaseState,
-    IdentityCreationLocalArtifactKind, IdentityCreationRecoveryKeyState,
-    IdentityCreationRegistration, InitialSessionGrantIntent, PrincipalRegistrationAnchor,
-    ReservedIdentityCreation, UnsignedAccountHandoffAuthenticationProof,
-    UnsignedAccountHandoffRequestBody, UnsignedIdentityCreationControlProof,
+    AccountHandoffAuthenticationProofKind, AccountHandoffBinding, AccountHandoffRequestBody,
+    AccountHandoffResponseBody, IdentityBindingPurpose, IdentityCreationCommandKind,
+    IdentityCreationControlProofKind, IdentityCreationGoal, IdentityCreationLease,
+    IdentityCreationLeaseState, IdentityCreationLocalArtifactKind,
+    IdentityCreationRecoveryKeyState, IdentityCreationRegistration, InitialSessionGrantIntent,
+    PrincipalRegistrationAnchor, ReservedIdentityCreation, UnsignedIdentityCreationControlProof,
     UnsignedIdentityCreationControlProofBody,
 };
 use arkret_models_kernel::account_operations::{
     AccountRegisterRequestBody, AccountRegisterResponseBody,
 };
 use arkret_wire::{
-    Base64UrlString, DetachedSignatureAlgorithm, DeviceId, Did, DidCoreId, Hash, PcrGenesisUnit,
-    RequestId,
+    DetachedSignatureAlgorithm, DeviceId, Did, DidCoreId, Hash, PcrGenesisUnit, RequestId,
 };
 
 use crate::{Error, Result};
@@ -531,33 +529,27 @@ pub fn account_handoff_disposition(
     })
 }
 
-/// Build and holder-sign the one-shot OIDC code exchange for an account
-/// handoff. The signing callback must use the same key as the request DPoP JWK.
+/// Build the flat exchange. The HTTP client binds the whole body in its DPoP.
 pub fn oidc_account_handoff_request(
     input: OidcAccountHandoffInput,
-    sign: impl FnOnce(&[u8]) -> Result<String>,
 ) -> Result<AccountHandoffRequestBody> {
-    let unsigned = UnsignedAccountHandoffRequestBody::new(
-        input.request_id,
-        UnsignedAccountHandoffAuthenticationProof {
-            // The authorization transaction nonce is the protocol challenge
-            // for this code-exchange transcript.
-            challenge: input.nonce.clone(),
-            audience_id: input.audience_id,
-            issuer_uri: input.issuer_uri,
-            client_id: input.client_id,
-            redirect_uri: input.redirect_uri,
-            state: input.state,
-            nonce: input.nonce,
-            authorization_code: input.authorization_code,
-            code_verifier: input.code_verifier,
-        },
-    )?;
-    let signature =
-        Base64UrlString::new(sign(&unsigned.canonical_signing_bytes()?)?).map_err(|error| {
-            crate::Error::Protocol(format!("invalid account handoff signature: {error}"))
-        })?;
-    Ok(unsigned.attach_signature(signature)?)
+    let request = AccountHandoffRequestBody {
+        request_id: input.request_id,
+        proof_kind: AccountHandoffAuthenticationProofKind::OidcCodeExchange,
+        // The authorization transaction nonce is the protocol challenge
+        // for this code-exchange transcript.
+        challenge: input.nonce.clone(),
+        audience_id: input.audience_id,
+        issuer_uri: input.issuer_uri,
+        client_id: input.client_id,
+        redirect_uri: input.redirect_uri,
+        state: input.state,
+        nonce: input.nonce,
+        authorization_code: input.authorization_code,
+        code_verifier: input.code_verifier,
+    };
+    request.validate()?;
+    Ok(request)
 }
 
 /// Authenticated host context frozen with the registration intent, never UI state.
