@@ -475,7 +475,7 @@ fn bound_completion_resume_routes_contradictions_and_stale_grants_without_guessi
 }
 
 #[test]
-fn oidc_handoff_uses_flat_canonical_request() {
+fn oidc_handoff_request_keeps_only_the_http_proof() {
     let request = oidc_account_handoff_request(OidcAccountHandoffInput {
         request_id: RequestId::new("ak:request:01964137-0000-7000-8000-000000000001".to_owned())
             .unwrap(),
@@ -483,22 +483,28 @@ fn oidc_handoff_uses_flat_canonical_request() {
         issuer_uri: "https://auth.example".to_owned(),
         client_id: "inkson".to_owned(),
         redirect_uri: "https://app.example/auth/callback".to_owned(),
-        state: "state-for-testing".to_owned(),
-        nonce: "nonce-for-testing".to_owned(),
+        state: "state".repeat(4),
+        nonce: "nonce".repeat(4),
         authorization_code: "code".to_owned(),
-        code_verifier: "v".repeat(43),
+        code_verifier: "verifier".repeat(6),
     })
     .unwrap();
     assert_eq!(request.challenge, request.nonce);
-    assert_eq!(
-        request.canonical_request_digest().unwrap().as_str(),
-        arkret_canonical::canonical_sha256(&request).unwrap()
-    );
     assert!(
         serde_json::to_value(&request)
             .unwrap()
             .get("proof")
             .is_none()
+    );
+    assert_eq!(
+        request.canonical_request_digest().unwrap().as_str(),
+        arkret_canonical::canonical_sha256(&request).unwrap()
+    );
+    let mut changed = request.clone();
+    changed.authorization_code.push('2');
+    assert_ne!(
+        request.canonical_request_digest().unwrap(),
+        changed.canonical_request_digest().unwrap()
     );
 }
 

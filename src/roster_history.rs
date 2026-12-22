@@ -105,3 +105,43 @@ async fn read_pages(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cold_load_rechecks_the_signed_page_and_target_before_use() {
+        let fixture = arkret_schema_conformance::spec_json_artifact(
+            "fixtures/mls-roster-client-roles-fixture.json",
+        )
+        .unwrap();
+        let page: Page = serde_json::from_value(
+            fixture["schema_validation_cases"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|case| case["case_id"] == "signed_roster_genesis")
+                .unwrap()["instance"]
+                .clone(),
+        )
+        .unwrap();
+        let manifest = &page.roster.manifest;
+
+        let selector = Selector {
+            effective_scope: manifest.effective_scope.clone(),
+            target_commit_event_ref: manifest.target_commit_event_ref.clone(),
+            target_epoch: manifest.target_epoch,
+            caller_actor_id: manifest.caller_actor_id.clone(),
+            cursor: None,
+        };
+        let bytes = arkret_canonical::canonical_json_bytes(&[page]).unwrap();
+        let mut pages: Vec<Page> = serde_json::from_slice(&bytes).unwrap();
+        roster::VerifiedMlsMemberRoster::verify(&pages, &selector).unwrap();
+        let mut other = selector.clone();
+        other.target_epoch += 1;
+        assert!(roster::VerifiedMlsMemberRoster::verify(&pages, &other).is_err());
+        pages[0].roster.page_index = 1;
+        assert!(roster::VerifiedMlsMemberRoster::verify(&pages, &selector).is_err());
+    }
+}

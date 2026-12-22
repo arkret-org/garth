@@ -529,14 +529,15 @@ pub fn account_handoff_disposition(
     })
 }
 
-/// Build and holder-sign the one-shot OIDC code exchange for an account
-/// handoff. The HTTP client binds the complete body in the DPoP proof.
+/// Build the flat exchange. The HTTP client binds the whole body in its DPoP.
 pub fn oidc_account_handoff_request(
     input: OidcAccountHandoffInput,
 ) -> Result<AccountHandoffRequestBody> {
-    let body = AccountHandoffRequestBody {
+    let request = AccountHandoffRequestBody {
         request_id: input.request_id,
         proof_kind: AccountHandoffAuthenticationProofKind::OidcCodeExchange,
+        // The authorization transaction nonce is the protocol challenge
+        // for this code-exchange transcript.
         challenge: input.nonce.clone(),
         audience_id: input.audience_id,
         issuer_uri: input.issuer_uri,
@@ -547,8 +548,8 @@ pub fn oidc_account_handoff_request(
         authorization_code: input.authorization_code,
         code_verifier: input.code_verifier,
     };
-    body.canonical_request_digest()?;
-    Ok(body)
+    request.validate()?;
+    Ok(request)
 }
 
 /// Authenticated host context frozen with the registration intent, never UI state.
