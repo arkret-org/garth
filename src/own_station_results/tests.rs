@@ -2586,7 +2586,10 @@ async fn native_genesis_disclosed_full_remains_ordinary_missing_digest_unavailab
         "GET must confirm its exact original scan row"
     );
     assert!(observed[0].starts_with("get /_arkret/self/committed-events/"));
-    assert!(observed[1].starts_with("post /_arkret/self/streams/scan "));
+    assert!(
+        observed[1]
+            .starts_with("post /_arkret/self/streams/scan?include_authority_signatures=true ")
+    );
     assert!(
         !observed
             .iter()
