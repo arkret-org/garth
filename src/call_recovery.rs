@@ -4,7 +4,6 @@ use std::collections::BTreeSet;
 
 use arkret_models_collaboration::events_payloads::call::{
     CallFocus, CallLifecycleState, CallMode, CallRosterCurrentValue, CallRosterDelta,
-    ParticipantBinding,
 };
 use arkret_wire::{
     ActorId, CallId, CurrentSelector, CurrentState, DeviceId, EndpointId, MlsGroupValue, ScopeRef,
@@ -19,7 +18,9 @@ pub struct FocusLeg<'a> {
     pub device: &'a str,
     pub participant: &'a str,
     pub focus: &'a str,
-    pub binding: &'a ParticipantBinding,
+    pub audio: bool,
+    pub video: bool,
+    pub screen: bool,
 }
 
 impl FocusLeg<'_> {
@@ -42,7 +43,7 @@ pub struct CallMediaEpochCut {
 }
 
 impl CallMediaEpochCut {
-    /// The roster can change on refresh. The other five axes must retain
+    /// Other legs may change independently. The five authority axes must retain
     /// their own revisions, even if two axes exchange commit IDs.
     pub fn resolve(
         scope: &ScopeRef,
@@ -136,7 +137,12 @@ impl CallMediaEpochCut {
             };
             (&entry.source_commit.commit_id == commit
                 && leg.matches(&entry.value)
-                && participant.participant_binding.as_ref() == Some(leg.binding))
+                && participant.participant_binding.is_some()
+                && participant.media.as_ref().is_some_and(|media| {
+                    (!leg.audio || media.audio == Some(true))
+                        && (!leg.video || media.video == Some(true))
+                        && (!leg.screen || media.screen == Some(true))
+                }))
             .then_some(&entry.source_commit.commit_id)
         })
     }

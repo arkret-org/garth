@@ -117,7 +117,7 @@ impl OwnStationHumanPcrGenesis {
     }
 
     /// Resolve one original without restoring old private MLS state or
-    /// installing its historical authorization as current. The founding pair
+    /// installing its historical authorization as current. The founding unit
     /// already has independent registration/root and Device-possession proofs.
     /// Successors require the exact scan row and original self-admission key.
     pub async fn read_original(&self, event_id: &EventId) -> Result<OwnStationHumanPcrEvent<'_>> {
@@ -255,16 +255,17 @@ pub async fn read_own_station_human_pcr_genesis(
     let founding_request = StreamScanRequestBody {
         stream_ref: stream,
         direction: StreamScanDirection::After(None),
-        limit: 2,
+        limit: 3,
     };
     let founding = source.scan_commit_stream(&founding_request).await?;
     let [
         CommittedEventView::Full(create),
         CommittedEventView::Full(authorize),
+        CommittedEventView::Full(policy),
     ] = founding.value()?.committed_events.as_slice()
     else {
         return Err(protocol(
-            "PCR founding read requires both complete original Events",
+            "PCR founding read requires three complete original Events",
         ));
     };
     if founding.session() != principal.session()
@@ -273,6 +274,13 @@ pub async fn read_own_station_human_pcr_genesis(
             .commit
             .validate_successor_of(&create.commit)
             .is_err()
+        || policy
+            .commit
+            .validate_successor_of(&authorize.commit)
+            .is_err()
+        || policy.commit.stream_position != 2
+        || policy.commit.governance_generation != 0
+        || policy.commit.authority_ref != create.commit.authority_ref
         || authorize.commit.stream_position != 1
         || authorize.commit.governance_generation != 0
         || authorize.commit.authority_ref != create.commit.authority_ref
@@ -290,7 +298,13 @@ pub async fn read_own_station_human_pcr_genesis(
     }
     authorize.validate_shape()?;
     authorize.commit.validate_content_address()?;
-    let unit = PcrGenesisUnit::new(create.event.clone(), authorize.event.clone())?;
+    policy.validate_shape()?;
+    policy.commit.validate_content_address()?;
+    let unit = PcrGenesisUnit::new(
+        create.event.clone(),
+        authorize.event.clone(),
+        policy.event.clone(),
+    )?;
     let payload: arkret_models_kernel::events_payloads::realm::RealmCreatePayload =
         serde_json::from_value(serde_json::to_value(&create.event.payload)?)?;
     let target = payload

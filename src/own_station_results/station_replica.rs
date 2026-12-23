@@ -356,8 +356,69 @@ impl OwnStationReplica {
         candidate.context = Some(ReplicaContext::Session(response.session().clone()));
         *self = candidate;
         Ok(OwnStationScanPage {
-            response,
+            response: PageSource::Scan(response),
             verified_signers,
+        })
+    }
+
+    /// Extend an admitted public prefix with full originals from one authenticated
+    /// account frame. An earlier signed snapshot is never relabelled as current.
+    pub async fn apply_account_segment(
+        &mut self,
+        client: &OwnStationStateClient,
+        stream: &StreamRef,
+        rows: Vec<CommittedEventView>,
+        authority: &arkret_identity::VerifiedRealmAuthority,
+        keys: &arkret_identity::RealmAuthorityKeyMap,
+    ) -> Result<OwnStationScanPage> {
+        let session = client.session()?.clone();
+        self.check_context(&session)?;
+        let after = self
+            .head(stream)
+            .ok_or_else(|| protocol("missing admitted Account prefix"))?
+            .stream_position;
+        if self.is_sidecar
+            || rows.is_empty()
+            || rows.len() > 200
+            || stream.realm_id() != Some(authority.realm_id())
+            || self.generations.get(stream) != Some(&authority.current_generation())
+        {
+            return Err(protocol("Account segment needs a continuous public tenure"));
+        }
+        for row in &rows {
+            let commit = row.commit();
+            if commit.governance_generation != authority.current_generation() {
+                return Err(protocol("Account segment changes tenure"));
+            }
+            authority
+                .verify_commit(commit, keys)
+                .map_err(|e| protocol(&e.to_string()))?;
+        }
+        let request = StreamScanRequestBody {
+            stream_ref: stream.clone(),
+            direction: StreamScanDirection::After(Some(after)),
+            limit: rows.len() as u16,
+        };
+        let rows = StreamScanResponseBody {
+            committed_events: rows,
+            readable_floor: self.history_floors.get(stream).cloned(),
+            truncated: false,
+            endpoint_auth_bundles: vec![],
+        };
+        let mut candidate = self.clone();
+        candidate.snapshot = None;
+        let verified_signers = candidate
+            .apply_verified_scan(client, &request, &rows)
+            .await?;
+        client.check_session()?;
+        *self = candidate;
+        Ok(OwnStationScanPage {
+            verified_signers,
+            response: PageSource::Account {
+                client: client.clone(),
+                session,
+                rows,
+            },
         })
     }
 

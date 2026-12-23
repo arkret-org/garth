@@ -358,6 +358,15 @@ pub(crate) fn accepted_items(
             }),
         ) => vec![pair(&value.commit_event, commit)],
         (
+            SelfAuthoritySubmitRequestBody::CallFounder(value),
+            SelfAuthoritySubmitResponseBody::CallFounder(accepted),
+        ) => value
+            .events
+            .iter()
+            .zip(&accepted.commits)
+            .map(|(event, commit)| pair(&event.event, commit))
+            .collect(),
+        (
             SelfAuthoritySubmitRequestBody::OrdinaryRealmBootstrap(value),
             SelfAuthoritySubmitResponseBody::OrdinaryRealmBootstrap(accepted),
         ) => value
@@ -494,6 +503,12 @@ impl QueuedSubmission {
         ))
     }
 
+    pub fn call_founder(
+        unit: arkret_models_kernel::authority_commit::CallFounderSubmission,
+    ) -> Result<Self> {
+        Self::from_self(SelfAuthoritySubmitRequestBody::CallFounder(unit))
+    }
+
     fn from_self(request: SelfAuthoritySubmitRequestBody) -> Result<Self> {
         request.validate()?;
         let validate = |event: &arkret_wire::Event| {
@@ -508,6 +523,12 @@ impl QueuedSubmission {
             SelfAuthoritySubmitRequestBody::MlsCommit(value) => {
                 validate(&value.commit_event)?;
                 value.commit_event.event_id.clone()
+            }
+            SelfAuthoritySubmitRequestBody::CallFounder(value) => {
+                for item in &value.events {
+                    validate(&item.event)?;
+                }
+                value.events[0].event.event_id.clone()
             }
             SelfAuthoritySubmitRequestBody::OrdinaryRealmBootstrap(value) => {
                 for item in &value.events {
@@ -543,6 +564,7 @@ impl QueuedSubmission {
         match &self.request {
             SelfAuthoritySubmitRequestBody::Event(value) => &value.event,
             SelfAuthoritySubmitRequestBody::MlsCommit(value) => &value.commit_event,
+            SelfAuthoritySubmitRequestBody::CallFounder(value) => &value.events[0].event,
             SelfAuthoritySubmitRequestBody::OrdinaryRealmBootstrap(value) => &value.events[0].event,
             SelfAuthoritySubmitRequestBody::DirectConversationFounding(value) => {
                 &value.events[0].event
@@ -580,7 +602,8 @@ impl QueuedSubmission {
         }
         match outcome {
             SelfAuthoritySubmitResponseBody::Ordinary(value) => self.apply_outcome(value),
-            value @ (SelfAuthoritySubmitResponseBody::OrdinaryRealmBootstrap(_)
+            value @ (SelfAuthoritySubmitResponseBody::CallFounder(_)
+            | SelfAuthoritySubmitResponseBody::OrdinaryRealmBootstrap(_)
             | SelfAuthoritySubmitResponseBody::DirectConversationFounding(_)) => {
                 self.state = SubmissionState::UnitCommitted {
                     outcome: Box::new(value),

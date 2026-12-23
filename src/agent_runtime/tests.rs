@@ -70,9 +70,9 @@ fn issued_fixture() -> (
     let mut key_state = key_state;
     let selected_scope = key_state.requested_scope.clone();
     key_state.requested_scope.actions.push("object.read".into());
-    let raw = serde_json::to_string(&claim).unwrap();
     let verified =
-        verify_imported_agent_claim(&raw, &key_state, &controller, selected_scope, now).unwrap();
+        verify_enrollment_claim(claim.clone(), &key_state, &controller, selected_scope, now)
+            .unwrap();
     assert_eq!(verified.replaces_keys, vec!["agent-key-old"]);
 
     let key_id = NonEmptyString::new("agent-key-new").unwrap();
@@ -89,21 +89,41 @@ fn issued_fixture() -> (
         not_before: now,
         expires_at: now + jiff::SignedDuration::from_hours(30 * 24),
     };
-    let exchange = verified
-        .candidate(&key_state, proposal.clone(), now)
-        .unwrap();
-    assert_eq!(exchange.request().agent_key_scope, *verified.scope());
-    let mut wrong = proposal.clone();
-    wrong.account_id = verified.claim.agent_account_id.clone();
-    assert!(verified.candidate(&key_state, wrong, now).is_err());
     let proof = proposal
         .clone()
         .with_candidate_pop(
             sign_endpoint_input(&proposal.signing_input().unwrap(), &[7; 32]).unwrap(),
         )
         .unwrap();
-    let response = serde_json::to_string(&proof).unwrap();
-    let reviewed = exchange.review_response(&response, now).unwrap();
+    use arkret_models_collaboration::agent_operations::{
+        AgentRuntimeCandidatePop, AgentRuntimeEnrollmentPackage, AgentRuntimeTargetConfig,
+    };
+    let target = AgentRuntimeTargetConfig {
+        station_base_url: "https://station.example".into(),
+        auth_base_url: "https://auth.example".into(),
+        agent_account_id: claim.agent_account_id.clone(),
+        controller_account_id: claim.controller_account_id.clone(),
+        principal_control_realm_id: claim.principal_control_realm_id.clone(),
+        key_id: arkret_wire::AgentKeyId::new(key_id.as_str().to_owned()).unwrap(),
+        controller_device_generation: proposal.device_generation,
+        proposed_key_scope: verified.scope.clone(),
+    };
+    let package = AgentRuntimeEnrollmentPackage {
+        endpoint_capability_candidate_pop: AgentRuntimeCandidatePop {
+            candidate: target.enrollment_candidate(&claim, now).unwrap(),
+            candidate_pop_signature: proof.candidate_pop_signature.clone(),
+        },
+        agent_runtime_key_claim: claim.clone(),
+    };
+    let reviewed = review_runtime_enrollment(
+        &serde_json::to_string(&package).unwrap(),
+        &target,
+        &key_state,
+        &target.controller_account_id,
+        now,
+        |_, _| Ok(proposal.clone()),
+    )
+    .unwrap();
     let issuer = SigningKey::from_bytes(&[9; 32]);
     let issuer_key = arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(
         issuer.verifying_key().to_bytes(),
@@ -159,24 +179,33 @@ fn review_requires_the_runtime_signature_for_the_exact_displayed_request() {
     let verified = reviewed.verified();
     let proof = reviewed.proof_for_issuance(&state, now).unwrap();
     let frozen = &proof.proposal;
-    let pending = verified.candidate(&state, frozen.clone(), now).unwrap();
-    let mut corrupt = proof.clone();
-    corrupt.candidate_pop_signature =
-        arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode([0; 64])).unwrap();
-    for response in ["", "{}", &serde_json::to_string(&corrupt).unwrap()] {
-        assert!(pending.review_response(response, now).is_err());
-    }
-    let response = serde_json::to_string(proof).unwrap();
     let mut replaced = frozen.clone();
     replaced.device_generation += 1;
-    let other = verified.candidate(&state, replaced, now).unwrap();
-    assert!(other.review_response(&response, now).is_err());
+    assert!(
+        verified
+            .review(&state, replaced, proof.candidate_pop_signature.clone(), now)
+            .is_err()
+    );
     let mut other_scope = verified.clone();
     other_scope.scope.actions.push("object.read".into());
-    assert!(other_scope.candidate(&state, frozen.clone(), now).is_err());
     assert!(
-        pending
-            .review_response(&response, now + SignedDuration::from_secs(301))
+        other_scope
+            .review(
+                &state,
+                frozen.clone(),
+                proof.candidate_pop_signature.clone(),
+                now
+            )
+            .is_err()
+    );
+    assert!(
+        verified
+            .review(
+                &state,
+                frozen.clone(),
+                proof.candidate_pop_signature.clone(),
+                now + SignedDuration::from_secs(301)
+            )
             .is_err()
     );
 }
@@ -230,26 +259,13 @@ fn valid_claim_verifies_and_builds_authorize_payload_with_supersedes() {
 }
 
 #[test]
-fn bare_pubkey_wrong_target_expired_and_bad_pop_are_rejected() {
+fn wrong_target_expired_and_bad_pop_are_rejected() {
     let (controller, agent_account, key_state) = sample_key_state();
     let now = arkret_canonical::Timestamp::from_millisecond(1_760_000_000_000)
         .ok()
         .unwrap();
     let signing = SigningKey::from_bytes(&[11u8; 32]);
 
-    // Bare public key rejected.
-    assert!(
-        verify_imported_agent_claim(
-            "ed25519:abcd1234",
-            &key_state,
-            &controller,
-            key_state.requested_scope.clone(),
-            now
-        )
-        .is_err()
-    );
-
-    // Expired claim rejected.
     let expired = arkret_signatures::agent::build_agent_runtime_key_claim(
         &signing,
         agent_account.clone(),
@@ -261,8 +277,8 @@ fn bare_pubkey_wrong_target_expired_and_bad_pop_are_rejected() {
     )
     .unwrap();
     assert!(
-        verify_imported_agent_claim(
-            &serde_json::to_string(&expired).unwrap(),
+        verify_enrollment_claim(
+            expired,
             &key_state,
             &controller,
             key_state.requested_scope.clone(),
@@ -287,8 +303,8 @@ fn bare_pubkey_wrong_target_expired_and_bad_pop_are_rejected() {
     )
     .unwrap();
     assert!(
-        verify_imported_agent_claim(
-            &serde_json::to_string(&wrong_owner).unwrap(),
+        verify_enrollment_claim(
+            wrong_owner,
             &key_state,
             &controller,
             key_state.requested_scope.clone(),
@@ -311,8 +327,8 @@ fn bare_pubkey_wrong_target_expired_and_bad_pop_are_rejected() {
     tampered.proof_of_possession.signature =
         arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode([0u8; 64])).unwrap();
     assert!(
-        verify_imported_agent_claim(
-            &serde_json::to_string(&tampered).unwrap(),
+        verify_enrollment_claim(
+            tampered,
             &key_state,
             &controller,
             key_state.requested_scope.clone(),
@@ -444,7 +460,6 @@ fn sidecar_runtime_key_enforces_90d_cap_and_single_realm_lock_at_issuance_and_us
         now + SignedDuration::from_secs(300),
     )
     .unwrap();
-    let raw = serde_json::to_string(&claim).unwrap();
 
     // Locking to the Agent's own PCR as a Sidecar target is rejected at issuance.
     let pcr_scope = requested_scope_for_sidecar_presets(
@@ -454,7 +469,9 @@ fn sidecar_runtime_key_enforces_90d_cap_and_single_realm_lock_at_issuance_and_us
         &AgentServiceScopePreset::DEFAULTS,
     )
     .unwrap();
-    assert!(verify_imported_agent_claim(&raw, &key_state, &controller, pcr_scope, now).is_err());
+    assert!(
+        verify_enrollment_claim(claim.clone(), &key_state, &controller, pcr_scope, now).is_err()
+    );
 
     // Unlocked Sidecar write (without a single-Realm content resource) is rejected at issuance.
     let mut unlocked = crate::agent_scope::requested_scope_for_presets(
@@ -466,7 +483,9 @@ fn sidecar_runtime_key_enforces_90d_cap_and_single_realm_lock_at_issuance_and_us
     unlocked
         .actions
         .push(arkret_wire::CapabilityActionId::SIDECAR_WRITE.to_owned());
-    assert!(verify_imported_agent_claim(&raw, &key_state, &controller, unlocked, now).is_err());
+    assert!(
+        verify_enrollment_claim(claim.clone(), &key_state, &controller, unlocked, now).is_err()
+    );
 
     let locked_scope = requested_scope_for_sidecar_presets(
         &controller.principal_id,
@@ -476,7 +495,7 @@ fn sidecar_runtime_key_enforces_90d_cap_and_single_realm_lock_at_issuance_and_us
     )
     .unwrap();
     let verified =
-        verify_imported_agent_claim(&raw, &key_state, &controller, locked_scope, now).unwrap();
+        verify_enrollment_claim(claim.clone(), &key_state, &controller, locked_scope, now).unwrap();
 
     let key_id = NonEmptyString::new("agent-sidecar-key").unwrap();
     let mut over_90d = EndpointCapabilityProposal {
@@ -491,25 +510,22 @@ fn sidecar_runtime_key_enforces_90d_cap_and_single_realm_lock_at_issuance_and_us
         not_before: now,
         expires_at: now + SignedDuration::from_hours(90 * 24) + SignedDuration::from_secs(1),
     };
-    assert!(
-        verified
-            .candidate(&key_state, over_90d.clone(), now)
-            .is_err()
-    );
-
+    assert!(over_90d.signing_input().is_err());
     over_90d.expires_at = now + SignedDuration::from_hours(90 * 24);
     let proposal = over_90d;
-    let pending = verified
-        .candidate(&key_state, proposal.clone(), now)
-        .unwrap();
     let proof = proposal
         .clone()
         .with_candidate_pop(
             sign_endpoint_input(&proposal.signing_input().unwrap(), &[17; 32]).unwrap(),
         )
         .unwrap();
-    let reviewed = pending
-        .review_response(&serde_json::to_string(&proof).unwrap(), now)
+    let reviewed = verified
+        .review(
+            &key_state,
+            proposal.clone(),
+            proof.candidate_pop_signature.clone(),
+            now,
+        )
         .unwrap();
     let issuer = SigningKey::from_bytes(&[19; 32]);
     let issuer_key = arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(

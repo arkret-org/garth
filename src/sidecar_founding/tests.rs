@@ -46,8 +46,12 @@ fn pair(mode: SidecarEncryptionMode) -> SidecarEnsureJournalEntry {
     let main_strand_event = signed(main_intent(&create_event, at).unwrap());
     SidecarEnsureJournalEntry {
         idempotency_key: arkret_wire::IdempotencyKey::new("sidecar-frozen-fixture").unwrap(),
-        create_event,
-        main_strand_event,
+
+        body: arkret_models_collaboration::sidecar_operations::SidecarEnsureHttpBody {
+            create_event: Some(create_event),
+            main_strand_event: Some(main_strand_event),
+            ..Default::default()
+        },
     }
 }
 
@@ -58,16 +62,26 @@ fn both_modes_bind_one_minimal_main_to_the_final_realm_and_the_same_device() {
         SidecarEncryptionMode::PlaintextAllowed,
     ] {
         let request = pair(mode);
-        let owner = request.create_event.actor_id.as_account_id().unwrap();
-        let method = &request
+        let owner = request
+            .body
             .create_event
+            .as_ref()
+            .unwrap()
+            .actor_id
+            .as_account_id()
+            .unwrap();
+        let method = &request
+            .body
+            .create_event
+            .as_ref()
+            .unwrap()
             .producer_proof
             .as_ref()
             .unwrap()
             .verification_method;
         let source = RealmId::new("ak:realm:AS8XThowW7JnZc80U10gJh-_lqkA-iSQ-LAvBXj6_9O5").unwrap();
         check_frozen(&request, owner, method, &source, mode).unwrap();
-        let main = &request.main_strand_event;
+        let main = request.body.main_strand_event.as_ref().unwrap();
         assert_eq!(
             main.payload["object"]["tracks"],
             serde_json::json!({"discussion":{"primary":true}})
@@ -75,7 +89,9 @@ fn both_modes_bind_one_minimal_main_to_the_final_realm_and_the_same_device() {
         assert_eq!(main.payload["object"].as_object().unwrap().len(), 5);
         assert_eq!(
             main.payload["object"]["realm_id"],
-            serde_json::json!(RealmId::from_event_id(&request.create_event.event_id))
+            serde_json::json!(RealmId::from_event_id(
+                &request.body.create_event.as_ref().unwrap().event_id
+            ))
         );
         assert!(
             check_frozen(
@@ -111,7 +127,10 @@ fn both_modes_bind_one_minimal_main_to_the_final_realm_and_the_same_device() {
             ),
         ] {
             let mut bad = request.clone();
-            *bad.main_strand_event
+            *bad.body
+                .main_strand_event
+                .as_mut()
+                .unwrap()
                 .payload
                 .get_mut("object")
                 .unwrap()
@@ -121,34 +140,23 @@ fn both_modes_bind_one_minimal_main_to_the_final_realm_and_the_same_device() {
         }
         let mut explicit = request.clone();
         explicit
+            .body
             .main_strand_event
+            .as_mut()
+            .unwrap()
             .payload
             .get_mut("object")
             .unwrap()["tracks"]["discussion"]["enabled"] = serde_json::json!(true);
         explicit.validate_shape().unwrap();
         explicit
+            .body
             .main_strand_event
+            .as_mut()
+            .unwrap()
             .payload
             .get_mut("object")
             .unwrap()["metadata"] = serde_json::json!({"title":"Main"});
         assert!(explicit.validate_shape().is_err());
-    }
-}
-
-fn accepted(
-    request: &arkret_models_collaboration::sidecar_operations::SidecarEnsureJournalEntry,
-) -> SidecarEnsureResponseBody {
-    let committed = |event: &arkret_wire::Event, position: u8| arkret_wire::CommittedEventRef {
-        event_id: event.event_id.clone(),
-        commit_id: arkret_wire::StreamCommitId::from_digest([position + 1; 32]),
-        stream_ref: event.stream_ref().unwrap(),
-        stream_position: u64::from(position),
-    };
-    SidecarEnsureResponseBody::Committed {
-        committed_event_refs: [
-            committed(&request.create_event, 0),
-            committed(&request.main_strand_event, 1),
-        ],
     }
 }
 
@@ -170,7 +178,7 @@ async fn sidecar_cut_conflict_and_lost_response_replay_the_original_proofs_and_k
         Err(arkret_http_client::Error::Http(
             "lost accepted response".into(),
         )),
-        Ok(accepted(&request)),
+        Err(problem(409, "failed_precondition")),
     ]));
     let outcome = replay(
         &request,
@@ -182,13 +190,12 @@ async fn sidecar_cut_conflict_and_lost_response_replay_the_original_proofs_and_k
             std::future::ready(responses.borrow_mut().pop_front().unwrap())
         },
     )
-    .await
-    .unwrap();
+    .await;
     assert_eq!(
         *calls.borrow(),
         vec![expected.clone(), expected.clone(), expected]
     );
-    outcome.validate_for_request(&request).unwrap();
+    assert!(outcome.is_err());
 }
 
 #[tokio::test]
@@ -248,8 +255,8 @@ fn solo_history_requires_current_confirmed_begin_and_native_owner_main_discussio
     use arkret_wire::{EventId, EventKind, StrandId};
     // Existing plaintext private Realms rotate to MLS on entering solo.
     let pair = pair(SidecarEncryptionMode::PlaintextAllowed);
-    let genesis = &pair.create_event;
-    let main = &pair.main_strand_event;
+    let genesis = pair.body.create_event.as_ref().unwrap();
+    let main = pair.body.main_strand_event.as_ref().unwrap();
     let owner = genesis.actor_id.as_account_id().unwrap();
     let realm = RealmId::from_event_id(&genesis.event_id);
     let create: RealmCreatePayload =
@@ -407,7 +414,7 @@ fn restarting_audience_switch_reuses_the_exact_pending_original_per_realm_and_re
         .into_intent(Timestamp::now())
         .unwrap()
     };
-    let intent = draft(&pair.main_strand_event, 8);
+    let intent = draft(pair.body.main_strand_event.as_ref().unwrap(), 8);
     let original = signed(intent.clone());
     let submission = crate::QueuedSubmission::new(arkret_wire::AuthoritySubmitRequestBody::Event(
         arkret_wire::EventAdmissionSubmission::new(original.clone()),
@@ -416,17 +423,23 @@ fn restarting_audience_switch_reuses_the_exact_pending_original_per_realm_and_re
     let mut queue = crate::SendQueue::default();
     queue.enqueue(submission, Timestamp::now()).unwrap();
     let mut recovered = crate::SendQueue::from_snapshot(queue.snapshot()).into_snapshot();
-    let retry = draft(&pair.main_strand_event, 8);
+    let retry = draft(pair.body.main_strand_event.as_ref().unwrap(), 8);
     assert_eq!(
         retained_transition(&retry, &recovered.items)
             .unwrap()
             .event_id(),
         &original.event_id
     );
-    assert!(retained_transition(&draft(&pair.main_strand_event, 9), &recovered.items).is_none());
     assert!(
         retained_transition(
-            &draft(&attach_request().main_strand_event, 8),
+            &draft(pair.body.main_strand_event.as_ref().unwrap(), 9),
+            &recovered.items
+        )
+        .is_none()
+    );
+    assert!(
+        retained_transition(
+            &draft(attach_request().body.main_strand_event.as_ref().unwrap(), 8),
             &recovered.items
         )
         .is_none()

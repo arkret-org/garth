@@ -21,8 +21,7 @@ fn rejected(reason: impl std::fmt::Display) -> Error {
     Error::Protocol(reason.to_string())
 }
 
-/// The host signs the two drafts in order with its device key. The second
-/// draft cannot be prepared until the first Event has its final identity.
+/// Sign the creation first to derive the Realm ID for the remaining drafts.
 pub fn create_intent(
     owner: &AccountId,
     source: RealmId,
@@ -64,9 +63,30 @@ pub fn main_intent(create: &Event, at: Timestamp) -> Result<EventIntent> {
         ScopeRef::Realm { realm_id },
         actor,
         StrandCreatePayload {
+            initial_placement: None,
             object,
             participant_authority_digest: None,
             audience_revision: None,
+        },
+    )
+    .and_then(|draft| draft.into_intent(at))
+    .map_err(rejected)
+}
+
+pub fn initial_context_intent(
+    create: &Event,
+    source_context_ref: SidecarContextRef,
+    at: Timestamp,
+) -> Result<EventIntent> {
+    TypedEventDraft::<event_spec::SidecarContextAttach>::new(
+        ScopeRef::Realm {
+            realm_id: RealmId::from_event_id(&create.event_id),
+        },
+        create.actor_id.clone(),
+        SidecarContextAttachPayload {
+            source_context_ref,
+            revision: 1,
+            predecessor_event_ref: None,
         },
     )
     .and_then(|draft| draft.into_intent(at))
@@ -155,19 +175,30 @@ pub fn check_frozen(
     mode: SidecarEncryptionMode,
 ) -> Result<()> {
     request.validate_shape()?;
-    let create: RealmCreatePayload =
-        serde_json::from_value(serde_json::to_value(&request.create_event.payload)?)?;
-    if request.create_event.actor_id.as_account_id() != Some(owner)
+    let create: RealmCreatePayload = serde_json::from_value(serde_json::to_value(
+        &request
+            .body
+            .create_event
+            .as_ref()
+            .ok_or_else(|| rejected("missing Sidecar founding event"))?
+            .payload,
+    )?)?;
+    if request
+        .body
+        .create_event
+        .as_ref()
+        .ok_or_else(|| rejected("missing Sidecar founding event"))?
+        .actor_id
+        .as_account_id()
+        != Some(owner)
         || create.object.source_realm_id.as_ref() != Some(source)
         || create.object.encryption_mode != Some(mode)
-        || [&request.create_event, &request.main_strand_event]
-            .iter()
-            .any(|event| {
-                event
-                    .producer_proof
-                    .as_ref()
-                    .is_none_or(|proof| &proof.verification_method != method)
-            })
+        || request.events().iter().any(|event| {
+            event
+                .producer_proof
+                .as_ref()
+                .is_none_or(|proof| &proof.verification_method != method)
+        })
     {
         return Err(rejected(
             "Frozen Sidecar request belongs to a different author, source or protection mode",
@@ -191,39 +222,34 @@ pub async fn submit(
     current: impl Fn() -> bool,
 ) -> Result<FoundingOutcome> {
     let outcome = replay(request, &current, |_| http.sidecar_ensure(request)).await?;
-    let genesis: RealmCreatePayload =
-        serde_json::from_value(serde_json::to_value(&request.create_event.payload)?)?;
-    let id = RealmId::from_event_id(&request.create_event.event_id);
+    let genesis: RealmCreatePayload = serde_json::from_value(serde_json::to_value(
+        &request
+            .body
+            .create_event
+            .as_ref()
+            .ok_or_else(|| rejected("missing Sidecar founding event"))?
+            .payload,
+    )?)?;
     let view = match outcome {
-        SidecarEnsureResponseBody::Existing { existing } => {
-            if Some(existing.sidecar.encryption_mode) != genesis.object.encryption_mode {
+        SidecarEnsureResponseBody::Existing { sidecar_view, .. } => {
+            if Some(sidecar_view.sidecar.encryption_mode) != genesis.object.encryption_mode {
                 return Ok(FoundingOutcome::ReviewProtection);
             }
-            existing
+            sidecar_view
         }
-        SidecarEnsureResponseBody::Committed { .. }
-        | SidecarEnsureResponseBody::Duplicate { .. } => {
-            let owner = request
-                .create_event
-                .actor_id
-                .as_account_id()
-                .ok_or_else(|| rejected("Private founding requires a controller account"))?;
-            let view = crate::sidecar_query::get(
-                http,
-                owner,
-                &id,
-                genesis.object.source_realm_id.as_ref().map(RealmId::as_str),
-            )
-            .await?;
-            check_session(&current)?;
-            if view.main_strand_id
-                != arkret_wire::StrandId::from_event_id(&request.main_strand_event.event_id)
-            {
+        SidecarEnsureResponseBody::Committed { sidecar_view, .. }
+        | SidecarEnsureResponseBody::Duplicate { sidecar_view, .. } => {
+            let main = request
+                .body
+                .main_strand_event
+                .as_ref()
+                .ok_or_else(|| rejected("missing Sidecar main strand"))?;
+            if sidecar_view.main_strand_id != arkret_wire::StrandId::from_event_id(&main.event_id) {
                 return Err(rejected(
                     "Private view does not name the committed main discussion",
                 ));
             }
-            Box::new(view)
+            sidecar_view
         }
     };
     if genesis.object.encryption_mode != Some(view.sidecar.encryption_mode)

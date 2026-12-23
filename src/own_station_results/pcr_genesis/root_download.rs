@@ -78,7 +78,7 @@ impl OwnStationContentHistoryEvent<'_> {
         self.validate_history_selection(root_refs)?;
         let account = self.pcr.account()?;
         if summary.actor_id != ActorId::account(account.clone())
-            || summary.backup_kind != BackupKind::SecretStorage
+            || summary.backup_kind != BackupKind::ContentEpochRootDeposit
             || reader.audience.is_empty()
         {
             return Err(rejected("backup owner, kind or audience differs"));

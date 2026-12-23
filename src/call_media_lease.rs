@@ -438,7 +438,6 @@ impl MediaLeg {
 /// transport changes the eventual effect, never the identity of the join.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RefreshDecision {
-    Wait,
     Discard,
     UpdateCredentials,
     Reconnect,
@@ -475,7 +474,7 @@ impl PendingRefresh<'_> {
             || accepted_join != Some(self.commit)
             || grant.is_none()
         {
-            return RefreshDecision::Wait;
+            return RefreshDecision::Discard;
         }
         if transport_connected {
             RefreshDecision::UpdateCredentials
@@ -559,7 +558,7 @@ mod tests {
     }
 
     #[test]
-    fn pending_refresh_waits_for_its_exact_lease_after_old_transport_closes() {
+    fn renewal_requires_the_same_live_leg_and_verified_lease() {
         use RefreshDecision::*;
         let old = StreamCommitId::from_digest([1; 32]);
         let new = StreamCommitId::from_digest([2; 32]);
@@ -604,12 +603,15 @@ mod tests {
         });
         let decide =
             |join, lease, connected| refresh.decide(at(1), Some(authority), join, lease, connected);
-        assert_eq!(decide(Some(&old), grant, true), Wait);
-        assert_eq!(decide(Some(&new), None, false), Wait);
-        assert_eq!(decide(None, grant, false), Wait);
+        assert_eq!(decide(Some(&old), grant, true), Discard);
+        assert_eq!(decide(Some(&new), None, false), Discard);
+        assert_eq!(decide(None, grant, false), Discard);
         assert_eq!(decide(Some(&new), grant, false), Reconnect);
         assert_eq!(decide(Some(&new), grant, true), UpdateCredentials);
-        assert_eq!(refresh.decide(at(2), None, Some(&new), grant, false), Wait);
+        assert_eq!(
+            refresh.decide(at(2), None, Some(&new), grant, false),
+            Discard
+        );
         assert_eq!(
             refresh.decide(at(2), Some(changed), Some(&new), grant, false),
             Discard

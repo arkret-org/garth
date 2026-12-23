@@ -50,12 +50,12 @@ pub(super) fn original(
         event,
         commit: seal_native_fixture_commit_at(
             commit,
-            crate::test_fixtures::at(if position < 2 { 1 } else { 3 }),
+            crate::test_fixtures::at(if position < 3 { 1 } else { 3 }),
         ),
     }
 }
 
-pub(super) fn founding(f: &HumanPcrOriginalsFixture) -> [CommittedEventFullView; 2] {
+pub(super) fn founding(f: &HumanPcrOriginalsFixture) -> [CommittedEventFullView; 3] {
     let create = original(f, f.unit.create().clone(), 0, None);
     let authorize = original(
         f,
@@ -63,10 +63,16 @@ pub(super) fn founding(f: &HumanPcrOriginalsFixture) -> [CommittedEventFullView;
         1,
         Some(create.commit.commit_id.clone()),
     );
-    [create, authorize]
+    let policy = original(
+        f,
+        f.unit.initial_policy().clone(),
+        2,
+        Some(authorize.commit.commit_id.clone()),
+    );
+    [create, authorize, policy]
 }
 
-fn scan(rows: &[CommittedEventFullView], f: &[CommittedEventFullView; 2]) -> Value {
+fn scan(rows: &[CommittedEventFullView], f: &[CommittedEventFullView; 3]) -> Value {
     json!(StreamScanResponseBody {
         endpoint_auth_bundles: Vec::new(),
         committed_events: rows.iter().cloned().map(CommittedEventView::Full).collect(),
@@ -81,7 +87,7 @@ fn scan(rows: &[CommittedEventFullView], f: &[CommittedEventFullView; 2]) -> Val
 
 pub(super) fn setup(
     f: &HumanPcrOriginalsFixture,
-    pair: &[CommittedEventFullView; 2],
+    pair: &[CommittedEventFullView; 3],
 ) -> Vec<Value> {
     vec![
         json!(f.current_principal()),
@@ -136,14 +142,14 @@ fn successor(f: &HumanPcrOriginalsFixture, foreign: &str) -> arkret_wire::Event 
 }
 
 #[tokio::test]
-async fn control_history_joins_the_registered_pair_to_an_exact_successor_on_the_next_page() {
+async fn control_history_joins_the_registered_unit_to_an_exact_successor_on_the_next_page() {
     let f = fixture();
     let pair = founding(&f);
     let next = original(
         &f,
         successor(&f, "none"),
-        2,
-        Some(pair[1].commit.commit_id.clone()),
+        3,
+        Some(pair[2].commit.commit_id.clone()),
     );
     let reference = |row: &CommittedEventFullView| CommittedEventRef {
         event_id: row.event.event_id.clone(),
@@ -176,12 +182,7 @@ async fn control_history_joins_the_registered_pair_to_an_exact_successor_on_the_
     let pcr = read_own_station_human_pcr_genesis(&source, current)
         .await
         .unwrap();
-    assert!(
-        pcr.recovery_policies_through(&cut)
-            .await
-            .unwrap()
-            .is_empty()
-    );
+    assert!(pcr.recovery_policies_through(&cut).await.unwrap().len() == 1);
     server.join().unwrap();
 }
 
@@ -193,8 +194,8 @@ async fn durable_pcr_prefix_resumes_without_refetching_verified_founding_page() 
     let next = original(
         &f,
         successor(&f, "none"),
-        2,
-        Some(pair[1].commit.commit_id.clone()),
+        3,
+        Some(pair[2].commit.commit_id.clone()),
     );
     let reference = |row: &CommittedEventFullView| CommittedEventRef {
         event_id: row.event.event_id.clone(),
@@ -258,7 +259,8 @@ async fn durable_pcr_prefix_resumes_without_refetching_verified_founding_page() 
         pcr.recovery_policies_with_prefix(&cut, Some((&store, storage_key)))
             .await
             .unwrap()
-            .is_empty()
+            .len()
+            == 1
     );
     let final_head = store
         .read_secret_bytes_durable(storage_key)
@@ -457,10 +459,10 @@ async fn durable_pcr_revalidates_and_repairs_only_the_damaged_suffix() {
     let f = fixture();
     let pair = founding(&f);
     let cut = CommittedEventRef {
-        event_id: pair[1].event.event_id.clone(),
-        commit_id: pair[1].commit.commit_id.clone(),
-        stream_ref: pair[1].commit.stream_ref.clone(),
-        stream_position: 1,
+        event_id: pair[2].event.event_id.clone(),
+        commit_id: pair[2].commit.commit_id.clone(),
+        stream_ref: pair[2].commit.stream_ref.clone(),
+        stream_position: 2,
     };
     let store = MemorySecureKeyStore::default();
     let key = "test-pcr-suffix";
@@ -495,7 +497,7 @@ async fn durable_pcr_revalidates_and_repairs_only_the_damaged_suffix() {
             assert_eq!(pages.len(), 1);
             continue;
         }
-        assert!(result.unwrap().is_empty());
+        assert_eq!(result.unwrap().len(), 1);
         assert_eq!(pages.len(), 2);
         let slot = format!("{key}/page/{}", pages[1]);
         let bytes = store.get_secret_bytes(&slot).unwrap().unwrap();
@@ -514,10 +516,10 @@ async fn durable_pcr_stale_writer_never_overwrites_a_new_head() {
     let f = fixture();
     let pair = founding(&f);
     let cut = CommittedEventRef {
-        event_id: pair[1].event.event_id.clone(),
-        commit_id: pair[1].commit.commit_id.clone(),
-        stream_ref: pair[1].commit.stream_ref.clone(),
-        stream_position: 1,
+        event_id: pair[2].event.event_id.clone(),
+        commit_id: pair[2].commit.commit_id.clone(),
+        stream_ref: pair[2].commit.stream_ref.clone(),
+        stream_position: 2,
     };
     for withdraw in [false, true] {
         let store = MemorySecureKeyStore::default();

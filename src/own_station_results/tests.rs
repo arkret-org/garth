@@ -1483,8 +1483,14 @@ async fn assert_bounded_window_dependencies(
             Arc::new(std::sync::atomic::AtomicBool::new(true)),
         );
         let mut replica = OwnStationReplica::for_sidecar(realm_id.clone());
-        let outcome =
-            crate::history_recovery::window_pages(&source, None, &mut replica, &window).await;
+        let outcome = crate::history_recovery::window_pages(
+            &source,
+            None,
+            &mut replica,
+            &mut Default::default(),
+            &window,
+        )
+        .await;
         assert_eq!(
             outcome.is_ok(),
             matches!(failure, "none" | "native"),

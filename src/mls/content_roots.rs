@@ -656,8 +656,15 @@ impl<'a> ContentRootVault<'a> {
         for (backup, response) in &publication.accepted {
             backup.validate().map_err(rejected)?;
             if backup.actor_id != *self.subject
-                || response.backup_id != backup.backup_id
-                || response.ciphertext_digest != backup.ciphertext_digest
+                || if response.backup_id == backup.backup_id {
+                    response.ciphertext_digest != backup.ciphertext_digest
+                } else {
+                    backup.backup_kind != arkret_models_crypto::BackupKind::ContentEpochRootDeposit
+                        || !matches!(
+                            response.status,
+                            arkret_models_crypto::KeyBackupPutStatus::Duplicate
+                        )
+                }
                 || matches!(self.endpoint, EndpointId::Device { device_id }
                     if backup.signature_proof.device_id.as_ref() != Some(device_id)
                         || backup.device_id.as_ref().is_some_and(|declared| declared != device_id))
@@ -672,7 +679,7 @@ impl<'a> ContentRootVault<'a> {
                     })
                     .count()
                     != 1
-                || !refs.insert(backup.backup_id.clone())
+                || !refs.insert(response.backup_id.clone())
             {
                 return Err(rejected(
                     "root publication differs from its exact native PUT",
@@ -710,12 +717,33 @@ impl<'a> ContentRootVault<'a> {
         )?;
         let bytes = Zeroizing::new(serde_json::to_vec(&publication)?);
         for _ in 0..CAS_ATTEMPTS {
-            if let Some(refs) = self.published_backup_refs(root).await? {
-                return Ok(refs);
+            let prior = self
+                .store
+                .read_secret_bytes_durable(&key)
+                .await
+                .map_err(rejected)?;
+            if let Some(previous) = prior.as_ref() {
+                let old: RootBackupPublication = serde_json::from_slice(previous.as_slice())?;
+                self.publication_refs(&old)?;
+                if old.root_ref != root.root_ref || old.root_context != root.root_context {
+                    return Err(rejected("root publication context changed"));
+                }
+                if let (Some(before), Some(after)) = (
+                    old.accepted[0].0.recovery_policy_ref.as_ref(),
+                    publication.accepted[0].0.recovery_policy_ref.as_ref(),
+                ) && before.policy_id == after.policy_id
+                    && before.policy_revision > after.policy_revision
+                {
+                    return Err(rejected("root publication recovery policy regressed"));
+                }
             }
             if self
                 .store
-                .compare_exchange_secret_bytes_durable(&key, None, &bytes)
+                .compare_exchange_secret_bytes_durable(
+                    &key,
+                    prior.as_ref().map(|p| p.as_slice()),
+                    &bytes,
+                )
                 .await
                 .map_err(rejected)?
             {
@@ -723,6 +751,54 @@ impl<'a> ContentRootVault<'a> {
             }
         }
         Err(rejected("native PUT journal contended"))
+    }
+
+    pub async fn confirmed_root_deposits<'r>(
+        &self,
+        root: &ContentRootBackupEntry,
+        policy: &arkret_models_crypto::RecoveryPolicyRef,
+        recipients: impl Iterator<Item = &'r String>,
+    ) -> Result<Option<Vec<BackupId>>> {
+        let key = self.key(
+            "content-root-backup",
+            ("accepted-publication", &root.root_ref),
+        )?;
+        let Some(bytes) = self
+            .store
+            .read_secret_bytes_durable(&key)
+            .await
+            .map_err(rejected)?
+        else {
+            return Ok(None);
+        };
+        let publication: RootBackupPublication = serde_json::from_slice(bytes.as_slice())?;
+        if publication.root_context != root.root_context
+            || publication.root_ref != root.root_ref
+            || self.root(&root.root_ref).await?.as_ref() != Some(root)
+        {
+            return Err(rejected("root deposit differs from retained root"));
+        }
+        let mut needed = recipients
+            .map(String::as_str)
+            .collect::<std::collections::BTreeSet<_>>();
+        for (packet, _) in &publication.accepted {
+            if packet.recovery_policy_ref.as_ref() != Some(policy)
+                || packet
+                    .encryption
+                    .recipient_key_ref
+                    .as_deref()
+                    .is_none_or(|key| !needed.remove(key))
+                || packet
+                    .expires_at
+                    .is_some_and(|expiry| expiry <= arkret_canonical::Timestamp::now())
+            {
+                return Ok(None);
+            }
+        }
+        if !needed.is_empty() {
+            return Ok(None);
+        }
+        self.publication_refs(&publication).map(Some)
     }
 
     /// Historical acknowledgement of physical root custody, not a fresh

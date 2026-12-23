@@ -54,7 +54,41 @@ struct VerifiedSigners {
 
 pub struct OwnStationScanPage {
     verified_signers: VerifiedSigners,
-    response: BoundOwnStationResponse<StreamScanRequestBody, StreamScanResponseBody>,
+    response: PageSource,
+}
+enum PageSource {
+    Scan(BoundOwnStationResponse<StreamScanRequestBody, StreamScanResponseBody>),
+    Account {
+        client: OwnStationStateClient,
+        session: OwnStationSessionSnapshot,
+        rows: StreamScanResponseBody,
+    },
+}
+impl PageSource {
+    fn value(&self) -> Result<&StreamScanResponseBody> {
+        match self {
+            Self::Scan(page) => Ok(page.value()?),
+            Self::Account { client, rows, .. } => {
+                client.check_session()?;
+                Ok(rows)
+            }
+        }
+    }
+    fn into_value(self) -> Result<StreamScanResponseBody> {
+        match self {
+            Self::Scan(page) => Ok(page.into_value()?),
+            Self::Account { client, rows, .. } => {
+                client.check_session()?;
+                Ok(rows)
+            }
+        }
+    }
+    fn session(&self) -> &OwnStationSessionSnapshot {
+        match self {
+            Self::Scan(page) => page.session(),
+            Self::Account { session, .. } => session,
+        }
+    }
 }
 impl OwnStationScanPage {
     /// Exact historical account-device fact already verified against both the

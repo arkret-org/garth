@@ -9,7 +9,7 @@ use arkret_models_collaboration::events_payloads::agent::{
     AgentKeyRuntimeAttestationKind, AgentKeyScope, AgentKeySupersession,
 };
 use arkret_signatures::endpoint_auth::candidate::{
-    EndpointAgentCandidate, EndpointCapabilityCandidateProof, EndpointCapabilityProposal,
+    EndpointCapabilityCandidateProof, EndpointCapabilityProposal,
 };
 use arkret_wire::{
     AccountId, ActorId, AgentRuntimeAttestationKind, AgentRuntimeKeyClaim, AuditReasonText, DidUrl,
@@ -182,23 +182,14 @@ pub struct VerifiedAgentKeyClaim {
     replaces_keys: Vec<String>,
 }
 
-/// Parse, cryptographically verify, and target-bind an imported
-/// `AgentRuntimeKeyClaim` JSON payload. Bare public keys, invalid PoPs,
-/// expired claims, or mismatched Agent/controller/PCR targets all fail closed.
-pub fn verify_imported_agent_claim(
-    raw_json: &str,
+/// Verify the runtime statement and bind its selected owner and scope.
+fn verify_enrollment_claim(
+    claim: AgentRuntimeKeyClaim,
     key_state: &KeyState,
     active_controller: &AccountId,
     scope: AgentKeyScope,
     now: Timestamp,
 ) -> std::result::Result<VerifiedAgentKeyClaim, String> {
-    let trimmed = raw_json.trim();
-    if trimmed.is_empty() {
-        return Err("Paste a complete AgentRuntimeKeyClaim JSON object.".to_owned());
-    }
-    let claim: AgentRuntimeKeyClaim = serde_json::from_str(trimmed).map_err(|_| {
-        "Invalid AgentRuntimeKeyClaim JSON (bare public keys are not accepted).".to_owned()
-    })?;
     let (_, public_key_digest) =
         arkret_signatures::agent::verify_agent_runtime_key_claim(&claim, now)
             .map_err(|error| error.to_string())?;
@@ -257,14 +248,13 @@ impl VerifiedAgentKeyClaim {
         &self.replaces_keys
     }
 
-    /// Bind the device-issued proposal to the verified claim and explicit scope
-    /// before the host displays the exchange to another client.
-    pub fn candidate(
+    fn review(
         &self,
         state: &KeyState,
         proposal: EndpointCapabilityProposal,
+        signature: arkret_wire::Base64UrlString,
         now: Timestamp,
-    ) -> Result<PendingRuntimeKey> {
+    ) -> Result<ReviewedRuntimeKey> {
         self.check_current(state, now)?;
         let EndpointSubject::OwnedAgentRuntime { key_id, .. } = &proposal.endpoint_subject else {
             return Err(rejected("Expected an Agent runtime candidate"));
@@ -293,16 +283,13 @@ impl VerifiedAgentKeyClaim {
                 "Sidecar runtime key candidate cannot target the Agent's PCR",
             ));
         }
-        let exchange = EndpointAgentCandidate {
-            candidate: proposal,
-            agent_key_scope: self.scope.clone(),
-        };
-        exchange
-            .validate_exchange(now, exchange.candidate.device_generation)
+        proposal
+            .validate_exchange(now, proposal.device_generation)
             .map_err(rejected)?;
-        Ok(PendingRuntimeKey {
+        let proof = proposal.with_candidate_pop(signature).map_err(rejected)?;
+        Ok(ReviewedRuntimeKey {
             verified: self.clone(),
-            exchange,
+            proof,
         })
     }
 
@@ -692,36 +679,49 @@ fn authorize_intent(state: &KeyState, payload: &AgentKeyAuthorizePayload) -> Res
     .map_err(rejected)
 }
 
-/// The exact request displayed to the runtime. Neither its scope nor its
-/// issuer can be replaced by the response sent back by the runtime.
-#[derive(Clone, Debug)]
-pub struct PendingRuntimeKey {
-    verified: VerifiedAgentKeyClaim,
-    exchange: EndpointAgentCandidate,
-}
-
-impl PendingRuntimeKey {
-    pub fn verified(&self) -> &VerifiedAgentKeyClaim {
-        &self.verified
+/// Validate both signatures against the exact target before the issuer confirms the key.
+pub fn review_runtime_enrollment(
+    raw_json: &str,
+    target: &arkret_models_collaboration::agent_operations::AgentRuntimeTargetConfig,
+    state: &KeyState,
+    active_controller: &AccountId,
+    now: Timestamp,
+    propose: impl FnOnce(
+        EndpointSubject,
+        Timestamp,
+    ) -> std::result::Result<EndpointCapabilityProposal, String>,
+) -> Result<ReviewedRuntimeKey> {
+    let package: arkret_models_collaboration::agent_operations::AgentRuntimeEnrollmentPackage =
+        serde_json::from_str(raw_json).map_err(rejected)?;
+    let pop = package.endpoint_capability_candidate_pop;
+    let expected = target
+        .enrollment_candidate(
+            &package.agent_runtime_key_claim,
+            pop.candidate.candidate_issued_at,
+        )
+        .map_err(rejected)?;
+    if expected != pop.candidate {
+        return Err(rejected(
+            "Agent enrollment does not match the frozen target",
+        ));
     }
-
-    pub fn request(&self) -> &EndpointAgentCandidate {
-        &self.exchange
+    let verified = verify_enrollment_claim(
+        package.agent_runtime_key_claim,
+        state,
+        active_controller,
+        target.proposed_key_scope.clone(),
+        now,
+    )
+    .map_err(rejected)?;
+    let proposal = propose(
+        expected.endpoint_subject.clone(),
+        expected.candidate_issued_at,
+    )
+    .map_err(rejected)?;
+    if proposal.pop_input() != expected {
+        return Err(rejected("Issuer or controller generation changed"));
     }
-
-    pub fn review_response(&self, response: &str, now: Timestamp) -> Result<ReviewedRuntimeKey> {
-        let proof: EndpointCapabilityCandidateProof =
-            serde_json::from_str(response).map_err(rejected)?;
-        proof
-            .issuer_signing_input(&self.exchange.candidate, now)
-            .map_err(rejected)?;
-        arkret_signatures::agent::verify_agent_runtime_key_claim(self.verified.claim(), now)
-            .map_err(rejected)?;
-        Ok(ReviewedRuntimeKey {
-            verified: self.verified.clone(),
-            proof,
-        })
-    }
+    verified.review(state, proposal, pop.candidate_pop_signature, now)
 }
 
 /// A candidate proof bound to a verified claim, selected scope and control cut.

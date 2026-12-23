@@ -92,6 +92,7 @@ impl SendQueueItem {
         match &self.submission.state {
             SubmissionState::Committed { commit, .. } => Some(commit),
             SubmissionState::UnitCommitted { outcome } => match outcome.as_ref() {
+                SelfAuthoritySubmitResponseBody::CallFounder(value) => value.commits.first(),
                 SelfAuthoritySubmitResponseBody::OrdinaryRealmBootstrap(value) => {
                     value.commits.first()
                 }

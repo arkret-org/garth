@@ -1,41 +1,26 @@
-//! Bind the package allocated after admission to the exact signed reservation.
+//! Check a post-join allocation against the target and accepted membership.
 use arkret_canonical::Timestamp;
-use arkret_wire::{KeyPackageClaimAttestation, MlsJoinAdmissionReceipt, StreamCommitId};
+use arkret_wire::{KeyPackageClaimAttestation, MlsJoinSigner, StreamCommitId};
 
 use crate::{Error, Result};
 
-/// Check the authenticated allocation immediately before Add. The endpoint
-/// signed the timeout authorization in its original reservation.
 pub fn verify_allocation(
-    receipt: &MlsJoinAdmissionReceipt,
+    target: &MlsJoinSigner,
     join: &StreamCommitId,
     claim: &KeyPackageClaimAttestation,
     now: Timestamp,
 ) -> Result<()> {
-    receipt.validate_linkage()?;
     claim.validate_shape()?;
-    let r = &receipt.reservation;
-    if r.post_join_claim_max_count != Some(1)
-        || r.timeout_authorization.is_none()
-        || claim.leaf_allocation_digest.is_some()
+    if claim.leaf_allocation_digest.is_some()
         || claim.target_membership_commit_id.as_ref() != Some(join)
-        || claim.actor_id != r.target.actor_id
-        || claim.endpoint != r.target.endpoint
-        || claim.authorization_event_ref != r.target.authorization_event_ref
-        || claim.requester_actor_id != r.committer.actor_id
-        || claim.source_station_id != r.issuer_station_id
-        || claim.mls_group_id != r.effective_scope.canonical_mls_group_id()?
-        || claim.intended_scope != r.effective_scope
-        || !arkret_wire::ProtocolTimeToleranceScenario::MlsJoinReceipt.accepts_window(
-            receipt.receipt.issued_at,
-            r.expires_at,
-            claim.claimed_at,
-        )
+        || claim.actor_id != target.actor_id
+        || claim.endpoint != target.endpoint
+        || claim.authorization_event_ref != target.authorization_event_ref
+        || claim.mls_group_id != claim.intended_scope.canonical_mls_group_id()?
         || !claim.is_live_at(now)
-        || receipt.validate_live_at(now).is_err()
     {
         return Err(Error::Protocol(
-            "claim does not bind the live reserved join".into(),
+            "claim differs from current membership".into(),
         ));
     }
     Ok(())
@@ -84,17 +69,16 @@ mod tests {
         )
         .unwrap();
         let v = &data["post_join_allocation"];
-        let receipt: MlsJoinAdmissionReceipt =
-            serde_json::from_value(v["claim"]["mls_join_admission_receipt"].clone()).unwrap();
+        let target: MlsJoinSigner = serde_json::from_value(v["grant"]["target"].clone()).unwrap();
         let claim: KeyPackageClaimAttestation =
             serde_json::from_value(v["claim_outcome"]["claims"][0]["claim_attestation"].clone())
                 .unwrap();
         let j: StreamCommitId = serde_json::from_value(v["accepted_join_ref"].clone()).unwrap();
-        verify_allocation(&receipt, &j, &claim, claim.claimed_at).unwrap();
-        assert!(verify_allocation(&receipt, &j, &claim, receipt.reservation.expires_at).is_err());
+        verify_allocation(&target, &j, &claim, claim.claimed_at).unwrap();
+        assert!(verify_allocation(&target, &j, &claim, claim.expires_at).is_err());
         assert!(
             verify_allocation(
-                &receipt,
+                &target,
                 &StreamCommitId::from_digest([44; 32]),
                 &claim,
                 claim.claimed_at
@@ -104,6 +88,6 @@ mod tests {
         let mut wrong = claim.clone();
         wrong.authorization_event_ref =
             arkret_wire::EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [43; 32]);
-        assert!(verify_allocation(&receipt, &j, &wrong, claim.claimed_at).is_err());
+        assert!(verify_allocation(&target, &j, &wrong, claim.claimed_at).is_err());
     }
 }

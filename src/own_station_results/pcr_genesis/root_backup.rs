@@ -241,7 +241,7 @@ impl OwnStationContentHistoryEvent<'_> {
         let actor = ActorId::account(account.clone());
         backup.validate()?;
         if backup.actor_id != actor
-            || backup.backup_kind != BackupKind::SecretStorage
+            || backup.backup_kind != BackupKind::ContentEpochRootDeposit
             || backup
                 .signature_proof
                 .agent_authorization_event_ref

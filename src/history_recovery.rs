@@ -18,18 +18,47 @@ fn protocol(error: impl std::fmt::Display) -> crate::Error {
     crate::Error::Protocol(error.to_string())
 }
 
+type HistoryOriginal =
+    BoundOwnStationResponse<(StreamRef, arkret_wire::RealmSnapshotId), RealmStateSnapshot>;
+
+/// Session-bound originals only. A fresh floor scan still gates every replay.
+#[derive(Default)]
+pub struct HistoryBasisCache {
+    originals: BTreeMap<StreamRef, HistoryOriginal>,
+    bytes: usize,
+}
+
+impl HistoryBasisCache {
+    fn remember(&mut self, stream: &StreamRef, response: &HistoryOriginal) -> crate::Result<()> {
+        let size = serde_json::to_vec(response.value()?)
+            .map_err(protocol)?
+            .len();
+        if size > MAX_PREFIX_BYTES {
+            return Ok(());
+        }
+        if self.originals.len() >= 128 || self.bytes.saturating_add(size) > MAX_PREFIX_BYTES {
+            self.originals.clear();
+            self.bytes = 0;
+        }
+        self.originals.insert(stream.clone(), response.clone());
+        self.bytes += size;
+        Ok(())
+    }
+}
+
 pub async fn window_pages<'a>(
     client: &OwnStationStateClient,
     current: impl Into<Option<&'a SnapshotResponse>>,
     replica: &mut OwnStationReplica,
+    cache: &mut HistoryBasisCache,
     window: &arkret_models_collaboration::sync_frames::account_sync::RealmStreamWindow,
 ) -> crate::Result<Option<Vec<OwnStationScanPage>>> {
     let mut candidate = replica.clone();
     let current = current.into();
     if let Some(current) = current {
         candidate.install_bound_snapshot(current)?;
-    } else if !candidate.is_sidecar() || snapshot_window_basis(window).is_none() {
-        return Err(protocol("private history needs an exact Sidecar basis"));
+    } else if snapshot_window_basis(window).is_none() {
+        return Err(protocol("history needs an exact window basis"));
     }
     let mut after = None;
     let mut pages = Vec::new();
@@ -39,9 +68,20 @@ pub async fn window_pages<'a>(
     let mut dependencies = BTreeMap::new();
     if let Some(basis) = basis {
         basis.validate().map_err(protocol)?;
-        let response = client
-            .snapshot_by_ref(&window.stream_ref, &basis.snapshot_ref)
-            .await?;
+        let session = client.session()?;
+        let cached = cache.originals.get(&window.stream_ref).filter(|original| {
+            !candidate.is_sidecar()
+                && original.session() == session
+                && original.request().1 == basis.snapshot_ref
+        });
+        let response = match cached {
+            Some(original) => original.clone(),
+            None => {
+                client
+                    .snapshot_by_ref(&window.stream_ref, &basis.snapshot_ref)
+                    .await?
+            }
+        };
         crate::own_station_results::consume_bound_snapshot(&response, &window.stream_ref)?;
         let snapshot = response.value()?;
         let signed = snapshot
@@ -80,6 +120,9 @@ pub async fn window_pages<'a>(
                 ));
             }
             dependencies.insert(dependency.clone(), original);
+        }
+        if cached.is_none() && !candidate.is_sidecar() {
+            cache.remember(&window.stream_ref, &response)?;
         }
         after = Some(basis.anchor_position);
         floor_response = Some(response);

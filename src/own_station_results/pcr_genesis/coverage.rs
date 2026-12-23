@@ -227,6 +227,33 @@ impl OwnStationHumanPcrGenesis {
         }))
     }
 
+    /// Bind each revision to the accepted original in one continuous PCR prefix.
+    pub async fn recovery_policy_index(
+        &self,
+    ) -> Result<std::collections::HashMap<RecoveryPolicyRef, EventId>> {
+        let tip = self
+            .source
+            .scan_commit_stream(&StreamScanRequestBody {
+                stream_ref: arkret_wire::StreamRef::Realm {
+                    realm_id: self.realm()?.clone(),
+                },
+                direction: StreamScanDirection::Before(None),
+                limit: 1,
+            })
+            .await?;
+        let [last] = tip.value()?.committed_events.as_slice() else {
+            return Err(protocol("missing PCR head for historical recovery"));
+        };
+        let commit = last.commit();
+        self.recovery_policies_through(&CommittedEventRef {
+            event_id: commit.event_ref.clone(),
+            commit_id: commit.commit_id.clone(),
+            stream_ref: commit.stream_ref.clone(),
+            stream_position: commit.stream_position,
+        })
+        .await
+    }
+
     pub(super) async fn recovery_policies_through(
         &self,
         cut: &CommittedEventRef,
@@ -404,10 +431,10 @@ impl OwnStationHumanPcrGenesis {
                 ));
             }
             prior = Some(&full.commit);
-            if full.commit.stream_position < 2 {
+            if full.commit.stream_position < 3 {
                 if !self.founding.value()?.committed_events.contains(row) {
                     return Err(protocol(
-                        "PCR coverage differs from the registered founding pair",
+                        "PCR coverage differs from the registered founding unit",
                     ));
                 }
             } else {

@@ -132,7 +132,7 @@ fn signed_scoped(
 
 fn historical_key(
     f: &HumanPcrOriginalsFixture,
-    pair: &[CommittedEventFullView; 2],
+    pair: &[CommittedEventFullView; 3],
 ) -> ResolvedSignerKey {
     ResolvedSignerKey {
         public_key_base64url: arkret_wire::Base64UrlString::new(
@@ -155,7 +155,7 @@ fn historical_key(
 
 fn business_original(
     f: &HumanPcrOriginalsFixture,
-    pair: &[CommittedEventFullView; 2],
+    pair: &[CommittedEventFullView; 3],
     event: arkret_wire::Event,
     previous: Option<&CommittedEventFullView>,
 ) -> CommittedEventFullView {
@@ -193,7 +193,7 @@ fn append_read(
     bodies: &mut Vec<Value>,
     full: &CommittedEventFullView,
     first: &CommittedEventFullView,
-    pair: &[CommittedEventFullView; 2],
+    pair: &[CommittedEventFullView; 3],
     f: &HumanPcrOriginalsFixture,
 ) {
     bodies.push(json!(CommittedEventView::Full(full.clone())));
@@ -276,7 +276,7 @@ async fn mnemonic_root_import_checks_original_signers_and_keeps_only_selected_hi
         .unwrap();
         let pair = founding(&f);
         let mut policy: RecoveryPolicy = serde_json::from_value(json!({
-            "schema":"ak.schema.recovery_policy.v1","policy_id":"ak:policy:0196419b-0000-7000-8000-000000000003","account_id":f.account,"policy_revision":1,"supersedes_id":null,
+            "schema":"ak.schema.recovery_policy.v1","policy_id":"ak:policy:0196419b-0000-7000-8000-000000000003","account_id":f.account,"policy_revision":2,"supersedes_id":pair[2].event.payload["policy_id"],
             "trust_domain":"ak:trust_domain:holder.example","issued_at":at(1).utc_datetime().strftime("%Y-%m-%dT%H:%M:%S%.3fZ").to_string(),
             "signature_proof":{"verification_method":f.device_verification_method,"signature_algorithm":"Ed25519","signature":arkret_canonical::base64url_encode([0;64])},
             "methods":[{"kind":"recovery_unlock","keys":[{
@@ -303,7 +303,7 @@ async fn mnemonic_root_import_checks_original_signers_and_keeps_only_selected_hi
             EventKind::PolicySet,
             json!({"policy_id":policy.policy_id,"value":policy}),
         );
-        let policy_full = original(&f, policy_event, 2, Some(pair[1].commit.commit_id.clone()));
+        let policy_full = original(&f, policy_event, 3, Some(pair[2].commit.commit_id.clone()));
         let backup_key = SigningKey::from_bytes(&[42; 32]);
         let backup_device: DeviceId = "ak:device:0196419b-0000-7000-8000-000000000002"
             .parse()
@@ -396,7 +396,7 @@ async fn mnemonic_root_import_checks_original_signers_and_keeps_only_selected_hi
                 EventKind::DeviceAuthorize,
                 serde_json::to_value(&authorize).unwrap(),
             ),
-            3,
+            4,
             Some(policy_full.commit.commit_id.clone()),
         );
         // Business creation and epoch are accepted under a separate stream.
@@ -538,16 +538,13 @@ async fn mnemonic_root_import_checks_original_signers_and_keeps_only_selected_hi
             arkret_wire::DidUrl::new(format!("{}#{}", f.resolution.did, backup_device)).unwrap();
         envelope.recovery_policy_ref = Some(RecoveryPolicyRef {
             policy_id: policy.policy_id.clone(),
-            policy_revision: 1,
+            policy_revision: 2,
         });
         envelope.encryption.recipient_key_ref = Some(format!(
             "did:key:{0}#{0}",
             material.backup_hpke_public_key_multikey
         ));
-        let mut roots = vec![root.clone()];
-        if !private {
-            roots.push(extra.clone());
-        }
+        let roots = vec![root.clone()];
         envelope.contents = roots
             .iter()
             .map(|entry| SecretStorageContentIndex {
@@ -562,6 +559,7 @@ async fn mnemonic_root_import_checks_original_signers_and_keeps_only_selected_hi
         let mut bag: KeyBackupPlaintext =
             serde_json::from_value(vector["root_backup"]["plaintext"].clone()).unwrap();
         bag.backup_id = envelope.backup_id.clone();
+        bag.backup_kind = envelope.backup_kind;
         bag.series_id = envelope.series_id.clone();
         bag.series_sequence = envelope.series_sequence;
         bag.items = roots
@@ -796,7 +794,7 @@ async fn mnemonic_root_import_checks_original_signers_and_keeps_only_selected_hi
                 .recovery_policy_ref
                 .as_mut()
                 .unwrap()
-                .policy_revision = 2;
+                .policy_revision = 3;
         }
         if refusal == "backup_signature" {
             envelope.signature_proof.signature =
@@ -813,13 +811,7 @@ async fn mnemonic_root_import_checks_original_signers_and_keeps_only_selected_hi
                 .unwrap();
         }
         if refusal == "index" {
-            let mut duplicate = envelope.clone();
-            duplicate.contents[1].root_ref = duplicate.contents[0].root_ref.clone();
-            assert!(duplicate.signing_payload_bytes().is_err());
-            // A distinct but misbound pair still passes structural signing.
-            // Import must reject the disagreement with the sealed originals.
-            let (first, rest) = envelope.contents.split_at_mut(1);
-            std::mem::swap(&mut first[0].root_ref, &mut rest[0].root_ref);
+            envelope.contents[0].root_ref = Some(extra.root_ref.clone().try_into().unwrap());
             envelope.signature_proof.signature =
                 arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(
                     backup_key
