@@ -119,6 +119,9 @@ impl AgentServiceScopePreset {
             // The canonical registry selects capabilities from this draft and
             // `service_actions_for_presets` completes the atomic runtime floor.
             Self::SubscribeEvents => &[
+                // The listener must verify the current runtime key against
+                // runtime_self before using the authorized streams.
+                ServiceOperationId::SELF_AGENT_RESOURCE_GET_V1,
                 ServiceOperationId::SELF_DIRECT_CONVERSATION_READ_RESOLVE_V1,
                 ServiceOperationId::SELF_ACCOUNT_STREAM_SUBSCRIBE_V1,
                 ServiceOperationId::SELF_COMMITTED_EVENT_STREAM_SUBSCRIBE_V1,
@@ -509,6 +512,7 @@ mod tests {
                 "ak.self.keys.keypackage_disposal.read.resolve.v1",
                 "ak.self.keys.keypackages.command.consume.v1",
                 "ak.self.keys.keypackages.command.upload.v1",
+                "ak.self.agent.resource.get.v1",
                 "ak.self.direct_conversation.read.resolve.v1",
                 "ak.self.account.stream.subscribe.v1",
                 "ak.self.signer_keys.read.resolve.v1",
@@ -556,6 +560,7 @@ mod tests {
                 "ak.self.committed_event.read.scan.v1".to_owned(),
                 "ak.self.committed_event.stream.subscribe.v1".to_owned(),
                 "ak.self.events.command.submit.v1".to_owned(),
+                "ak.self.agent.resource.get.v1".to_owned(),
                 "ak.self.direct_conversation.read.resolve.v1".to_owned(),
                 "ak.self.account.stream.subscribe.v1".to_owned(),
                 "ak.self.signer_keys.read.resolve.v1".to_owned(),
