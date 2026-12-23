@@ -62,6 +62,7 @@ pub mod signal_counters;
 pub mod signal_message_stream;
 pub mod stamp;
 pub mod station_cas_projection;
+mod station_history;
 pub mod store;
 pub mod stream_discovery;
 pub mod subscription;
@@ -181,6 +182,7 @@ pub use stamp::{
     StampFloorUpdate, StampScope, hlc_from_floor, hlc_from_scoped_floor,
 };
 pub use station_cas_projection::{StationCasProjection, StationCasProjectionUpdate};
+pub use station_history::StationHistoryCache;
 #[cfg(all(feature = "native", not(target_arch = "wasm32")))]
 pub use store::FileStore;
 pub use store::{
