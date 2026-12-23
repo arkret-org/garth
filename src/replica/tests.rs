@@ -191,7 +191,7 @@ fn verified_scan_rejects_bad_late_commit_atomically_then_accepts_signed_page() {
         last_handoff_ref: None,
         realm_stream_head: head.clone(),
         nonce: nonce.clone(),
-        expires_at: now + SignedDuration::from_mins(5),
+        expires_at: now + SignedDuration::from_secs(60),
         signature: crate::test_fixtures::detached_signature(
             DetachedSignatureContext::RealmAuthorityCurrentAssertion,
         ),

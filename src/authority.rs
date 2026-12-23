@@ -704,8 +704,19 @@ impl<T: AuthorityTransport> AuthorityClient<T> {
         request: &RealmAuthorityBundleRequestBody,
     ) -> Result<RealmAuthorityBundle> {
         request.validate()?;
+        let start = web_time::Instant::now();
         let bundle = self.transport.authority_bundle(request).await?;
-        bundle.validate_for_request(request, arkret_canonical::Timestamp::now())?;
+        let now = arkret_canonical::Timestamp::now();
+        bundle.validate_for_request(request, now)?;
+        let assertion = &bundle.current_assertion;
+        arkret_wire::ProtocolTimeToleranceScenario::RealmCurrentAssertion
+            .remaining(
+                assertion.signature.created_at,
+                assertion.expires_at,
+                now,
+                start.elapsed(),
+            )
+            .ok_or_else(|| Error::Protocol("authority response outlived the request".into()))?;
         Ok(bundle)
     }
 

@@ -16,6 +16,21 @@
 
 use std::future::Future;
 
+use arkret_wire::hlc_generator::HlcClockGuard;
+
+fn validate_floor(physical: u64, now: u64) -> Result<()> {
+    use arkret_identifiers::hlc::{HlcFutureDrift, validate_physical_drift};
+    match validate_physical_drift(physical, now) {
+        Ok(HlcFutureDrift::Accept) => (),
+        Ok(HlcFutureDrift::SoftFail) => tracing::warn!(physical, now, "HLC ahead of UTC"),
+        Err(error) => {
+            tracing::error!(%error, physical, now, "HLC writes suspended");
+            return Err(error.into());
+        }
+    }
+    Ok(())
+}
+
 use arkret_wire::{DeviceId, DidCoreId, Hlc, RealmId};
 use serde::{Deserialize, Serialize};
 
@@ -50,7 +65,7 @@ pub struct StampFloor {
 #[derive(Clone, Debug)]
 pub enum StampFloorUpdate {
     IssueHlc { now_ms: u64 },
-    Observe(RemoteStamp),
+    Observe { remote: RemoteStamp, now_ms: u64 },
 }
 
 impl StampFloor {
@@ -66,22 +81,27 @@ impl StampFloor {
         }
         match update {
             StampFloorUpdate::IssueHlc { now_ms } => {
+                validate_floor(self.hlc_physical_ms, now_ms)?;
                 let (hlc_physical_ms, hlc_logical) =
                     advance_hlc(self.hlc_physical_ms, self.hlc_logical, now_ms)?;
+                validate_floor(hlc_physical_ms, now_ms)?;
                 Ok(Self {
                     hlc_physical_ms,
                     hlc_logical,
                 })
             }
-            StampFloorUpdate::Observe(remote) => {
+            StampFloorUpdate::Observe { remote, now_ms } => {
+                validate_floor(self.hlc_physical_ms, now_ms)?;
                 let mut next = self;
                 if let Some(hlc) = remote.hlc {
                     let (physical, logical) = hlc_parts(&hlc)?;
+                    validate_floor(physical, now_ms)?;
                     if (physical, logical) > (next.hlc_physical_ms, next.hlc_logical) {
                         next.hlc_physical_ms = physical;
                         next.hlc_logical = logical;
                     }
                 }
+                validate_floor(next.hlc_physical_ms, now_ms)?;
                 Ok(next)
             }
         }
@@ -119,6 +139,7 @@ pub struct SigningStamp {
 pub struct SigningStampAllocator<S, E = crate::SystemClock> {
     store: S,
     clock: E,
+    guard: HlcClockGuard,
     scope: StampScope,
     node_id: String,
 }
@@ -154,10 +175,20 @@ where
         )?;
         Ok(Self {
             store,
+            guard: HlcClockGuard::new(host_now_ms(&clock)),
             clock,
             scope,
             node_id,
         })
+    }
+
+    fn checked_now(&self) -> Result<u64> {
+        let now = host_now_ms(&self.clock);
+        self.guard.check(now, now).map_err(|error| {
+            tracing::error!(%error, "HLC writes suspended");
+            Error::Protocol(error.to_string())
+        })?;
+        Ok(now)
     }
 
     pub fn scope(&self) -> &StampScope {
@@ -166,7 +197,7 @@ where
 
     /// Issue and durably burn the next monotonic HLC for this scope.
     pub async fn issue(&self) -> Result<SigningStamp> {
-        let now_ms = host_now_ms(&self.clock);
+        let now_ms = self.checked_now()?;
         let floor = self
             .store
             .advance_floor(self.scope.clone(), StampFloorUpdate::IssueHlc { now_ms })
@@ -184,8 +215,12 @@ where
     /// history, without issuing a stamp. Use this on the receive path so a
     /// remote HLC lifts the local floor before the next local value.
     pub async fn observe(&self, remote: RemoteStamp) -> Result<()> {
+        let now_ms = self.checked_now()?;
         self.store
-            .advance_floor(self.scope.clone(), StampFloorUpdate::Observe(remote))
+            .advance_floor(
+                self.scope.clone(),
+                StampFloorUpdate::Observe { remote, now_ms },
+            )
             .await?;
         Ok(())
     }
@@ -326,6 +361,41 @@ mod hlc_only_tests {
         *clock.0.lock().unwrap() = 900;
         let second = allocator.issue().await.unwrap();
         assert!(second.hlc.as_str() > first.hlc.as_str());
+    }
+
+    #[test]
+    fn persisted_and_remote_future_floors_cannot_poison_local_writes() {
+        let ahead = StampFloor {
+            hlc_physical_ms: 301001,
+            hlc_logical: 0,
+        };
+        assert!(
+            ahead
+                .apply(StampFloorUpdate::IssueHlc { now_ms: 1000 })
+                .is_err()
+        );
+        let remote = RemoteStamp {
+            hlc: Some(Hlc::new(format!("{:012x}-0000-aabbccdd", 301001)).unwrap()),
+        };
+        assert!(
+            StampFloor::default()
+                .apply(StampFloorUpdate::Observe {
+                    remote,
+                    now_ms: 1000
+                })
+                .is_err()
+        );
+        let last = StampFloor {
+            hlc_physical_ms: 1000,
+            hlc_logical: MAX_LOGICAL - 1,
+        }
+        .apply(StampFloorUpdate::IssueHlc { now_ms: 1000 })
+        .unwrap();
+        assert_eq!(last.hlc_logical, MAX_LOGICAL);
+        assert!(
+            last.apply(StampFloorUpdate::IssueHlc { now_ms: 1000 })
+                .is_err()
+        );
     }
 
     #[test]

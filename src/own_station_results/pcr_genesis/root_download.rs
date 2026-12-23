@@ -134,7 +134,9 @@ impl OwnStationContentHistoryEvent<'_> {
             }
             if let (Some(challenge), Some(proof)) = (&state.challenge, &state.proof) {
                 self.validate_download_proof(summary, reader, &state.request, challenge, proof)?;
-                if challenge.issued_at > (reader.now)() {
+                if !arkret_wire::ProtocolTimeToleranceScenario::ServerChallenge
+                    .accepts_at(challenge.issued_at, (reader.now)())
+                {
                     return Err(rejected("saved challenge is in the future"));
                 }
                 if challenge.expires_at <= (reader.now)() {
@@ -167,7 +169,9 @@ impl OwnStationContentHistoryEvent<'_> {
                 challenge.validate_for_request(&state.request, &summary.backup_id)?;
                 let now = (reader.now)();
                 self.validate_download_challenge(summary, reader, &challenge)?;
-                if challenge.issued_at > now {
+                if !arkret_wire::ProtocolTimeToleranceScenario::ServerChallenge
+                    .accepts_at(challenge.issued_at, now)
+                {
                     return Err(rejected("challenge is in the future"));
                 }
                 if challenge.expires_at <= now {

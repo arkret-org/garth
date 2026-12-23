@@ -100,7 +100,10 @@ impl PresenceProjection {
     fn active_for(&self, actor: &ActorId, now: Timestamp) -> impl Iterator<Item = &Observation> {
         let actor = actor.clone();
         self.by_endpoint.values().filter(move |row| {
-            row.domain.sender_actor_id == actor && row.sent_at <= now && row.expires_at > now
+            row.domain.sender_actor_id == actor
+                && arkret_wire::ProtocolTimeToleranceScenario::PresenceSent
+                    .accepts_at(row.sent_at, now)
+                && row.expires_at > now
         })
     }
 

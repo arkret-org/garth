@@ -36,6 +36,7 @@ wasm = ["dep:gloo-timers"]
 
 [dependencies]
 web-time = "1.1.0"
+tracing = { version = "0.1", default-features = false }
 arkret-mls = { version = "0.3.0", path = "../arkret-rust-sdk/crates/mls", default-features = false, features = ["roster-authority"], optional = true }
 chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc"] }
 hkdf = "0.13"

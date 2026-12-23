@@ -120,7 +120,7 @@ fn signed_endpoint(
     // The active list can contain multiple rows. The SDK checks that one row
     // matches the signed original. Its position in the list is unspecified.
     let (payload, event_id) = current_authorization(&state)?;
-    if !authorization_is_current(&payload, now) {
+    if !authorization_is_current(&state, &payload, now) {
         return Err(rejected(
             "Agent authorization is outside its validity window",
         ));
@@ -228,6 +228,26 @@ mod tests {
             "ak:did_core:web:elsewhere.example".parse().unwrap(),
         ));
         assert!(signed_endpoint(view.clone(), &other, &owner, now).is_err());
+        let resolved = view
+            .key_state
+            .as_ref()
+            .unwrap()
+            .current_signer_evidence
+            .as_ref()
+            .unwrap()
+            .authenticated_signer_evidence
+            .resolved_at;
+        let first = resolved - jiff::SignedDuration::from_secs(30);
+        assert!(signed_endpoint(view.clone(), &actor, &owner, first).is_ok());
+        assert!(
+            signed_endpoint(
+                view.clone(),
+                &actor,
+                &owner,
+                first - jiff::SignedDuration::from_millis(1)
+            )
+            .is_err()
+        );
         assert!(
             signed_endpoint(
                 view.clone(),

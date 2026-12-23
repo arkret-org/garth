@@ -119,7 +119,8 @@ impl MediaLeases {
         now: Timestamp,
         tick: Instant,
     ) {
-        if session.epoch < self.epoch || !session.matches(&frame) || frame.validate().is_err() {
+        if session.epoch < self.epoch || !session.matches(&frame) || frame.validate_at(now).is_err()
+        {
             return;
         }
         let SignalStreamFrame::CallMediaLease {
@@ -134,10 +135,6 @@ impl MediaLeases {
         else {
             return;
         };
-        let skew = jiff::SignedDuration::from_secs(1);
-        if *issued_at > now + skew {
-            return;
-        }
         if self.epoch != session.epoch {
             self.leases.clear();
             self.revisions.clear();
@@ -155,8 +152,8 @@ impl MediaLeases {
         *floor = (*floor).max(*call_key_access_revision);
         self.leases
             .retain(|lease| lease.deadline + Duration::from_secs(60) > tick);
-        let deadline =
-            tick + Duration::try_from(*authority_valid_until - now - skew).unwrap_or_default();
+        let deadline = tick
+            + Duration::try_from(*authority_valid_until - now.max(*issued_at)).unwrap_or_default();
         for lease in &mut self.leases {
             let SignalStreamFrame::CallMediaLease {
                 scope_ref: s,
@@ -198,7 +195,7 @@ impl MediaLeases {
         call: &CallId,
         join: &StreamCommitId,
         revision: u64,
-        tick: Instant,
+        cut: (Timestamp, Instant),
     ) -> Option<CallInvitationMedia> {
         if session.epoch != self.epoch {
             return None;
@@ -211,7 +208,10 @@ impl MediaLeases {
             return None;
         }
         self.leases.iter().find_map(|lease| {
-            if tick >= lease.deadline || !session.matches(&lease.frame) {
+            if cut.1 >= lease.deadline
+                || lease.frame.validate_at(cut.0).is_err()
+                || !session.matches(&lease.frame)
+            {
                 return None;
             }
             match &lease.frame {
@@ -252,9 +252,13 @@ impl MediaLeases {
         } = cut;
         if session.authorization != &projection.device_authorize_event_id
             || !projection.device_status.is_active()
-            || projection.attested_at > now
-            || projection.expires_at <= now
-            || projection.authorization_window.not_before > now
+            || !arkret_wire::ProtocolTimeToleranceScenario::EndpointAttestation.accepts_window(
+                projection.attested_at,
+                projection.expires_at,
+                now,
+            )
+            || !arkret_wire::ProtocolTimeToleranceScenario::ScheduledAuthorization
+                .accepts_at(projection.authorization_window.not_before, now)
             || projection
                 .authorization_window
                 .expires_at
@@ -301,7 +305,7 @@ impl MediaLeases {
             {
                 return None;
             }
-            self.grant(session, scope, call, join, group.current_key_access_revision, tick)
+            self.grant(session, scope, call, join, group.current_key_access_revision, (now,tick))
         })
     }
 }
@@ -658,8 +662,20 @@ mod tests {
         let tick = Instant::now();
         let after = |secs| tick + Duration::from_secs(secs);
         let grant = |table: &MediaLeases, session, join: &StreamCommitId, revision, t| {
-            table.grant(session, &scope, &call, join, revision, after(t))
+            table.grant(session, &scope, &call, join, revision, (at(0), after(t)))
         };
+        let mut ahead = MediaLeases::default();
+        let before = at(0) - jiff::SignedDuration::from_secs(30);
+        ahead.observe(
+            session,
+            frame(0, 1, true),
+            before - jiff::SignedDuration::from_millis(1),
+            tick,
+        );
+        assert!(grant(&ahead, session, &join, 1, 0).is_none());
+        ahead.observe(session, frame(0, 1, true), before, tick);
+        assert!(grant(&ahead, session, &join, 1, 29).is_some());
+        assert!(grant(&ahead, session, &join, 1, 30).is_none());
         leases.observe(session, frame(0, 1, true), at(0), tick);
         assert!(grant(&leases, session, &join, 1, 0).unwrap().video);
         assert!(
@@ -673,7 +689,13 @@ mod tests {
             .is_none()
         );
         leases.observe(session, frame(0, 1, true), at(0), after(5));
-        assert!(grant(&leases, session, &join, 1, 29).is_none());
+        assert!(grant(&leases, session, &join, 1, 29).is_some());
+        assert!(grant(&leases, session, &join, 1, 30).is_none());
+        assert!(
+            leases
+                .grant(session, &scope, &call, &join, 1, (at(30), after(2)))
+                .is_none()
+        );
         leases.observe(session, frame(1, 1, false), at(1), after(6));
         assert!(!grant(&leases, session, &join, 1, 6).unwrap().video);
         leases.observe(session, frame(1, 1, true), at(1), after(7));

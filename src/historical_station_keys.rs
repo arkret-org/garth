@@ -632,7 +632,7 @@ mod tests {
                 last_handoff_ref: None,
                 realm_stream_head: head,
                 nonce,
-                expires_at: at + SignedDuration::from_mins(5),
+                expires_at: at + SignedDuration::from_secs(60),
                 signature: signature_by(
                     DetachedSignatureContext::RealmAuthorityCurrentAssertion,
                     station,

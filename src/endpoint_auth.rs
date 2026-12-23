@@ -142,9 +142,17 @@ pub async fn verified_directory_device(
     // The Station's observation time is not a client-side not-before.
     // The observation must itself fall within the original authorization.
     if !row.is_usable_in_generation(generation)
-        || projection.attested_at < projection.authorization_window.not_before
-        || now >= projection.expires_at
-        || now < projection.authorization_window.not_before
+        || !arkret_wire::ProtocolTimeToleranceScenario::EndpointAttestation.accepts_window(
+            projection.attested_at,
+            projection.expires_at,
+            now,
+        )
+        || !arkret_wire::ProtocolTimeToleranceScenario::DeviceWindow.accepts_at(
+            projection.authorization_window.not_before,
+            projection.attested_at,
+        )
+        || !arkret_wire::ProtocolTimeToleranceScenario::ScheduledAuthorization
+            .accepts_at(projection.authorization_window.not_before, now)
         || projection
             .authorization_window
             .expires_at
@@ -344,7 +352,8 @@ fn retained_directory_row(
     let projection = &row.device_projection;
     if &projection.device_authorize_event_id != authorization
         || projection.device_status != arkret_models_crypto::DeviceStatus::Active
-        || now < projection.authorization_window.not_before
+        || !arkret_wire::ProtocolTimeToleranceScenario::ScheduledAuthorization
+            .accepts_at(projection.authorization_window.not_before, now)
         || projection
             .authorization_window
             .expires_at
@@ -506,7 +515,7 @@ pub async fn verify_claim_endpoints(
             return Err(rejected("claimed MLS leaf differs from signed authority"));
         }
         if let Some(now) = live_at {
-            if now < proof.claimed_at || now >= proof.expires_at {
+            if !proof.is_live_at(now) || !outcome.claim_receipt.is_live_at(now) {
                 return Err(rejected("MLS claim is not currently valid"));
             }
             arkret_mls::verify_add_proposal_leaf_at(&proposal, now).map_err(rejected)?;
@@ -621,8 +630,14 @@ fn can_retry_reconfirmation(
     // A failed network exchange may be retried verbatim. Once the 900 s
     // exchange has expired the issuer must freeze a fresh candidate.
     // Never reopen the old window or reuse its signature.
-    let expired = |at| at - previous.candidate_issued_at >= jiff::SignedDuration::from_secs(900);
-    (previous == next && !expired(now))
+    let expired = |at| {
+        previous.candidate_issued_at <= at
+            && !arkret_wire::ProtocolTimeToleranceScenario::CandidateExchange
+                .accepts_at(previous.candidate_issued_at, at)
+    };
+    (previous == next
+        && arkret_wire::ProtocolTimeToleranceScenario::CandidateExchange
+            .accepts_at(previous.candidate_issued_at, now))
         || (previous.device_generation == next.device_generation
             && previous.account_id == next.account_id
             && previous.endpoint_subject == next.endpoint_subject

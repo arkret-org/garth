@@ -500,7 +500,7 @@ pub fn runtime_scope(state: &KeyState, now: Timestamp) -> Result<Option<AgentKey
             "Agent runtime key authorization exceeds the 90-day maximum lifetime",
         ));
     }
-    if !authorization_is_current(&payload, now) {
+    if !authorization_is_current(state, &payload, now) {
         return Ok(None);
     }
     Ok(Some(payload.agent_key_scope))
@@ -533,8 +533,24 @@ pub fn verify_sidecar_runtime_usage(
     Ok(scope)
 }
 
-fn authorization_is_current(payload: &AgentKeyAuthorizePayload, now: Timestamp) -> bool {
-    payload.issued_at <= now && payload.expires_at.is_none_or(|until| now < until)
+fn authorization_is_current(
+    state: &KeyState,
+    payload: &AgentKeyAuthorizePayload,
+    now: Timestamp,
+) -> bool {
+    use arkret_wire::ProtocolTimeToleranceScenario as Clock;
+    let (Some(signer), Some(source)) = (
+        &state.current_signer_evidence,
+        &state.current_key_authorization,
+    ) else {
+        return false;
+    };
+    let commit = source.commit();
+    Clock::AgentResolved.accepts_at(signer.authenticated_signer_evidence.resolved_at, now)
+        && Clock::AgentSigned.accepts_at(commit.signature.created_at, now)
+        && Clock::AgentCommitted.accepts_at(commit.committed_at, now)
+        && Clock::AgentAuthorization.accepts_at(payload.issued_at, now)
+        && payload.expires_at.is_none_or(|until| now < until)
 }
 
 fn bind_reconfirmation<'a>(

@@ -26,10 +26,13 @@ pub fn verify_allocation(
         || claim.source_station_id != r.issuer_station_id
         || claim.mls_group_id != r.effective_scope.canonical_mls_group_id()?
         || claim.intended_scope != r.effective_scope
-        || claim.claimed_at < receipt.receipt.issued_at
-        || claim.claimed_at > now
-        || now >= claim.expires_at
-        || now >= r.expires_at
+        || !arkret_wire::ProtocolTimeToleranceScenario::MlsJoinReceipt.accepts_window(
+            receipt.receipt.issued_at,
+            r.expires_at,
+            claim.claimed_at,
+        )
+        || !claim.is_live_at(now)
+        || receipt.validate_live_at(now).is_err()
     {
         return Err(Error::Protocol(
             "claim does not bind the live reserved join".into(),

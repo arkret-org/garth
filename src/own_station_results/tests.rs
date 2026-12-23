@@ -3762,7 +3762,7 @@ fn high_sensitivity_events_enforce_g_signed_stream_commit_and_reject_stale_autho
         last_handoff_ref: None,
         realm_stream_head: head,
         nonce: nonce.clone(),
-        expires_at: valid_commit.committed_at + jiff::SignedDuration::from_secs(300),
+        expires_at: valid_commit.committed_at + jiff::SignedDuration::from_secs(60),
         signature: genesis_commit.signature.clone(),
     };
     let mut unsigned_assertion = serde_json::to_value(&assertion).unwrap();

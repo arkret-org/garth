@@ -230,7 +230,7 @@ fn native_client_materials_for_station(
         last_handoff_ref: None,
         realm_stream_head: head.clone(),
         nonce: nonce.clone(),
-        expires_at: now + jiff::SignedDuration::from_mins(5),
+        expires_at: now + jiff::SignedDuration::from_secs(60),
         signature: crate::test_fixtures::detached_signature(
             DetachedSignatureContext::RealmAuthorityCurrentAssertion,
         ),

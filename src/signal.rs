@@ -85,7 +85,7 @@ impl SignalReceiver {
     ) -> Result<SignalReceiveOutcome> {
         delivery_authority.validate_for_envelope(envelope)?;
         envelope.validate_structural()?;
-        if envelope.expires_at <= now {
+        if !envelope.is_fresh_at(now) {
             return Ok(SignalReceiveOutcome::Expired);
         }
 
@@ -134,8 +134,14 @@ impl SignalReceiver {
                 .map_err(|error| Error::Protocol(error.to_string()))?;
         }
 
-        let effective_expires_at =
-            plaintext.effective_expires_at(envelope.sent_at, envelope.expires_at);
+        let effective_expires_at = if let SignalPlaintext::Presence(presence) = &plaintext {
+            let Some(expiry) = envelope.presence_expiry_at(presence.ttl_ms, now) else {
+                return Ok(SignalReceiveOutcome::Expired);
+            };
+            expiry
+        } else {
+            plaintext.effective_expires_at(envelope.sent_at, envelope.expires_at)
+        };
         if effective_expires_at <= now {
             return Ok(SignalReceiveOutcome::Expired);
         }

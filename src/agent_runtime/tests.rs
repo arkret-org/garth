@@ -559,6 +559,10 @@ fn sidecar_runtime_key_enforces_90d_cap_and_single_realm_lock_at_issuance_and_us
         },
         1,
     );
+    // This synthetic sidecar commit belongs to the same fixed clock as
+    // the signed authorization and resolver evidence.
+    commit.committed_at = now;
+    commit.signature.created_at = now;
     let mut commit_body = serde_json::to_value(&commit).unwrap();
     commit_body.as_object_mut().unwrap().remove("commit_id");
     commit_body.as_object_mut().unwrap().remove("signature");

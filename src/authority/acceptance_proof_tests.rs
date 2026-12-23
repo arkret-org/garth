@@ -143,7 +143,7 @@ fn receipts_require_signed_authority_and_exact_frozen_events() {
         last_handoff_ref: None,
         realm_stream_head: head.clone(),
         nonce: nonce.clone(),
-        expires_at: now + SignedDuration::from_mins(5),
+        expires_at: now + SignedDuration::from_secs(60),
         signature: crate::test_fixtures::detached_signature(
             DetachedSignatureContext::RealmAuthorityCurrentAssertion,
         ),
