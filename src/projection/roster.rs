@@ -72,6 +72,16 @@ fn member_state_changes_from_current(
     };
     let mut changes = Vec::new();
     for row in &current.entries {
+        if let CurrentState::Value {
+            selector: CurrentSelector::MemberIdentityUpdates { member_id, .. },
+            ..
+        } = row
+        {
+            // The authoritative segment changed, but this frame has no
+            // disclosed replacement original. Do not reuse an old card.
+            changes.push(serde_json::json!({"actor_id":member_id}));
+            continue;
+        }
         let CurrentState::Value {
             selector: CurrentSelector::MemberState { actor_id },
             value,
@@ -107,7 +117,7 @@ pub fn merge_member_roster_current_changes(
     #[derive(Deserialize)]
     struct Change {
         actor_id: arkret_wire::ActorId,
-        membership: MembershipState,
+        membership: Option<MembershipState>,
     }
     use arkret_models_collaboration::account_subscribe_projections::{
         MemberRosterEntry, MemberRosterMembership,
@@ -125,6 +135,18 @@ pub fn merge_member_roster_current_changes(
         membership,
     } in changes
     {
+        let Some(membership) = membership else {
+            if let Some(entry) = entries.iter_mut().find(|row| row.actor_id == actor_id) {
+                entry.identity_event_ids = Default::default();
+                entry.identity_events = None;
+                entry.member_display_state_digest = None;
+                entry.subject_account_id = None;
+                entry.handle_claims = None;
+                entry.handle_claim_digests = None;
+                entry.handle_claims_limited = None;
+            }
+            continue;
+        };
         let next = match membership {
             MembershipState::Join => MemberRosterMembership::Join,
             MembershipState::Knock => MemberRosterMembership::Knock,
@@ -155,4 +177,28 @@ pub fn merge_member_roster_current_changes(
         );
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn identity_change_without_authorized_original_revokes_the_previous_card() {
+        let subject = json!({"principal_id":"ak:did_core:web:alice.example","station_id":"ak:did_core:web:station.example"});
+        let actor = json!({"kind":"account","account_id":subject});
+        let old = json!({"member_roster_entries":[{
+            "actor_id":actor,"membership":"join","subject_account_id":subject,
+            "identity_event_ids":["ak:event:Aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"],
+            "member_display_state_digest":format!("sha256:{}", "a".repeat(64))
+        }]});
+        let mut patch = json!({"member_roster_current_changes":[{"actor_id":actor}]});
+        merge_member_roster_current_changes(Some(&old), &mut patch).unwrap();
+        assert_eq!(
+            patch["member_roster_entries"],
+            json!([{"actor_id":actor,"membership":"join"}])
+        );
+    }
 }

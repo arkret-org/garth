@@ -184,6 +184,8 @@ mod tests {
                 active_series_id: series("0"),
                 series_pointer_revision: 4,
                 series_tail_mutation_revision: 0,
+                retained_superseded_series_ids: vec![],
+                superseded_retention_revision: 0,
             },
             backups,
         ))
@@ -205,6 +207,8 @@ mod tests {
                 active_series_id: series("0"),
                 series_pointer_revision: 4,
                 series_tail_mutation_revision: 0,
+                retained_superseded_series_ids: vec![],
+                superseded_retention_revision: 0,
             },
             backups,
         );

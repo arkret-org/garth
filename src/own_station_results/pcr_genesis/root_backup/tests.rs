@@ -12,7 +12,6 @@ use arkret_models_identity::ResolvedSignerKey;
 use arkret_models_kernel::events_payloads::device_identity::{
     DeviceAuthorizationBindingKind, DeviceOrPrincipalRef,
 };
-use arkret_models_kernel::events_payloads::signature::SignatureMaterial;
 use arkret_signatures::{Ed25519PayloadSigner, SignEventOptions};
 use arkret_test_kit::pcr_genesis::{HumanPcrFixtureInput, HumanPcrOriginalsFixture};
 use arkret_wire::{CommittedEventFullView, CommittedEventRef, CommittedEventView, CurrentRevision};
@@ -375,21 +374,17 @@ async fn mnemonic_root_import_checks_original_signers_and_keeps_only_selected_hi
             ))
             .unwrap(),
         );
-        authorize.device_signature = Some(SignatureMaterial::NonEmptyString(
-            arkret_wire::NonEmptyString::new("unsigned").unwrap(),
-        ));
-        authorize.device_signature = Some(SignatureMaterial::NonEmptyString(
-            arkret_wire::NonEmptyString::new(arkret_canonical::base64url_encode(
-                backup_key
-                    .sign(
-                        &authorize
-                            .device_possession_signature_input(&f.account)
-                            .unwrap(),
-                    )
-                    .to_bytes(),
+        authorize.device_signature =
+            Some(arkret_wire::Ed25519Signature::new("A".repeat(86)).unwrap());
+        let input = authorize
+            .device_possession_signature_input(&f.account)
+            .unwrap();
+        authorize.device_signature = Some(
+            arkret_wire::Ed25519Signature::new(arkret_canonical::base64url_encode(
+                backup_key.sign(&input).to_bytes(),
             ))
             .unwrap(),
-        ));
+        );
         let authorize_full = original(
             &f,
             signed_event(

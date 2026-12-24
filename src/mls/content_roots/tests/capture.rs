@@ -91,6 +91,8 @@ async fn owner_recovers_signed_recording_and_transcript_after_agent_and_owner_ro
                 active_series_id: owner.series_id.clone(),
                 series_pointer_revision: 1,
                 series_tail_mutation_revision: 0,
+                retained_superseded_series_ids: vec![],
+                superseded_retention_revision: 0,
             },
         };
         let recipient =
@@ -176,6 +178,8 @@ async fn owner_recovers_signed_recording_and_transcript_after_agent_and_owner_ro
             active_series_id: series.clone(),
             series_pointer_revision: 2,
             series_tail_mutation_revision: 0,
+            retained_superseded_series_ids: vec![],
+            superseded_retention_revision: 0,
         };
         let mut policy = prepared.recovery_policy_ref;
         policy.policy_revision += 1;
