@@ -297,6 +297,148 @@ async fn recovery_discovery_verifies_original_through_minimal_historical_path() 
         if depth == 0 {
             assert!(pins.clone().advance(&fixture.endpoint_auth_bundle).is_err());
         }
+        // Recovery inherits the exact original. Neither the new generation
+        // anchor nor the current liveness of the old device changes its signer.
+        let mut inherited = bundle.clone();
+        for generation in 2..=3 {
+            let seed = 20 + generation as u8;
+            let key = SigningKey::from_bytes(&[seed; 32]);
+            let certificate = issue_recovery_generation(
+                &inherited,
+                ReplacementAnchor {
+                    device_id: DeviceId::new(format!(
+                        "ak:device:0196419b-0000-7000-8000-{seed:012}"
+                    ))
+                    .unwrap(),
+                    signing_key: key.verifying_key().to_bytes(),
+                    hpke_key: [seed + 1; 32],
+                    algorithms: anchor.anchor_algorithms.clone(),
+                },
+                at(30),
+                arkret_wire::EndpointAuthorityMethod::DidRoot,
+                anchor.authority_proof.signer_kids[0].clone(),
+                &[7; 32],
+                |bytes| Ok(key.sign(bytes).to_bytes().to_vec()),
+            )
+            .unwrap();
+            assert_eq!(
+                certificate.initial_recovery_policy,
+                original.endpoint_projection().unwrap()
+            );
+            inherited
+                .generation_entries
+                .push(arkret_wire::EndpointGenerationEntry {
+                    certificate,
+                    policy_updates: vec![],
+                });
+            assert_eq!(
+                original
+                    .publishing_generation(&inherited)
+                    .unwrap()
+                    .certificate
+                    .device_generation,
+                1
+            );
+            view.current_device_generation = Some(generation);
+            view.current_endpoint_auth_bundle = Some(inherited.clone());
+            verify_recovery_policy_discovery(&store, &view, onboarding, &principal, at(40))
+                .await
+                .unwrap();
+            let mut altered = inherited.clone();
+            let changed = &mut altered
+                .generation_entries
+                .last_mut()
+                .unwrap()
+                .certificate
+                .initial_recovery_policy;
+            changed.policy_revision += 1;
+            assert!(
+                altered.validate_shape().is_err(),
+                "rotation cannot install a new policy"
+            );
+        }
+        if depth == 0 {
+            // Only an independent policy update may introduce a new revision.
+            // Its original must be signed by the new generation's authorized device.
+            let mut revoked = original.clone();
+            revoked.policy_revision += 1;
+            revoked.methods.clear();
+            revoked.issued_at = at(33);
+            let current = &mut inherited.generation_entries[2];
+            revoked.signature_proof.verification_method = arkret_wire::DidUrl::new(format!(
+                "{principal}#{}",
+                current.certificate.anchor_device_id
+            ))
+            .unwrap();
+            revoked.signature_proof.signature = sign(
+                23,
+                &recovery_policy_signature_transcript_bytes(&revoked).unwrap(),
+            );
+            let mut update = arkret_wire::RecoveryPolicyCert {
+                account_id: fixture.account.clone(),
+                device_generation: 3,
+                previous_policy_digest: arkret_wire::Hash::new(
+                    arkret_canonical::canonical_sha256(
+                        &current.certificate.initial_recovery_policy,
+                    )
+                    .unwrap(),
+                )
+                .unwrap(),
+                policy: revoked.endpoint_projection().unwrap(),
+                authority_proof: anchor.authority_proof.clone(),
+                republication_device_approval: None,
+            };
+            update.authority_proof.signatures = vec![sign(
+                7,
+                &recovery_policy_certificate_input(&update).unwrap(),
+            )];
+            current.policy_updates.push(update);
+            let mut updated = view.clone();
+            updated.current_endpoint_auth_bundle = Some(inherited.clone());
+            let active = updated.active_policy.as_mut().unwrap();
+            active.policy = revoked.clone();
+            active.policy_revision = revoked.policy_revision;
+            active.methods.clear();
+            active.issued_at = revoked.issued_at;
+            active.accepted_at = Some(at(34));
+            updated
+                .recovery_policy_ref
+                .as_mut()
+                .unwrap()
+                .policy_revision = revoked.policy_revision;
+            assert_eq!(
+                revoked
+                    .publishing_generation(&inherited)
+                    .unwrap()
+                    .certificate
+                    .device_generation,
+                3
+            );
+            verify_recovery_policy_discovery(&store, &updated, onboarding, &principal, at(40))
+                .await
+                .unwrap();
+            let mut substituted = updated.clone();
+            substituted
+                .active_policy
+                .as_mut()
+                .unwrap()
+                .policy
+                .signature_proof
+                .verification_method = anchor.authority_proof.signer_kids[0].clone();
+            assert!(substituted.validate_shape().is_err());
+            updated
+                .active_policy
+                .as_mut()
+                .unwrap()
+                .policy
+                .signature_proof
+                .signature = encode(&[0; 64]);
+            assert!(
+                verify_recovery_policy_discovery(&store, &updated, onboarding, &principal, at(40))
+                    .await
+                    .is_err()
+            );
+        }
         let mut fork = onboarding.clone();
         fork.generation_entries[0]
             .certificate
