@@ -127,7 +127,7 @@ fn signed_endpoint(
     }
     Ok(MlsEndpointIdentity::agent_runtime(
         state.agent_id.clone(),
-        payload.verification_method,
+        payload.public_key.verification_method,
         event_id.clone(),
     )?)
 }
@@ -161,18 +161,18 @@ mod tests {
         let owner = &auth["executed_by"]["account_id"];
         let view = serde_json::from_value(json!({
             "agent": {
-                "agent_id": state["agent_id"], "slug":"summary", "lifecycle":"active",
+                "agent_id": state["authorization"]["agent_id"], "slug":"summary", "lifecycle":"active",
                 "readiness": {"state":"ready", "blockers":[]},
                 "presence":{"state":"unknown","expires_at":at,"refresh_at":at}
             },
             "key_state":{
-                "agent_id": state["agent_id"],
+                "agent_id": state["authorization"]["agent_id"],
                 "controller_account_id": owner,
                 "principal_control_realm_id": source["stream_ref"]["realm_id"],
                 "requested_scope": auth["payload"]["agent_key_scope"],
                 "active_authorizations": [{
                     "key_id": auth["payload"]["key_id"],
-                    "verification_method": auth["payload"]["verification_method"],
+                    "verification_method": auth["payload"]["public_key"]["verification_method"],
                     "authorized_event_id": auth["event_id"]
                 }],
                 "current_signer_evidence": {

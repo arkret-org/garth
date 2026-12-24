@@ -62,7 +62,6 @@ fn issued_fixture() -> (
         agent_account,
         controller.clone(),
         key_state.principal_control_realm_id.clone(),
-        None,
         now - SignedDuration::from_secs(10),
         now + SignedDuration::from_secs(290),
     )
@@ -148,7 +147,7 @@ fn renewal_is_bound_to_the_accepted_scope_and_exact_authorization() {
     let event_id = EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [7; 32]);
     state.active_authorizations = vec![AgentKeyAuthorizationState {
         key_id: key_id.clone(),
-        verification_method: payload.verification_method.clone(),
+        verification_method: payload.public_key.verification_method.clone(),
         authorized_event_ref: event_id.clone(),
         expires_at: payload.expires_at,
     }]
@@ -252,7 +251,7 @@ fn valid_claim_binds_the_controller_revision() {
     assert_eq!(payload.agent_key_scope, *verified.scope());
     assert_eq!(
         payload.public_key.verification_method.as_str(),
-        payload.verification_method.as_str()
+        payload.public_key.verification_method.as_str()
     );
 }
 
@@ -269,7 +268,6 @@ fn wrong_target_expired_and_bad_pop_are_rejected() {
         agent_account.clone(),
         controller.clone(),
         key_state.principal_control_realm_id.clone(),
-        None,
         now - SignedDuration::from_secs(300),
         now - SignedDuration::from_secs(1),
     )
@@ -295,7 +293,6 @@ fn wrong_target_expired_and_bad_pop_are_rejected() {
         agent_account.clone(),
         other_controller,
         key_state.principal_control_realm_id.clone(),
-        None,
         now - SignedDuration::from_secs(5),
         now + SignedDuration::from_secs(290),
     )
@@ -317,7 +314,6 @@ fn wrong_target_expired_and_bad_pop_are_rejected() {
         agent_account,
         controller.clone(),
         key_state.principal_control_realm_id.clone(),
-        None,
         now - SignedDuration::from_secs(5),
         now + SignedDuration::from_secs(290),
     )
@@ -458,7 +454,6 @@ fn sidecar_runtime_key_enforces_90d_cap_and_single_realm_lock_at_issuance_and_us
         agent_account,
         controller.clone(),
         key_state.principal_control_realm_id.clone(),
-        None,
         now - SignedDuration::from_secs(10),
         now + SignedDuration::from_secs(290),
     )

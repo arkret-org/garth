@@ -251,7 +251,6 @@ impl MediaLeases {
             expected_join,
         } = cut;
         if session.authorization != &projection.device_authorize_event_id
-            || !projection.device_status.is_active()
             || !arkret_wire::ProtocolTimeToleranceScenario::EndpointAttestation.accepts_window(
                 projection.attested_at,
                 projection.expires_at,

@@ -88,7 +88,6 @@ impl PartialEq for PendingSessionGrantRefresh {
                     SessionGrantRefreshRequestBody::Agent(b),
                 ) => {
                     a.principal_id == b.principal_id
-                        && a.audience_id == b.audience_id
                         && a.agent_key_authorization_ref == b.agent_key_authorization_ref
                         && a.agent_session_refresh_proof == b.agent_session_refresh_proof
                 }
@@ -672,7 +671,7 @@ fn refresh_request(
             {
                 return Err(protocol("session refresh Agent holder changed"));
             }
-            request.audience_id.as_ref()
+            Some(&request.agent_session_refresh_proof.audience_id)
         }
     };
     if audience != Some(&current.audience_id) {
@@ -852,7 +851,7 @@ fn state_from_refresh_outcome(
                     "refreshed session grant Agent holder mismatched request",
                 ));
             }
-            request.audience_id.as_ref()
+            Some(&request.agent_session_refresh_proof.audience_id)
         }
     };
     if request_audience != Some(&outcome.audience_id) {

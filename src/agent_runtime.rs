@@ -5,15 +5,15 @@ use arkret_canonical::{Timestamp, canonical_sha256};
 use arkret_event_draft::EventIntent;
 use arkret_models_collaboration::agent_operations::{AgentLifecycleState, KeyState};
 use arkret_models_collaboration::events_payloads::agent::{
-    AgentKeyAuthorizePayload, AgentKeyAuthorizePayloadRuntimeAttestation, AgentKeyRevokePayload,
-    AgentKeyRuntimeAttestationKind, AgentKeyScope,
+    AgentKeyAuthorizePayload, AgentKeyRevokePayload,
+    AgentKeyScope,
 };
 use arkret_signatures::endpoint_auth::candidate::{
     EndpointCapabilityCandidateProof, EndpointCapabilityProposal,
 };
 use arkret_wire::{
-    AccountId, ActorId, AgentRuntimeAttestationKind, AgentRuntimeKeyClaim, AuditReasonText, DidUrl,
-    EndpointCapabilityCert, EndpointSubject, Hash, NonEmptyString, ScopeRef,
+    AccountId, ActorId, AgentRuntimeKeyClaim, AuditReasonText, DidUrl, EndpointCapabilityCert,
+    EndpointSubject, Hash, NonEmptyString, ScopeRef,
 };
 
 use crate::{Error, Result};
@@ -346,20 +346,6 @@ fn build_direct_authorize_payload(
     )
     .map_err(rejected)?;
 
-    let runtime_attestation = verified.claim.runtime_attestation.as_ref().map(|att| {
-        AgentKeyAuthorizePayloadRuntimeAttestation {
-            kind: match att.kind {
-                AgentRuntimeAttestationKind::SelfAsserted => {
-                    AgentKeyRuntimeAttestationKind::SelfAsserted
-                }
-            },
-            software: att.software.clone(),
-            version: att.version.clone(),
-            attestation_ref: att.attestation_ref.clone(),
-            recipient_hpke_key_base64url: att.recipient_hpke_key_base64url.clone(),
-        }
-    });
-
     let public_key = arkret_models_identity::agent_authority_evidence::AgentRuntimePublicKey {
         kty: NonEmptyString::new("OKP").map_err(rejected)?,
         verification_method: verification_method.clone(),
@@ -383,15 +369,12 @@ fn build_direct_authorize_payload(
         endpoint_capability_certificate: Some(certificate),
         agent_id: key_state.agent_id.clone(),
         key_id,
-        verification_method,
         public_key,
         accountable_principal_id: key_state.controller_account_id.principal_id.clone(),
         agent_key_scope: verified.scope.clone(),
         audience: vec![key_state.controller_account_id.station_id.to_string()],
         issued_at,
         expires_at,
-        revocation_check_ref: None,
-        runtime_attestation,
         expected_control_commit_id: key_state.control_commit_id.clone(),
     };
     payload.validate()?;
@@ -551,7 +534,7 @@ fn bind_reconfirmation<'a>(
     let subject = arkret_wire::EndpointSubject::OwnedAgentRuntime {
         agent_id: state.agent_id.clone(),
         key_id: arkret_wire::AgentKeyId::new(selected)?,
-        verification_method: payload.verification_method.clone(),
+        verification_method: payload.public_key.verification_method.clone(),
         signing_key: payload.public_key.key.clone(),
         agent_key_scope_digest: Hash::new(canonical_sha256(&payload.agent_key_scope)?)?,
     };
@@ -561,7 +544,7 @@ fn bind_reconfirmation<'a>(
         && prior.endpoint_subject == subject
         && state.active_authorizations.iter().any(|a| {
             a.key_id == payload.key_id
-                && a.verification_method == payload.verification_method
+                && a.verification_method == payload.public_key.verification_method
                 && &a.authorized_event_ref == event_id
         }))
     {

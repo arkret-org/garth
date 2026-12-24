@@ -550,7 +550,7 @@ fn registered_specific_reasons_precede_the_generic_precondition_fallback() {
         ));
     }
     for reason in [
-        arkret_wire::ReasonCode::CONSENT_REVOKED,
+        arkret_wire::ReasonCode::CONSENT_REVOKE,
         arkret_wire::ReasonCode::POLICY_REVOKED,
     ] {
         assert!(matches!(

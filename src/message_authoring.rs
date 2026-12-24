@@ -614,7 +614,7 @@ fn classify_reason(
 ) -> MessageAuthoringFailure {
     use arkret_wire::ReasonCode;
     match reason {
-        ReasonCode::PolicyRevoked | ReasonCode::ConsentRevoked => {
+        ReasonCode::PolicyRevoked | ReasonCode::ConsentRevoke => {
             MessageAuthoringFailure::PermissionRevoked { detail }
         }
         ReasonCode::ExternalRateLimited => {

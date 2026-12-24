@@ -335,7 +335,6 @@ fn refresh_options_for(session_grant: &SessionGrantSecret) -> SessionRefreshOpti
     SessionRefreshOptions {
         request: Some(SessionGrantRefreshRequestBody::Agent(
             AgentSessionGrantRefreshRequestBody {
-                audience_id: Some(audience()),
                 principal_id: principal_id(),
                 agent_key_authorization_ref: agent_key_authorization_ref(),
                 agent_session_refresh_proof: proof,
@@ -876,7 +875,7 @@ async fn refresh_sends_old_grant_and_replaces_state() {
         panic!("test authors the Agent refresh branch");
     };
     assert_eq!(request.principal_id, active_state().account_id.principal_id);
-    assert_eq!(request.audience_id.as_ref(), Some(&audience()));
+    assert_eq!(request.agent_session_refresh_proof.audience_id, audience());
     let state = engine.current_state().unwrap();
     assert_eq!(state.grant_ref, grant_ref(2));
     assert_eq!(state.dpop_jkt, session_dpop_jkt());

@@ -319,7 +319,6 @@ pub fn verify_retained_projection(
         || current.device_signing_key_did != persisted.device_signing_key_did
         || current.hpke_key != persisted.hpke_key
         || current.authorization_window != persisted.authorization_window
-        || current.device_status != persisted.device_status
         || current.attested_at < persisted.attested_at
     {
         return Err(rejected(
@@ -350,7 +349,6 @@ fn retained_directory_row(
         .ok_or_else(|| rejected("missing live device authorization"))?;
     let projection = &row.device_projection;
     if &projection.device_authorize_event_id != authorization
-        || projection.device_status != arkret_models_crypto::DeviceStatus::Active
         || !arkret_wire::ProtocolTimeToleranceScenario::ScheduledAuthorization
             .accepts_at(projection.authorization_window.not_before, now)
         || projection
@@ -645,7 +643,6 @@ fn prior_subject(
         .get(device)
         .ok_or_else(|| rejected("no independently retained authorization for this device"))?;
     if state.pins.is_revoked(device)
-        || prior.device_projection.device_status != arkret_models_crypto::DeviceStatus::Active
     {
         return Err(rejected("this endpoint is revoked or blocked"));
     }

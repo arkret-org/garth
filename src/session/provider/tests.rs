@@ -313,7 +313,6 @@ fn refresh_options() -> SessionRefreshOptions {
     SessionRefreshOptions {
         request: Some(SessionGrantRefreshRequestBody::Agent(
             AgentSessionGrantRefreshRequestBody {
-                audience_id: Some(audience),
                 principal_id: DidCoreId::new(
                     "ak:did_core:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG",
                 )
