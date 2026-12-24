@@ -582,38 +582,8 @@ pub async fn realm_display_override(
         } if effective_stream_head == head => row,
         _ => return Err(protocol("profile override crossed its read cut")),
     };
-    let mut positions = BTreeMap::new();
-    for assertion in &row.value.assertions {
-        let event_id = assertion.tag_id.event_id();
-        let original = client.committed_event_get(event_id).await?;
-        let CommittedEventView::Full(full) = original.value()? else {
-            return Err(protocol("missing profile override original"));
-        };
-        if full.commit.stream_ref != stream
-            || &full.commit.event_ref != event_id
-            || &full.event.event_id != event_id
-            || full.event.actor_id != profile.actor_id
-            || full.event.kind != arkret_wire::EventKind::ActorProfileRealmOverride
-            || full.event.applet_id.is_some()
-            || full.event.executed_by.is_some()
-            || serde_json::json!(full.event.payload) != serde_json::json!(assertion.value)
-            || (full.commit.stream_position == row.revision.stream_position
-                && full.commit.commit_id != row.revision.commit_id)
-        {
-            return Err(protocol(
-                "profile override does not match its accepted original",
-            ));
-        }
-        positions.insert(event_id.clone(), full.commit.stream_position);
-    }
-    answer.value()?;
-    let folded = row
-        .fold_in_commit_order(&positions)
-        .map_err(|_| protocol("invalid profile override history"))?;
-    Ok(folded
-        .get("display_name")
-        .and_then(serde_json::Value::as_str)
-        .map(str::to_owned))
+    row.validate().map_err(|_|protocol("invalid profile override"))?;
+    Ok(row.value.display_name.clone())
 }
 
 fn protocol(message: &str) -> Error {

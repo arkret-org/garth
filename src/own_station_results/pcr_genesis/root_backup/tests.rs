@@ -375,7 +375,10 @@ async fn mnemonic_root_import_checks_original_signers_and_keeps_only_selected_hi
             ))
             .unwrap(),
         );
-        authorize.device_signature = SignatureMaterial::NonEmptyString(
+        authorize.device_signature = Some(SignatureMaterial::NonEmptyString(
+            arkret_wire::NonEmptyString::new("unsigned").unwrap(),
+        ));
+        authorize.device_signature = Some(SignatureMaterial::NonEmptyString(
             arkret_wire::NonEmptyString::new(arkret_canonical::base64url_encode(
                 backup_key
                     .sign(
@@ -386,7 +389,7 @@ async fn mnemonic_root_import_checks_original_signers_and_keeps_only_selected_hi
                     .to_bytes(),
             ))
             .unwrap(),
-        );
+        ));
         let authorize_full = original(
             &f,
             signed_event(

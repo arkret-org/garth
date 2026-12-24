@@ -237,8 +237,8 @@ pub fn validate_floor_product_rows(
                 .map_err(protocol)?;
             }
             CurrentSelector::MemberIdentityUpdates { member_id, segment } => {
-                // Preserve each signed update from the selected Realm stream.
-                closed_current_value::<arkret_models_identity::MemberIdentityUpdatesValue>(
+                // A snapshot carries only the complete latest segment.
+                closed_current_value::<arkret_models_identity::MemberIdentityUpdatePayload>(
                     value,
                     "member_identity_updates",
                 )?
