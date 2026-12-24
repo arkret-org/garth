@@ -73,7 +73,7 @@ parser were removed. The old RHRK, Seal and merged-stream surfaces remain
 retired; the new helpers consume the SDK's current snapshot and per-stream
 contracts.
 
-`python scripts/check_layering.py --inkson-root ../inkson` checks the native
+`cargo xtask check-layering --inkson-root ../inkson` checks the native
 and wasm normal dependency closure for OpenMLS/Dioxus leakage and verifies
 actual host call sites. `tests/host_ports.rs` supplies portable behavioral
 vectors. Runtime success is recorded by the owning task's execution evidence,

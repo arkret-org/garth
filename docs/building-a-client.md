@@ -296,7 +296,7 @@ lost permissions. For the same key use `prepare_reconfirmation`, collect the
 proof for its subject and prior generation, then call `finish`. Use
 `revoke_runtime_key` to draft a revocation of a listed key.
 
-Run `python scripts/check_layering.py --inkson-root ../inkson` in a sibling
+Run `cargo xtask check-layering --inkson-root ../inkson` in a sibling
 workspace to check the dependency closure and concrete consumer wiring.
 `tests/host_ports.rs` runs the same checkpoint and Event-signing inputs on
 native and wasm; the browser host adapter is exercised by Inkson's

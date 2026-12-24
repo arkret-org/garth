@@ -9,8 +9,8 @@ fi
 
 cd "$(dirname "$0")/.."
 
-python3 scripts/test_check_layering.py
-python3 scripts/check_layering.py
+cargo test --locked -p xtask
+cargo xtask check-layering
 
 # Scoped to this package on purpose. The SDK is a sibling path dependency, and
 # `cargo fmt --all` reaches into that repository and rewrites it.

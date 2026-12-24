@@ -1,0 +1,10 @@
+[package]
+name = "xtask"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+cargo_metadata = "0.23"
+syn = { version = "3", features = ["full", "visit"] }
+proc-macro2 = "1"

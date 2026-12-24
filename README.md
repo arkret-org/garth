@@ -39,3 +39,11 @@ native runner. They keep certificate and hostname validation enabled in both mod
 ```powershell
 python -B ../cotest/scripts/run-native-rust-tests.py -- cargo test --locked -j 4 -p garth --features native --lib
 ```
+
+## Layering checks
+
+Run `cargo xtask check-layering` from the Garth root to check declared
+dependencies and the native and Wasm trees with and without MLS history.
+Add `--inkson-root ../inkson` to check the host adapters. This parses Rust
+syntax and inspects unexpanded macro tokens without resolving types.
+Run `cargo test --locked -p xtask` for regression cases.

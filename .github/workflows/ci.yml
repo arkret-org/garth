@@ -57,8 +57,8 @@ jobs:
       - name: Runtime layering
         working-directory: garth
         run: |
-          python scripts/test_check_layering.py
-          python scripts/check_layering.py
+          cargo test --locked -p xtask
+          cargo xtask check-layering
       - name: Formatting
         if: matrix.os == 'ubuntu-latest'
         working-directory: garth

@@ -17,6 +17,7 @@ version = "0.3.0"
 all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
 [workspace]
+members = ["xtask"]
 
 [workspace.lints.rust]
 unsafe_code = "deny"
