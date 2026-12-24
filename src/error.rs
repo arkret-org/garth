@@ -125,7 +125,7 @@ impl Error {
     pub fn is_revision_stale(&self) -> bool {
         matches!(self, Self::Api { status: 409, error, .. }
             if error.status == 409
-                && error.error_code() == Some(arkret_wire::ErrorCode::RevisionStale))
+                && error.diagnostic_code() == arkret_wire::ReasonCode::REVISION_STALE)
     }
 
     pub(crate) fn validate_account_stale_continuation(&self, after: Option<&str>) -> Result<()> {
@@ -157,16 +157,8 @@ impl Error {
         let Self::Api { error, .. } = self else {
             return false;
         };
-        use arkret_wire::ErrorCode;
-        matches!(
-            error.error_code(),
-            Some(
-                ErrorCode::CursorExpired
-                    | ErrorCode::CursorIntegrityInvalid
-                    | ErrorCode::CursorInvalid
-                    | ErrorCode::StreamResyncRequired
-            )
-        )
+        error.error_code() == Some(arkret_wire::ErrorCode::StreamResyncRequired)
+            || error.diagnostic_code() == arkret_wire::ReasonCode::CURSOR_INVALID
     }
 }
 
@@ -180,6 +172,8 @@ mod tests {
             ("revision_stale", 409, true),
             ("cas_conflict", 409, false),
             ("revision_stale", 400, false),
+            ("revision_unavailable", 409, false),
+            ("temporarily_unavailable", 409, false),
             ("cursor_integrity_invalid", 400, false),
         ] {
             let failure = Error::Api {

@@ -3,7 +3,7 @@
 //! membership, history-disclosure or backup-recipient authority.
 
 use arkret_models_crypto::{
-    ContentEndpoint, ContentProtection, ContentRootBackupEntry, ContentRootContext, KeyBackup,
+    ContentEndpoint, ContentRootBackupEntry, ContentRootContext, KeyBackup,
     KeysBackupsReplaceResponseBody, SecretStorageItemKind,
 };
 use arkret_wire::{ActorId, BackupId, EndpointId, EventId, Hash, ScopeRef};
@@ -26,14 +26,7 @@ pub use capture_production::{
     decrypt_authorized_transcript_with_dek, encrypt_call_recording_segment,
     encrypt_call_transcript_segment, recording_encryption_context, transcript_encryption_context,
 };
-mod native_root_publication;
 pub mod sidecar_publication;
-pub use native_root_publication::{
-    NativeRootPublicationHistory, NativeRootPublicationOutcome, NativeRootPublicationParameters,
-    NativeRootPublicationState, publish_native_content_root, retry_frozen_native_root_publication,
-    retry_native_root_publication,
-};
-
 pub fn is_content_root_vault_key(key: &str) -> bool {
     [
         "content-root/v1/",
@@ -59,7 +52,6 @@ pub struct ContentSaltBinding<'a> {
     pub root_ref: &'a Hash,
     pub producer: &'a ContentEndpoint,
     pub content_type: &'a str,
-    pub protection: &'a ContentProtection,
     pub plaintext: &'a [u8],
 }
 
@@ -83,7 +75,6 @@ impl ContentSaltBinding<'_> {
     fn digest(&self) -> Result<Hash> {
         self.root_context.validate().map_err(rejected)?;
         self.producer.validate().map_err(rejected)?;
-        self.protection.validate().map_err(rejected)?;
         let outer = self.intent.pre_encryption_outer_event().map_err(rejected)?;
         let actor = outer
             .get("executed_by")
@@ -92,8 +83,6 @@ impl ContentSaltBinding<'_> {
             .ok_or_else(|| rejected("frozen actual signer missing"))?;
         if self.intent.scope_ref() != &self.root_context.effective_scope
             || *actor != serde_json::to_value(&self.producer.actor_id)?
-            || !self.protection.root_refs.contains(self.root_ref)
-            || self.protection.backup_refs.is_empty()
             || self.content_type.is_empty()
         {
             return Err(rejected(
@@ -105,7 +94,6 @@ impl ContentSaltBinding<'_> {
         let value = serde_json::json!({"outer_event":outer,"draft_payload":self.intent.payload(),
             "root_context":self.root_context,"root_ref":self.root_ref,
             "producer":self.producer,"content_type":self.content_type,
-            "protection":self.protection,
             "plaintext_digest":arkret_canonical::sha256_digest(self.plaintext)});
         Hash::new(arkret_canonical::sha256_digest(
             arkret_canonical::canonical_json_bytes(&value)?,
@@ -433,6 +421,71 @@ impl<'a> ContentRootVault<'a> {
 
     /// Retain only authenticated R and its public context, never an MLS private
     /// checkpoint. Success resolves after the backend's durable commit.
+    /// Queue only local, live epoch installations. Restoring a remote backup
+    /// must not recursively schedule another publication.
+    pub async fn retain_for_deposit(&self, root: &ContentRootBackupEntry) -> Result<()> {
+        self.retain_root_record(root).await?;
+        // Publish the group-state index only after a durable retry is possible.
+        self.change_pending_deposit(&root.root_ref, true).await?;
+        self.retain_root(root).await
+    }
+
+    pub async fn pending_deposits(&self) -> Result<Vec<Hash>> {
+        let key = self.key("content-root-backup", "pending")?;
+        match self
+            .store
+            .read_secret_bytes_durable(&key)
+            .await
+            .map_err(rejected)?
+        {
+            Some(bytes) => Ok(serde_json::from_slice(bytes.as_slice())?),
+            None => Ok(Vec::new()),
+        }
+    }
+
+    pub async fn finish_deposit(&self, root: &ContentRootBackupEntry) -> Result<()> {
+        if self.published_backup_refs(root).await?.is_none() {
+            return Err(rejected("missing accepted content root deposit"));
+        }
+        self.change_pending_deposit(&root.root_ref, false).await
+    }
+
+    async fn change_pending_deposit(&self, reference: &Hash, insert: bool) -> Result<()> {
+        let key = self.key("content-root-backup", "pending")?;
+        for _ in 0..CAS_ATTEMPTS {
+            let previous = self
+                .store
+                .read_secret_bytes_durable(&key)
+                .await
+                .map_err(rejected)?;
+            let mut entries: Vec<Hash> = match &previous {
+                Some(bytes) => serde_json::from_slice(bytes.as_slice())?,
+                None => Vec::new(),
+            };
+            if entries.contains(reference) == insert {
+                return Ok(());
+            }
+            if insert {
+                entries.push(reference.clone());
+            } else {
+                entries.retain(|entry| entry != reference);
+            }
+            if self
+                .store
+                .compare_exchange_secret_bytes_durable(
+                    &key,
+                    previous.as_ref().map(|b| b.as_slice()),
+                    &serde_json::to_vec(&entries)?,
+                )
+                .await
+                .map_err(rejected)?
+            {
+                return Ok(());
+            }
+        }
+        Err(rejected("pending content root deposits contended"))
+    }
+
     pub async fn retain_root(&self, root: &ContentRootBackupEntry) -> Result<()> {
         self.retain_root_record(root).await?;
         let key = self.key(

@@ -9,7 +9,7 @@ pub(super) enum OriginalSource {
     // An actual Full scan row of the recipient's independently registered PCR.
     // Its original self-admission fact remains holder-private at the Station.
     HumanPcrHistory,
-    // A position-zero Sidecar creation covered by the signed history basis.
+    // A position-zero Sidecar creation covered by the signed current head.
     SidecarHistoryCreate,
     BoundSelfAgentPcrGenesis,
     BoundSelfAgentPcrController,
@@ -145,8 +145,7 @@ pub(super) fn prepare_original(
         && (event.applet_id.is_some()
             || (source == OriginalSource::Ordinary
                 && event.kind == arkret_wire::EventKind::CallState
-                && full.commit.producer_signer_fact_digest.is_some())
-            || arkret_models_kernel::authority_commit::uses_compensation_delegation(event))
+                && full.commit.producer_signer_fact_digest.is_some()))
     {
         SignerKeyQuerySelector::HistoricalEvent {
             sender: HistoricalSignerKeyQuerySender::Service {
@@ -244,47 +243,7 @@ pub(super) fn verify_original_signer(
             "historical signer result belongs to a different Event",
         ));
     }
-    use arkret_models_kernel::authority_commit::{
-        CompensationStationSigner, MembershipCompensationSignerFact, uses_compensation_delegation,
-    };
-    let encoded_key = if uses_compensation_delegation(event) {
-        let (fact, basis, encoded) = match (resolution, &original.selector) {
-            (
-                SignerKeyResolution::CompensationStationResolved {
-                    key,
-                    accepted_at,
-                    compensation_basis_digest,
-                    ..
-                },
-                SignerKeyQuerySelector::HistoricalEvent {
-                    sender:
-                        HistoricalSignerKeyQuerySender::Service {
-                            actor,
-                            verification_method,
-                            ..
-                        },
-                },
-            ) => (
-                CompensationStationSigner {
-                    event_id: event.event_id.clone(),
-                    actor: actor.clone(),
-                    verification_method: verification_method.clone(),
-                    public_key_base64url: key.public_key_base64url.clone(),
-                    accepted_at: *accepted_at,
-                },
-                compensation_basis_digest,
-                key.public_key_base64url.as_str(),
-            ),
-            _ => return Err(protocol("missing exact compensation executor result")),
-        };
-        MembershipCompensationSignerFact {
-            compensation_basis_digest: basis.clone(),
-            executor_signer_fact: fact,
-        }
-        .validate_commit_binding(full, suite)
-        .map_err(|err| protocol(&err.to_string()))?;
-        encoded
-    } else {
+    let encoded_key = {
         match &original.selector {
             SignerKeyQuerySelector::HistoricalEvent {
                 sender: HistoricalSignerKeyQuerySender::Service { .. },

@@ -332,7 +332,6 @@ pub fn validate_agent_key_scope_sidecar_isolation(
 ) -> Result<Option<arkret_wire::RealmId>, String> {
     for forbidden in [
         CapabilityActionId::SIDECAR_ENSURE,
-        CapabilityActionId::SIDECAR_ENDPOINT_CONFIRM,
         CapabilityActionId::SIDECAR_EXCHANGE_CONTROL,
     ] {
         if scope.actions.iter().any(|action| action == forbidden) {

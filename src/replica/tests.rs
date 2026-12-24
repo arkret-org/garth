@@ -224,8 +224,6 @@ fn verified_scan_rejects_bad_late_commit_atomically_then_accepts_signed_page() {
         .install_verified_authority(&authority_request, bundle, &freshness, &keys)
         .unwrap();
     let mut snapshot = RealmStateSnapshot {
-        purpose: arkret_wire::RealmSnapshotPurpose::FullRecovery,
-        history_basis: None,
         snapshot_id: RealmSnapshotId::from_digest([0; 32]),
         realm_id: realm_id.clone(),
         governance_generation: 0,
@@ -321,7 +319,7 @@ fn verified_scan_rejects_bad_late_commit_atomically_then_accepts_signed_page() {
                 revision.commit_id = arkret_wire::StreamCommitId::from_digest(commit);
             }
             let arkret_wire::CurrentState::Value { selector, .. } = &mut second;
-            *selector = arkret_wire::CurrentSelector::RealmDiscovery;
+            *selector = arkret_wire::CurrentSelector::RealmSettings;
             value.current_state_entries = vec![first, second];
             value
         },
@@ -391,184 +389,8 @@ fn verified_scan_rejects_bad_late_commit_atomically_then_accepts_signed_page() {
             )
             .is_err()
     );
-    let history_account = genesis.actor_id.as_account_id().unwrap().clone();
-    snapshot.purpose = arkret_wire::RealmSnapshotPurpose::StreamHistory;
-    snapshot.retention_and_history_floor.stream_floors[0].oldest_position =
-        snapshot_head.stream_position;
-    snapshot.history_basis = Some(arkret_wire::RealmSnapshotHistoryBasis {
-        account_id: history_account.clone(),
-        stream_ref: stream_ref.clone(),
-        anchor_position: snapshot_head.stream_position,
-        anchor_commit_ref: snapshot_head.commit_id.clone(),
-        accepted_dependency_refs: vec![],
-    });
-    sign_snapshot(&mut snapshot);
-    // A committed-prefix basis whose anchor is the signed head itself and
-    // whose head is not earlier than the caller readable floor.
-    let basis = StreamWindowStartBasis {
-        anchor_position: snapshot_head.stream_position,
-        anchor_commit_ref: snapshot_head.commit_id.clone(),
-        snapshot_ref: snapshot.snapshot_id.clone(),
-        governance_generation: snapshot.governance_generation,
-        accepted_dependency_refs: None,
-    };
-    let restricted_floor = ReadableFloor {
-        oldest_position: snapshot_head.stream_position,
-        floor_commit_id: snapshot_head.commit_id.clone(),
-        floor_reason: ReadableFloorReason::MembershipJoin,
-    };
-    let mut current_snapshot = snapshot.clone();
-    current_snapshot.retention_and_history_floor.stream_floors[0].oldest_position = 0;
-    let genesis_head = CommitStreamHead {
-        stream_ref: stream_ref.clone(),
-        stream_position: 0,
-        commit_id: genesis_commit.commit_id.clone(),
-    };
-    let genesis_value = arkret_models_kernel::events_payloads::realm::RealmGenesis::new(
-        arkret_models_kernel::events_payloads::realm::RealmPurpose::Collaboration,
-        arkret_wire::GenesisSalt::new("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA").unwrap(),
-        arkret_wire::TrustDomainId::new("ak:trust_domain:server.example").unwrap(),
-        arkret_wire::SecurityClass::Standard,
-        arkret_wire::DidCoreId::new("ak:did_core:web:station-a.example").unwrap(),
-        arkret_wire::JoinRule::Invite,
-        arkret_wire::HistoryAccess::SinceJoin,
-        arkret_wire::Discoverability::Listed,
-        None,
-        None,
-    )
-    .unwrap();
-    let genesis_revision = arkret_wire::CurrentRevision {
-        commit_id: genesis_commit.commit_id.clone(),
-        stream_position: 0,
-    };
-    let signed_rows = vec![
-        arkret_wire::CurrentState::Value {
-            selector: arkret_wire::CurrentSelector::RealmGenesis,
-            revision: genesis_revision.clone(),
-            value: serde_json::to_value(genesis_value).unwrap(),
-        },
-        arkret_wire::CurrentState::Value {
-            selector: arkret_wire::CurrentSelector::RealmAuthorityRoot,
-            revision: genesis_revision,
-            value: serde_json::json!({
-                "controller_actor_id": genesis.actor_id.clone(),
-                "controller_epoch": 0,
-                "authority_generation": "0",
-            }),
-        },
-    ];
-    current_snapshot.visible_stream_heads = vec![genesis_head.clone()];
-    current_snapshot.current_state_entries = signed_rows.clone();
-    current_snapshot
-        .history_basis
-        .as_mut()
-        .unwrap()
-        .anchor_position = 0;
-    current_snapshot
-        .history_basis
-        .as_mut()
-        .unwrap()
-        .anchor_commit_ref = genesis_commit.commit_id.clone();
-    sign_snapshot(&mut current_snapshot);
-    // A snapshot whose head precedes the caller readable floor has no
-    // Commit of the readable range before the window; a window starting
-    // exactly at a nonzero floor carries no basis and stays preview-only.
-    let floor_start_basis = StreamWindowStartBasis {
-        anchor_position: 1,
-        anchor_commit_ref: ordinary_commit.commit_id.clone(),
-        snapshot_ref: current_snapshot.snapshot_id.clone(),
-        governance_generation: current_snapshot.governance_generation,
-        accepted_dependency_refs: None,
-    };
-    let floor_start = ReadableFloor {
-        oldest_position: 1,
-        floor_commit_id: ordinary_commit.commit_id.clone(),
-        floor_reason: ReadableFloorReason::MembershipJoin,
-    };
-    let before_floor_start = replica.clone();
-    assert!(
-        replica
-            .install_verified_floor_predecessor(
-                &history_account,
-                &stream_ref,
-                &floor_start_basis,
-                &floor_start,
-                &current_snapshot,
-                (&freshness, &keys, &BTreeMap::new()),
-            )
-            .is_err()
-    );
-    assert_eq!(replica, before_floor_start);
-    // The basis names the signed head itself; the caller may read the
-    // whole prefix, so the stream-start floor is admitted.
-    let prefix_basis = StreamWindowStartBasis {
-        anchor_position: 0,
-        anchor_commit_ref: genesis_commit.commit_id.clone(),
-        snapshot_ref: current_snapshot.snapshot_id.clone(),
-        governance_generation: 0,
-        accepted_dependency_refs: None,
-    };
-    let prefix_floor = ReadableFloor {
-        oldest_position: 0,
-        floor_commit_id: genesis_commit.commit_id.clone(),
-        floor_reason: ReadableFloorReason::StreamStart,
-    };
-    let mut bad_signature = current_snapshot.clone();
-    bad_signature.signature =
-        crate::test_fixtures::detached_signature(DetachedSignatureContext::RealmSnapshot);
-    let before_bad_signature = replica.clone();
-    assert!(
-        replica
-            .install_verified_floor_predecessor(
-                &history_account,
-                &stream_ref,
-                &prefix_basis,
-                &prefix_floor,
-                &bad_signature,
-                (&freshness, &keys, &BTreeMap::new()),
-            )
-            .is_err()
-    );
-    assert_eq!(replica, before_bad_signature);
-    let mut prefix_replica = replica.clone();
-    let prefix_carrier = prefix_replica
-        .install_verified_floor_predecessor(
-            &history_account,
-            &stream_ref,
-            &prefix_basis,
-            &prefix_floor,
-            &current_snapshot,
-            (&freshness, &keys, &BTreeMap::new()),
-        )
-        .unwrap();
-    assert_eq!(prefix_carrier.rows(), signed_rows);
-    assert_eq!(prefix_carrier.head(), &genesis_head);
-    assert_eq!(
-        prefix_carrier.history_access(),
-        arkret_wire::HistoryAccess::AllHistoryForCurrentMembers
-    );
-    assert_eq!(
-        prefix_replica.verified_head(&stream_ref),
-        Some(&genesis_head)
-    );
     let mut multi_replica = replica.fork_verified_authority().unwrap();
     let mut multi = snapshot.clone();
-    multi.purpose = arkret_wire::RealmSnapshotPurpose::FullRecovery;
-    multi.history_basis = None;
-    // A valid signature by a project governor cannot turn a collaboration
-    // Realm (even at epoch zero on the same Station) into a Human PCR.
-    let target = StreamRef::Realm {
-        realm_id: RealmId::from_event_id(&ordinary.event_id),
-    };
-    let mut forged = snapshot.clone();
-    forged.history_basis.as_mut().unwrap().stream_ref = target.clone();
-    sign_snapshot(&mut forged);
-    let before = multi_replica.clone();
-    let error = multi_replica
-        .install_verified_snapshot_heads(&forged, &forged.snapshot_id, &freshness, &keys)
-        .unwrap_err();
-    assert!(error.to_string().contains("authenticated home Station"));
-    assert_eq!(multi_replica, before);
     let target = StreamRef::RealmControl {
         realm_id: stream_ref.require_realm_id().unwrap().clone(),
     };
@@ -598,118 +420,15 @@ fn verified_scan_rejects_bad_late_commit_atomically_then_accepts_signed_page() {
         multi_replica.verified_head(&stream_ref),
         Some(&snapshot_head)
     );
-    let prefix_tail = StreamScanRequestBody {
-        stream_ref: stream_ref.clone(),
-        direction: StreamScanDirection::After(Some(0)),
-        limit: 1,
-    };
-    let prefix_page = prefix_replica
-        .apply_verified_scan(
-            &prefix_tail,
-            StreamScanResponseBody {
-                endpoint_auth_bundles: Vec::new(),
-                committed_events: vec![CommittedEventView::Full(CommittedEventFullView {
-                    commit: ordinary_commit.clone(),
-                    event: ordinary.clone(),
-                })],
-                readable_floor: Some(prefix_floor.clone()),
-                truncated: false,
-            },
-            &freshness,
-            &keys,
-        )
-        .unwrap();
-    assert_eq!(prefix_page.rows().len(), 1);
-    for (forged_basis, forged_floor) in [
-        {
-            let mut value = prefix_basis.clone();
-            value.anchor_position = 1;
-            (value, prefix_floor.clone())
-        },
-        {
-            let mut value = prefix_basis.clone();
-            value.anchor_commit_ref = ordinary_commit.commit_id.clone();
-            (value, prefix_floor.clone())
-        },
-        {
-            let mut value = prefix_basis.clone();
-            value.governance_generation = 1;
-            (value, prefix_floor.clone())
-        },
-        (prefix_basis.clone(), {
-            let mut value = prefix_floor.clone();
-            value.oldest_position = 1;
-            value.floor_commit_id = ordinary_commit.commit_id.clone();
-            value.floor_reason = ReadableFloorReason::MembershipJoin;
-            value
-        }),
-    ] {
-        let mut forged_replica = replica.clone();
-        let before = forged_replica.clone();
-        assert!(
-            forged_replica
-                .install_verified_floor_predecessor(
-                    &history_account,
-                    &stream_ref,
-                    &forged_basis,
-                    &forged_floor,
-                    &current_snapshot,
-                    (&freshness, &keys, &BTreeMap::new()),
-                )
-                .is_err()
-        );
-        assert_eq!(forged_replica, before);
-    }
-    let other_account = arkret_wire::AccountId::new(
-        history_account.principal_id.clone(),
-        arkret_wire::DidCoreId::new("ak:did_core:web:other-station.example").unwrap(),
-    );
-    let mut other_account_replica = replica.clone();
-    let before = other_account_replica.clone();
-    assert!(
-        other_account_replica
-            .install_verified_floor_predecessor(
-                &other_account,
-                &stream_ref,
-                &basis,
-                &restricted_floor,
-                &snapshot,
-                (&freshness, &keys, &BTreeMap::new()),
-            )
-            .is_err()
-    );
-    assert_eq!(other_account_replica, before);
-    let mut floor_replica = replica.clone();
-    floor_replica
-        .install_verified_floor_predecessor(
-            &history_account,
-            &stream_ref,
-            &basis,
-            &restricted_floor,
-            &snapshot,
-            (&freshness, &keys, &BTreeMap::new()),
-        )
-        .unwrap();
-    assert_eq!(
-        floor_replica.verified_head(&stream_ref),
-        Some(&snapshot_head)
-    );
-    let mut forged_basis = basis.clone();
-    forged_basis.anchor_commit_ref = arkret_wire::StreamCommitId::from_digest([0x77; 32]);
-    let before = floor_replica.clone();
-    assert!(
-        floor_replica
-            .install_verified_floor_predecessor(
-                &history_account,
-                &stream_ref,
-                &forged_basis,
-                &restricted_floor,
-                &snapshot,
-                (&freshness, &keys, &BTreeMap::new()),
-            )
-            .is_err()
-    );
-    assert_eq!(floor_replica, before);
+    // A current cut authenticates heads. It never proves the skipped prefix.
+    let mut invalid_floor = snapshot.clone();
+    invalid_floor.retention_and_history_floor.stream_floors[0].oldest_position =
+        snapshot_head.stream_position.checked_add(1).unwrap();
+    let before = snapshot_replica.clone();
+    assert!(snapshot_replica.install_verified_snapshot_heads(
+        &invalid_floor, &invalid_floor.snapshot_id, &freshness, &keys,
+    ).is_err());
+    assert_eq!(snapshot_replica, before);
     for forged in [
         {
             let mut value = snapshot.clone();
@@ -1050,7 +769,7 @@ fn verified_scan_rejects_bad_late_commit_atomically_then_accepts_signed_page() {
         };
     }
     sign_snapshot(&mut handoff_snapshot);
-    let private_state = arkret_models_kernel::authority_commit::ManagementPrivateHandoffManifest {
+    let private_state = arkret_models_kernel::authority_commit::PrivateHandoffManifest {
         realm_id: request.stream_ref.require_realm_id().unwrap().clone(),
         governance_generation: 0,
         final_stream_heads_digest: arkret_wire::Hash::new(

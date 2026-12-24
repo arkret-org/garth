@@ -53,8 +53,8 @@ def check_host(host):
     private_exchange = re.compile(
         r"(?:\.|::)\s*sidecar_(?:get|list|page|ensure)\s*\("
         r"|\bfn\s+(?:submit_frozen_sidecar_ensure|interleave_private_timeline_rows|"
-        r"build_solo_begin_operation|sidecar_repair_plan|solo_history|after_parents|accept_control|accept_response|sidecar_plaintext_message_intent)\s*\("
-        r"|\b(?:SidecarSoloBeginPayload|event_spec\s*::\s*(?:SidecarSoloBegin|SidecarContextAttach)|enum\s+SidecarRepairPlan)\b"
+        r"sidecar_repair_plan|solo_note_main|after_parents|accept_control|accept_response)\s*\("
+        r"|\b(?:event_spec\s*::\s*SidecarContextAttach|enum\s+SidecarRepairPlan)\b"
         r"|\bstruct\s+(?:PrivateSendAccess|PendingSidecarSubmission)\b"
         r"|\bcompletion_requested\s*[:=]"
     )
@@ -119,7 +119,6 @@ def check_host(host):
             "permitted_tracks(",
         ),
         "src/event_submit.rs": "garth::event_authoring::EventAuthoringSession",
-        "src/event_submit/ensure_device_authoring_fence.rs": "garth::sidecar_solo::retained_transition(",
         "src/app/bootstrap.rs": "garth::mls::key_package::accepted_key_package_refs(",
         "src/views/chat/right_panel.rs": "garth::sidecar_founding::context_attachment(",
         "src/mls/runtime/artifact_consumer.rs": "garth::mls::checkpoint_port::install_checkpoint",
@@ -130,7 +129,6 @@ def check_host(host):
         "src/sidecar_fold.rs": "garth::sidecar_exchange::rebuild(",
         "src/state/sidecar_commits.rs": "garth::sidecar_exchange::history_prefix(",
         "src/realm_events_engine/own_live.rs": "garth::sidecar_query::project_directory(",
-        "src/views/chat/model/operations.rs": "garth::sidecar_send::plaintext_intent(",
         "src/views/chat/mod.rs": (
             "garth::sidecar_founding::create_intent(",
             "garth::sidecar_founding::main_intent(",
@@ -138,10 +136,11 @@ def check_host(host):
             "garth::sidecar_founding::submit(",
             "garth::sidecar_exchange::timeline::merge(",
             "garth::sidecar_send::request_context(",
+            "garth::sidecar_send::solo_note_main(",
         ),
         "src/views/agents/model.rs": "garth::agent_scope::",
         "src/views/agents/admin/model.rs": "garth::agent_runtime::runtime_scope(",
-        "src/views/agents/admin/runtime_keys.rs": "verify_imported_agent_claim(",
+        "src/views/agents/admin/runtime_keys.rs": "review_runtime_enrollment(",
         "src/views/agents/admin/controller.rs": (
             "garth::agent_runtime::controller_view(",
             "garth::agent_runtime::ReviewedRuntimeKey",
@@ -159,20 +158,14 @@ def check_host(host):
         "src/mls/sidecar_bootstrap.rs": (
             "garth::agent_runtime::current_owned_agent_endpoint(",
             "garth::sidecar_roster::",
-            "garth::sidecar_solo::confirmation(",
         ),
-        "src/views/chat/right_panel/solo_notes.rs": "garth::sidecar_send::solo_history(",
-        "src/views/chat/right_panel/project_resume.rs": (
-            "garth::sidecar_solo::begin(",
-            "garth::sidecar_resume::",
-            "proposal.confirm(",
-        ),
+        "src/views/chat/right_panel/solo_notes.rs": "garth::sidecar_query::get(",
         "src/mls/admission_reconcile.rs": "garth::agent_runtime::current_owned_agent_endpoint(",
         "src/mls/call.rs": "garth::agent_runtime::current_owned_agent_endpoint(",
         "src/views/agents/admin/confirmation.rs": (
             "garth::agent_runtime::",
-            "pending.request(",
-            ".review_response(",
+            "reviewed.verified(",
+            "submit(reviewed.clone()",
         ),
         "src/views/agents/admin/key_auth.rs": "garth::agent_runtime::prepare_reconfirmation(",
     }

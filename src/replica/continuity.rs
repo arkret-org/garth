@@ -227,7 +227,7 @@ pub(crate) fn validate_stream_snapshot(
     source: &StreamRef,
 ) -> Result<()> {
     snapshot
-        .validate_purpose()
+        .validate_coverage()
         .map_err(|e| Error::Protocol(e.to_string()))?;
     let is_sidecar = snapshot.current_state_entries.iter().any(|entry| {
         matches!(
@@ -307,8 +307,7 @@ pub(crate) fn validate_stream_snapshot(
                     if matches!(pin_scope, arkret_wire::PinScope::Realm { id } if id != realm_id) {
                         return Err(Error::Protocol("Pin home belongs to another Realm".into()));
                     }
-                    if snapshot.purpose == arkret_wire::RealmSnapshotPurpose::FullRecovery
-                        && !crate::current_ingest::pin_home_visible(
+                    if !crate::current_ingest::pin_home_visible(
                             pin_scope,
                             realm_id,
                             &snapshot.current_state_entries,
@@ -346,13 +345,7 @@ pub(crate) fn validate_stream_snapshot(
                     || (revision.stream_position == head.stream_position
                         && revision.commit_id == head.commit_id)
             }
-            None => snapshot.history_basis.as_ref().is_some_and(|basis| {
-                basis.accepted_dependency_refs.iter().any(|dependency| {
-                    &dependency.stream_ref == source
-                        && dependency.commit_id == revision.commit_id
-                        && dependency.stream_position == revision.stream_position
-                })
-            }),
+            None => false,
         };
         if !covered {
             return Err(Error::Protocol(

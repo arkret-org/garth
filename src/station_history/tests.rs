@@ -148,7 +148,7 @@ async fn description_only_needs_one_fetch_then_shared_history_needs_none() {
     assert_eq!(calls.get(), 1);
     cache
         .clone()
-        .verify_with_refresh(id, &signed(&home.old, 1, 12), fetch)
+        .verify_with_refresh(id, &signed(&home.old, 1, 4), fetch)
         .await
         .unwrap();
     assert_eq!(calls.get(), 1);

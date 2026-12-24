@@ -446,7 +446,7 @@ pub enum RefreshDecision {
 #[derive(Clone, Copy, PartialEq)]
 pub struct RefreshAuthority<'a> {
     pub group: &'a MlsGroupValue,
-    pub revisions: &'a [Option<StreamCommitId>; 5],
+    pub revisions: &'a [Option<StreamCommitId>; 4],
     pub members: &'a std::collections::BTreeSet<arkret_wire::ActorId>,
 }
 
@@ -584,11 +584,11 @@ mod tests {
         };
         let authority = RefreshAuthority {
             group: &group,
-            revisions: &[Some(old.clone()), None, None, None, None],
+            revisions: &[Some(old.clone()), None, None, None],
             members: &Default::default(),
         };
         let changed = RefreshAuthority {
-            revisions: &[Some(new.clone()), None, None, None, None],
+            revisions: &[Some(new.clone()), None, None, None],
             ..authority
         };
         let refresh = PendingRefresh {

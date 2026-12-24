@@ -4,14 +4,14 @@ use std::collections::BTreeMap;
 
 use arkret_models_collaboration::objects::space::Space;
 use arkret_models_collaboration::objects::strand::Strand;
-use arkret_wire::{CurrentSelector, CurrentState, Hash, RealmId, SpaceId, StrandId};
+use arkret_wire::{CurrentSelector, CurrentState, StreamCommitId, RealmId, SpaceId, StrandId};
 
 /// A verified current view supplied by the caller, never a wire object.
 #[derive(Clone, Debug, Default)]
 pub struct DirectStructureView {
     pub chats: BTreeMap<StrandId, Strand>,
     pub spaces: BTreeMap<SpaceId, Space>,
-    pub chat_state_digests: BTreeMap<StrandId, Hash>,
+    pub chat_revisions: BTreeMap<StrandId, StreamCommitId>,
 }
 
 impl DirectStructureView {
@@ -20,7 +20,7 @@ impl DirectStructureView {
         let mut parents = BTreeMap::new();
         for entry in entries {
             let CurrentState::Value {
-                selector, value, ..
+                selector, value, revision, ..
             } = entry;
             match selector {
                 CurrentSelector::Strand { strand_id } => {
@@ -37,10 +37,7 @@ impl DirectStructureView {
                     .flatten()
                     .is_some_and(|(name, _)| name == "discussion")
                     {
-                        let digest = selector
-                            .state_digest(realm, value)
-                            .map_err(|e| e.to_string())?;
-                        view.chat_state_digests.insert(strand_id.clone(), digest);
+                        view.chat_revisions.insert(strand_id.clone(),revision.commit_id.clone());
                         view.chats.insert(strand_id.clone(), strand);
                     }
                 }
@@ -128,13 +125,8 @@ mod tests {
         )];
         let view = DirectStructureView::from_current(&realm, &rows).unwrap();
         assert_eq!(view.chats[&chat].topic.as_ref().unwrap().space_id, topic);
-        let mut compact = value.clone();
-        for key in ["schema", "id", "realm_id"] {
-            compact.as_object_mut().unwrap().remove(key);
-        }
-        let expected =
-            Hash::new(arkret_wire::canonical::canonical_sha256(&compact).unwrap()).unwrap();
-        assert_eq!(view.chat_state_digests[&chat], expected);
+        let CurrentState::Value { revision,.. }=&rows[0];
+        assert_eq!(view.chat_revisions[&chat],revision.commit_id);
         let mut unclassified = value;
         unclassified.as_object_mut().unwrap().remove("topic");
         let next = DirectStructureView::from_current(
@@ -149,7 +141,7 @@ mod tests {
         )
         .unwrap();
         assert!(next.chats[&chat].topic.is_none());
-        assert_ne!(next.chat_state_digests[&chat], expected);
+        assert_eq!(next.chat_revisions[&chat], revision.commit_id);
         let foreign =
             RealmId::new("ak:realm:AWgGCEbMHnelRQfzqg1C_onV9Ej_FdpdAZyM_JoFgAd3").unwrap();
         assert!(DirectStructureView::from_current(&foreign, &rows).is_err());

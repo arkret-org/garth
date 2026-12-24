@@ -846,8 +846,13 @@ async fn a_rejected_request_shape_fails_without_retrying() {
     assert_eq!(item.status, SendQueueStatus::Failed);
     assert_eq!(item.last_problem, problem);
     assert_eq!(
-        problem.as_deref().map(Problem::code),
-        Some("param_invalid"),
+        problem
+            .as_deref()
+            .map(|problem| (problem.code(), problem.diagnostic_code())),
+        Some((
+            arkret_wire::ErrorCode::INVALID_REQUEST,
+            arkret_wire::ReasonCode::PARAM_INVALID
+        )),
         "the typed Station problem reaches the caller"
     );
 }

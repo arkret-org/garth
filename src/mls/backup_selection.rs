@@ -180,6 +180,7 @@ mod tests {
         ];
         let selected = select_active_series_tail(&list(
             BackupActiveSeriesPointer::Active {
+                current_commit_id: arkret_wire::StreamCommitId::from_digest([12; 32]),
                 active_series_id: series("0"),
                 series_pointer_revision: 4,
                 series_tail_mutation_revision: 0,
@@ -200,6 +201,7 @@ mod tests {
         ];
         let list = list(
             BackupActiveSeriesPointer::Active {
+                current_commit_id: arkret_wire::StreamCommitId::from_digest([12; 32]),
                 active_series_id: series("0"),
                 series_pointer_revision: 4,
                 series_tail_mutation_revision: 0,

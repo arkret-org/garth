@@ -64,7 +64,7 @@ fn issued_fixture() -> (
         key_state.principal_control_realm_id.clone(),
         None,
         now - SignedDuration::from_secs(10),
-        now + SignedDuration::from_secs(300),
+        now + SignedDuration::from_secs(290),
     )
     .unwrap();
     let mut key_state = key_state;
@@ -211,7 +211,7 @@ fn review_requires_the_runtime_signature_for_the_exact_displayed_request() {
 }
 
 #[test]
-fn valid_claim_verifies_and_builds_authorize_payload_with_supersedes() {
+fn valid_claim_binds_the_controller_revision() {
     let (key_state, reviewed, key_id, cert, now) = issued_fixture();
     let verified = reviewed.verified.clone();
     let mut changed = key_state.clone();
@@ -250,8 +250,6 @@ fn valid_claim_verifies_and_builds_authorize_payload_with_supersedes() {
     );
     assert_ne!(payload.agent_key_scope, key_state.requested_scope);
     assert_eq!(payload.agent_key_scope, *verified.scope());
-    assert_eq!(payload.supersedes.len(), 1);
-    assert_eq!(payload.supersedes[0].key_id.as_str(), "agent-key-old");
     assert_eq!(
         payload.public_key.verification_method.as_str(),
         payload.verification_method.as_str()
@@ -272,7 +270,7 @@ fn wrong_target_expired_and_bad_pop_are_rejected() {
         controller.clone(),
         key_state.principal_control_realm_id.clone(),
         None,
-        now - SignedDuration::from_secs(600),
+        now - SignedDuration::from_secs(300),
         now - SignedDuration::from_secs(1),
     )
     .unwrap();
@@ -299,7 +297,7 @@ fn wrong_target_expired_and_bad_pop_are_rejected() {
         key_state.principal_control_realm_id.clone(),
         None,
         now - SignedDuration::from_secs(5),
-        now + SignedDuration::from_secs(300),
+        now + SignedDuration::from_secs(290),
     )
     .unwrap();
     assert!(
@@ -321,7 +319,7 @@ fn wrong_target_expired_and_bad_pop_are_rejected() {
         key_state.principal_control_realm_id.clone(),
         None,
         now - SignedDuration::from_secs(5),
-        now + SignedDuration::from_secs(300),
+        now + SignedDuration::from_secs(290),
     )
     .unwrap();
     tampered.proof_of_possession.signature =
@@ -457,7 +455,7 @@ fn sidecar_runtime_key_enforces_90d_cap_and_single_realm_lock_at_issuance_and_us
         key_state.principal_control_realm_id.clone(),
         None,
         now - SignedDuration::from_secs(10),
-        now + SignedDuration::from_secs(300),
+        now + SignedDuration::from_secs(290),
     )
     .unwrap();
 

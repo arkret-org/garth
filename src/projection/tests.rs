@@ -3,12 +3,12 @@ use arkret_models_collaboration::sync_frames::account_subscribe::{
     AccountSubscribeRealms, RealmDetailBaseline,
 };
 use arkret_models_collaboration::sync_frames::account_sync::{
-    RealmStreamWindow, StreamWindowStartBasis,
+    RealmStreamWindow,
 };
 use arkret_models_collaboration::sync_frames::current_states::AccountCurrentCoverage;
 use arkret_wire::{
     CommittedEventFullView, CommittedEventWithheldView, EventDisclosure, EventDisclosureStatus,
-    EventId, RealmId, RealmSnapshotId, ScopeRef, StrandId, StreamCommitId,
+    EventId, RealmId, ScopeRef, StrandId, StreamCommitId,
 };
 use serde_json::json;
 
@@ -239,8 +239,6 @@ fn position_zero_timeline_window_has_no_snapshot_basis() {
             limited: false,
             max_window_event_count: 100,
             complete: true,
-            preview_only: None,
-            window_start_basis: None,
             e2ee_epoch: None,
         }]),
         ..RealmSyncEntry::default()
@@ -250,7 +248,7 @@ fn position_zero_timeline_window_has_no_snapshot_basis() {
 }
 
 #[test]
-fn preview_window_and_bound_current_state_reach_the_host_together() {
+fn limited_window_and_bound_current_state_reach_the_host_together() {
     let head = stream_head(7);
     let entry = RealmSyncEntry {
         streams: Some(vec![RealmStreamWindow {
@@ -260,8 +258,6 @@ fn preview_window_and_bound_current_state_reach_the_host_together() {
             limited: false,
             max_window_event_count: 100,
             complete: true,
-            preview_only: Some(true),
-            window_start_basis: None,
             e2ee_epoch: None,
         }]),
         current: Some(current(vec![head])),
@@ -286,8 +282,6 @@ fn timeline_next_position_must_follow_the_typed_current_head() {
             limited: false,
             max_window_event_count: 100,
             complete: true,
-            preview_only: Some(true),
-            window_start_basis: None,
             e2ee_epoch: None,
         }]),
         current: Some(current(vec![head])),
@@ -309,8 +303,6 @@ fn maximum_typed_current_position_cannot_wrap_a_timeline_window() {
             limited: false,
             max_window_event_count: 100,
             complete: true,
-            preview_only: Some(true),
-            window_start_basis: None,
             e2ee_epoch: None,
         }]),
         current: Some(current(vec![head])),
@@ -321,7 +313,7 @@ fn maximum_typed_current_position_cannot_wrap_a_timeline_window() {
 }
 
 #[test]
-fn historical_timeline_snapshot_generation_is_only_a_shape_claim() {
+fn timeline_window_uses_current_head_without_a_second_anchor() {
     let head = stream_head(7);
     let entry = RealmSyncEntry {
         streams: Some(vec![RealmStreamWindow {
@@ -331,14 +323,6 @@ fn historical_timeline_snapshot_generation_is_only_a_shape_claim() {
             limited: false,
             max_window_event_count: 100,
             complete: true,
-            preview_only: None,
-            window_start_basis: Some(StreamWindowStartBasis {
-                anchor_position: 0,
-                anchor_commit_ref: StreamCommitId::from_digest([0x66; 32]),
-                snapshot_ref: RealmSnapshotId::from_digest([0x77; 32]),
-                governance_generation: 0,
-                accepted_dependency_refs: None,
-            }),
             e2ee_epoch: None,
         }]),
         current: Some(current(vec![head])),
@@ -375,7 +359,6 @@ fn an_account_frame_emits_context_then_per_stream_deltas() {
     let event = message_event();
     let frame = AccountSubscribeFrame {
         sidecar_windows: None,
-        sidecar_admissions: None,
         kind: AccountSubscribeFrameKind::Delta,
         cursor: Some("ak:cursor:b25l".to_owned()),
         realms_page: Some(AccountSubscribeRealms {

@@ -478,7 +478,10 @@ fn send_gate_identity_comes_from_registered_codes_not_detail_text() {
     assert_eq!(failure.recovery(), MessageAuthoringRecovery::FailClosed);
 
     // The pause reason only counts under its registered outer code.
-    let misplaced = problem_with_reason("conflict", arkret_wire::ReasonCode::EPOCH_UPDATE_REQUIRED);
+    let misplaced = problem_with_reason(
+        "duplicate_conflict",
+        arkret_wire::ReasonCode::EPOCH_UPDATE_REQUIRED,
+    );
     assert_eq!(MlsSendRefusal::from_problem(&misplaced), None);
     assert_eq!(
         classify_message_authoring_error(&Error::Api {
@@ -494,11 +497,11 @@ fn send_gate_identity_comes_from_registered_codes_not_detail_text() {
 #[test]
 fn submit_rejection_reasons_split_refresh_from_pause() {
     assert_eq!(
-        MlsSendRefusal::from_rejection_reason(arkret_wire::ErrorCode::EPOCH_MISMATCH),
+        MlsSendRefusal::from_rejection_reason(arkret_wire::ReasonCode::EPOCH_MISMATCH),
         Some(MlsSendRefusal::EpochMismatch)
     );
     assert_eq!(
-        classify_authority_rejection(arkret_wire::ErrorCode::EPOCH_MISMATCH).recovery(),
+        classify_authority_rejection(arkret_wire::ReasonCode::EPOCH_MISMATCH).recovery(),
         MessageAuthoringRecovery::RefreshGroupAndReEncrypt
     );
     assert_eq!(

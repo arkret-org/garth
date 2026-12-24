@@ -1,6 +1,5 @@
 //! Decide removals before additions from the verified private roster.
 use arkret_mls::MlsVerifiedLeafBinding;
-use arkret_models_collaboration::sidecar::SidecarAudienceMode;
 use arkret_models_crypto::{MlsEndpointIdentity, MlsGovernanceBindingPayload};
 use arkret_wire::{AccountId, ActorId, DeviceId, EventId, ScopeRef};
 
@@ -18,7 +17,7 @@ pub enum SidecarRepairPlan {
 }
 
 pub fn sidecar_repair_plan(
-    mode: SidecarAudienceMode,
+    owner_only: bool,
     authority: &AccountId,
     device: &DeviceId,
     leaves: &[MlsVerifiedLeafBinding],
@@ -27,8 +26,7 @@ pub fn sidecar_repair_plan(
     next: &MlsGovernanceBindingPayload,
 ) -> Result<SidecarRepairPlan> {
     if !(accepted.effective_scope() == next.effective_scope()
-        && matches!(next.effective_scope(), ScopeRef::Realm { .. })
-        && next.participant_authority_digest().is_some())
+        && matches!(next.effective_scope(), ScopeRef::Realm { .. }))
     {
         return Err(protocol("Sidecar repair crossed its signed native scope"));
     }
@@ -51,7 +49,7 @@ pub fn sidecar_repair_plan(
         }
     }
     let author = ActorId::account(authority.clone());
-    if mode == SidecarAudienceMode::Solo
+    if owner_only
         && expected.iter().any(|(actor, endpoint, authorization)| {
             actor != &author
                 || !matches!(endpoint, MlsEndpointIdentity::HumanDevice { principal_id, .. } if *principal_id == authority.principal_id)
@@ -82,7 +80,7 @@ pub fn sidecar_repair_plan(
     }
     // Missing leaves belong to the existing Add lane. A SelfUpdate must never
     // turn an incomplete roster into apparent current authority.
-    if mode == SidecarAudienceMode::Project
+    if !owner_only
         && expected.iter().any(|(actor, endpoint, authorization)| {
             !leaves.iter().any(|leaf| {
                 leaf.actor_id == *actor
@@ -93,14 +91,8 @@ pub fn sidecar_repair_plan(
     {
         return Ok(SidecarRepairPlan::Noop);
     }
-    let old = accepted
-        .sidecar_binding()
-        .ok_or_else(|| protocol("accepted Sidecar MLS binding is missing"))?;
-    let new = next
-        .sidecar_binding()
-        .ok_or_else(|| protocol("fresh Sidecar MLS binding is missing"))?;
     Ok(
-        if old == new && accepted.key_access_revision() == next.key_access_revision() {
+        if accepted.key_access_revision() == next.key_access_revision() {
             SidecarRepairPlan::Noop
         } else {
             SidecarRepairPlan::Refresh

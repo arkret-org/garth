@@ -9,7 +9,6 @@ use arkret_models_collaboration::sidecar_operations::{
     SidecarEnsureJournalEntry, SidecarEnsureResponseBody, main_strand,
 };
 use arkret_models_kernel::events_payloads::realm::{RealmCreatePayload, RealmGenesis};
-use arkret_models_kernel::sidecar_types::SidecarEncryptionMode;
 use arkret_wire::{
     AccountId, ActorId, DidUrl, Event, GenesisSalt, RealmId, ScopeRef, SecurityClass,
     SidecarContextRef, TrustDomainId, event_spec,
@@ -26,7 +25,6 @@ pub fn create_intent(
     owner: &AccountId,
     source: RealmId,
     trust: TrustDomainId,
-    mode: SidecarEncryptionMode,
     at: Timestamp,
 ) -> Result<EventIntent> {
     let genesis = RealmGenesis::sidecar(
@@ -35,7 +33,6 @@ pub fn create_intent(
         SecurityClass::Standard,
         owner,
         source,
-        mode,
     )?;
     TypedEventDraft::<event_spec::RealmCreate>::new(
         ScopeRef::RealmGenesis,
@@ -65,8 +62,6 @@ pub fn main_intent(create: &Event, at: Timestamp) -> Result<EventIntent> {
         StrandCreatePayload {
             initial_placement: None,
             object,
-            participant_authority_digest: None,
-            audience_revision: None,
         },
     )
     .and_then(|draft| draft.into_intent(at))
@@ -96,12 +91,12 @@ pub fn initial_context_intent(
 /// A project mention can discover an existing solo Realm. Do not author
 /// context, MLS or Agent changes on behalf of that route.
 pub fn require_project(view: &SidecarView, owner: &AccountId, source: &RealmId) -> Result<()> {
-    use arkret_models_collaboration::sidecar::{SidecarAudienceMode, SidecarState};
+    use arkret_models_collaboration::sidecar::SidecarState;
     view.validate()?;
     if view.sidecar.state != SidecarState::Active
         || &view.sidecar.controller_account_id != owner
         || &view.sidecar.source_realm_id != source
-        || view.participant_authority.mode != SidecarAudienceMode::Project
+        || !view.mls_context.current_controller_device_ready
     {
         return Err(rejected(
             "Project context requires the owner's active project audience",
@@ -172,7 +167,6 @@ pub fn check_frozen(
     owner: &AccountId,
     method: &DidUrl,
     source: &RealmId,
-    mode: SidecarEncryptionMode,
 ) -> Result<()> {
     request.validate_shape()?;
     let create: RealmCreatePayload = serde_json::from_value(serde_json::to_value(
@@ -192,7 +186,6 @@ pub fn check_frozen(
         .as_account_id()
         != Some(owner)
         || create.object.source_realm_id.as_ref() != Some(source)
-        || create.object.encryption_mode != Some(mode)
         || request.events().iter().any(|event| {
             event
                 .producer_proof
@@ -207,11 +200,8 @@ pub fn check_frozen(
     Ok(())
 }
 
-/// A different existing mode is terminal for this journal entry. The caller
-/// removes it durably and asks for a new explicit protection choice.
 pub enum FoundingOutcome {
     Ready(Box<SidecarView>),
-    ReviewProtection,
 }
 
 /// Call after flushing the exact journal entry. Every retry sends the same
@@ -222,21 +212,8 @@ pub async fn submit(
     current: impl Fn() -> bool,
 ) -> Result<FoundingOutcome> {
     let outcome = replay(request, &current, |_| http.sidecar_ensure(request)).await?;
-    let genesis: RealmCreatePayload = serde_json::from_value(serde_json::to_value(
-        &request
-            .body
-            .create_event
-            .as_ref()
-            .ok_or_else(|| rejected("missing Sidecar founding event"))?
-            .payload,
-    )?)?;
     let view = match outcome {
-        SidecarEnsureResponseBody::Existing { sidecar_view, .. } => {
-            if Some(sidecar_view.sidecar.encryption_mode) != genesis.object.encryption_mode {
-                return Ok(FoundingOutcome::ReviewProtection);
-            }
-            sidecar_view
-        }
+        SidecarEnsureResponseBody::Existing { sidecar_view, .. } => sidecar_view,
         SidecarEnsureResponseBody::Committed { sidecar_view, .. }
         | SidecarEnsureResponseBody::Duplicate { sidecar_view, .. } => {
             let main = request
@@ -252,15 +229,22 @@ pub async fn submit(
             sidecar_view
         }
     };
-    if genesis.object.encryption_mode != Some(view.sidecar.encryption_mode)
-        || (view.sidecar.encryption_mode == SidecarEncryptionMode::PlaintextAllowed
-            && view.mls_context.is_some())
-    {
+    view.validate()?;
+    Ok(FoundingOutcome::Ready(view))
+}
+
+/// Replay a validated update or claim only while its authoring session is current.
+pub async fn update(
+    http: &arkret_http_client::Client,
+    request: &VerifiedSubmission<SidecarEnsureJournalEntry>,
+    current: impl Fn() -> bool,
+) -> Result<SidecarEnsureResponseBody> {
+    if request.body.realm_id.is_none() {
         return Err(rejected(
-            "Private stream differs from the accepted ownership or protection choice",
+            "Sidecar update requires an established private Realm",
         ));
     }
-    Ok(FoundingOutcome::Ready(view))
+    replay(request, current, |_| http.sidecar_ensure(request)).await
 }
 
 fn check_session(current: &impl Fn() -> bool) -> Result<()> {

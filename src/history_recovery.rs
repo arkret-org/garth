@@ -2,7 +2,6 @@
 //! windows, current bootstrap and durable checkpoints retain distinct starts.
 //! The host installs returned admitted pages before advancing any local cursor.
 
-use std::collections::BTreeMap;
 
 use arkret_http_client::own_station_results::{BoundOwnStationResponse, OwnStationStateClient};
 use arkret_wire::{CommittedEventView, RealmStateSnapshot, StreamRef, StreamScanRequestBody};
@@ -18,115 +17,40 @@ fn protocol(error: impl std::fmt::Display) -> crate::Error {
     crate::Error::Protocol(error.to_string())
 }
 
-type HistoryOriginal =
-    BoundOwnStationResponse<(StreamRef, arkret_wire::RealmSnapshotId), RealmStateSnapshot>;
-
-/// Session-bound originals only. A fresh floor scan still gates every replay.
-#[derive(Default)]
-pub struct HistoryBasisCache {
-    originals: BTreeMap<StreamRef, HistoryOriginal>,
-    bytes: usize,
-}
-
-impl HistoryBasisCache {
-    fn remember(&mut self, stream: &StreamRef, response: &HistoryOriginal) -> crate::Result<()> {
-        let size = serde_json::to_vec(response.value()?)
-            .map_err(protocol)?
-            .len();
-        if size > MAX_PREFIX_BYTES {
-            return Ok(());
-        }
-        if self.originals.len() >= 128 || self.bytes.saturating_add(size) > MAX_PREFIX_BYTES {
-            self.originals.clear();
-            self.bytes = 0;
-        }
-        self.originals.insert(stream.clone(), response.clone());
-        self.bytes += size;
-        Ok(())
-    }
-}
-
 pub async fn window_pages<'a>(
     client: &OwnStationStateClient,
     current: impl Into<Option<&'a SnapshotResponse>>,
     replica: &mut OwnStationReplica,
-    cache: &mut HistoryBasisCache,
     window: &arkret_models_collaboration::sync_frames::account_sync::RealmStreamWindow,
+) -> crate::Result<Option<Vec<OwnStationScanPage>>> {
+    window_pages_after(client, current, replica, window, None).await
+}
+
+/// Re-admit a durable local checkpoint against the active session before
+/// scanning its suffix. A pending, unverified target is never an anchor.
+pub async fn window_pages_after<'a>(
+    client: &OwnStationStateClient,
+    current: impl Into<Option<&'a SnapshotResponse>>,
+    replica: &mut OwnStationReplica,
+    window: &arkret_models_collaboration::sync_frames::account_sync::RealmStreamWindow,
+    checkpoint: Option<&arkret_wire::CommitStreamHead>,
 ) -> crate::Result<Option<Vec<OwnStationScanPage>>> {
     let mut candidate = replica.clone();
     let current = current.into();
     if let Some(current) = current {
         candidate.install_bound_snapshot(current)?;
-    } else if snapshot_window_basis(window).is_none() {
-        return Err(protocol("history needs an exact window basis"));
     }
-    let mut after = None;
+    let mut after = if let Some(head) = checkpoint {
+        if head.stream_ref != window.stream_ref || head.stream_position >= window.next_position.saturating_sub(1) {
+            return Err(protocol("checkpoint does not precede this stream window"));
+        }
+        candidate.restore_checkpoint_head(client, head).await?;
+        Some(head.stream_position)
+    } else {
+        None
+    };
     let mut pages = Vec::new();
     let mut retained_bytes = 0usize;
-    let basis = snapshot_window_basis(window);
-    let mut floor_response = None;
-    let mut dependencies = BTreeMap::new();
-    if let Some(basis) = basis {
-        basis.validate().map_err(protocol)?;
-        let session = client.session()?;
-        let cached = cache.originals.get(&window.stream_ref).filter(|original| {
-            !candidate.is_sidecar()
-                && original.session() == session
-                && original.request().1 == basis.snapshot_ref
-        });
-        let response = match cached {
-            Some(original) => original.clone(),
-            None => {
-                client
-                    .snapshot_by_ref(&window.stream_ref, &basis.snapshot_ref)
-                    .await?
-            }
-        };
-        crate::own_station_results::consume_bound_snapshot(&response, &window.stream_ref)?;
-        let snapshot = response.value()?;
-        let signed = snapshot
-            .history_basis
-            .as_ref()
-            .ok_or_else(|| protocol("missing signed history basis"))?;
-        if snapshot.snapshot_id != basis.snapshot_ref
-            || response.request() != &(window.stream_ref.clone(), basis.snapshot_ref.clone())
-            || signed.account_id != *response.session().account_id()
-            || signed.stream_ref != window.stream_ref
-            || signed.anchor_position != basis.anchor_position
-            || signed.anchor_commit_ref != basis.anchor_commit_ref
-            || snapshot.governance_generation != basis.governance_generation
-            || signed.accepted_dependency_refs.as_slice()
-                != basis
-                    .accepted_dependency_refs
-                    .as_deref()
-                    .unwrap_or_default()
-        {
-            return Err(protocol("window does not match signed history coverage"));
-        }
-        if candidate.is_sidecar() {
-            let (dependency, _) = snapshot.sidecar_history_definition()?;
-            let original = crate::own_station_results::read_sidecar_history_create(
-                client,
-                &response,
-                &dependency,
-            )
-            .await?;
-            retained_bytes = retained_bytes
-                .checked_add(original.encoded_len()?)
-                .ok_or_else(|| protocol("own-Station dependency capacity overflow"))?;
-            if retained_bytes > MAX_PREFIX_BYTES {
-                return Err(protocol(
-                    "own-Station dependencies exceed bounded candidate capacity",
-                ));
-            }
-            dependencies.insert(dependency.clone(), original);
-        }
-        if cached.is_none() && !candidate.is_sidecar() {
-            cache.remember(&window.stream_ref, &response)?;
-        }
-        after = Some(basis.anchor_position);
-        floor_response = Some(response);
-    }
     loop {
         let next = after.map_or(Ok(0), |position: u64| {
             position
@@ -144,31 +68,6 @@ pub async fn window_pages<'a>(
         };
         let response = client.scan_commit_stream(&request).await?;
         let outcome = response.value()?;
-        if let Some(basis) = basis {
-            if let Some(snapshot) = floor_response.take() {
-                let floor = outcome
-                    .readable_floor
-                    .as_ref()
-                    .ok_or_else(|| protocol("own Station floor scan omits its floor"))?;
-                candidate.install_bound_floor_predecessor(
-                    &window.stream_ref,
-                    basis,
-                    floor,
-                    snapshot,
-                    &dependencies,
-                )?;
-            }
-        } else if pages.is_empty()
-            && outcome
-                .readable_floor
-                .as_ref()
-                .is_some_and(|floor| floor.oldest_position > 0)
-        {
-            if window.preview_only == Some(true) {
-                return Ok(None);
-            }
-            return Err(above_genesis_without_basis());
-        }
         if remaining == 0 {
             response.value()?;
             break;
@@ -196,7 +95,7 @@ pub async fn window_pages<'a>(
         }
     }
     if let Some(current) = current
-        && basis.is_none()
+        && pages.first().and_then(|page| page.rows().ok()).and_then(|rows| rows.first()).is_some_and(|row| row.commit().stream_position == 0)
         && candidate.is_sidecar()
     {
         use arkret_models_collaboration::sidecar::SidecarHistorySnapshotExt as _;
@@ -213,14 +112,12 @@ pub async fn window_pages<'a>(
             .validate_sidecar_history_create(creation)
             .map_err(protocol)?;
     }
-    if current.is_none() {
+    {
         let expected = window
             .next_position
             .checked_sub(1)
             .ok_or_else(|| protocol("private window has no head"))?;
-        let actual = candidate
-            .head(&window.stream_ref)
-            .ok_or_else(|| protocol("missing private window head"))?;
+        let actual = pages.last().map(OwnStationScanPage::rows).transpose()?.and_then(|rows| rows.last()).map(|row| row.commit()).ok_or_else(|| protocol("missing window tail"))?;
         if actual.stream_position < expected {
             return Err(crate::Error::StreamTailIncomplete {
                 stream_ref: window.stream_ref.clone(),
@@ -228,7 +125,7 @@ pub async fn window_pages<'a>(
         }
         if actual.stream_position != expected || actual.commit_id != window.head_commit_ref {
             return Err(protocol(
-                "private history tail differs from its exact window",
+                "verified stream tail differs from its exact window",
             ));
         }
     }
@@ -381,21 +278,6 @@ pub async fn replay_with_admitted_replica(
         ));
     }
     Ok((replica, pages))
-}
-
-pub fn snapshot_window_basis(
-    window: &arkret_models_collaboration::sync_frames::account_sync::RealmStreamWindow,
-) -> Option<&arkret_models_collaboration::sync_frames::account_sync::StreamWindowStartBasis> {
-    if window.preview_only == Some(true) {
-        return None;
-    }
-    window.window_start_basis.as_ref()
-}
-
-pub fn above_genesis_without_basis() -> crate::Error {
-    crate::Error::Protocol(
-        "verified stream requires a signed readable-floor snapshot anchor".to_owned(),
-    )
 }
 
 pub fn require_exact_claimed_rows(

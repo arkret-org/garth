@@ -487,16 +487,26 @@ impl OwnStationReplica {
             }
             Some((cap, snapshot.governance_generation))
         } else {
-            if historical_floor.is_none()
-                && outcome
-                    .readable_floor
-                    .as_ref()
-                    .is_some_and(|floor| floor.oldest_position > 0)
-            {
-                return Err(protocol("limited history requires an exact snapshot basis"));
-            }
             None
         };
+        if saved.is_none() && outcome.committed_events.is_empty()
+            && outcome.readable_floor.as_ref().is_some_and(|floor| floor.oldest_position > 0) {
+            return Err(protocol("limited history scan lacks its floor commit"));
+        }
+        if saved.is_none() && let Some(first) = outcome.committed_events.first() {
+            let floor = outcome.readable_floor.as_ref()
+                .ok_or_else(|| protocol("scan omits its readable floor"))?;
+            let commit = first.commit();
+            if commit.stream_position != floor.oldest_position || commit.commit_id != floor.floor_commit_id {
+                return Err(protocol("first commit does not match the authenticated readable floor"));
+            }
+            if floor.oldest_position > 0 {
+                position = floor.oldest_position;
+                previous_id = Some(commit.previous_commit_ref.clone()
+                    .ok_or_else(|| protocol("non-genesis floor has no predecessor"))?);
+            }
+        }
+        let complete_prefix = complete_prefix && (saved.is_some() || position == 0);
         for row in &outcome.committed_events {
             let commit = row.commit();
             if commit.stream_position != position
@@ -529,6 +539,9 @@ impl OwnStationReplica {
         let verified_signers =
             verify_scan_originals(client, &request.stream_ref, &outcome.committed_events).await?;
         if let Some(last) = outcome.committed_events.last() {
+            if saved.is_none() && let Some(floor) = &outcome.readable_floor {
+                self.history_floors.insert(request.stream_ref.clone(), floor.clone());
+            }
             if self.is_sidecar {
                 if complete_prefix
                     && outcome
@@ -562,11 +575,6 @@ impl OwnStationReplica {
                 "ordinary current snapshot request has another Realm",
             ));
         }
-        if let Some(basis) = &response.value()?.history_basis
-            && &basis.account_id != response.session().account_id()
-        {
-            return Err(protocol("private cut belongs to another account"));
-        }
         let mut candidate = self.clone();
         candidate.install_snapshot_value(response.value()?)?;
         response.value()?;
@@ -578,17 +586,14 @@ impl OwnStationReplica {
     pub(super) fn install_snapshot_value(&mut self, snapshot: &RealmStateSnapshot) -> Result<()> {
         if !self.is_sidecar {
             snapshot
-                .require_full_recovery()
+                .validate_coverage()
                 .map_err(|e| protocol(&e.to_string()))?;
         } else {
             if !matches!(self.source, StreamRef::Realm { .. }) {
                 return Err(protocol("Sidecar replica requires a Realm stream"));
             }
-            if snapshot
-                .history_basis
-                .as_ref()
-                .map(|basis| &basis.stream_ref)
-                != Some(&self.source)
+            if snapshot.visible_stream_heads.len() != 1
+                || snapshot.visible_stream_heads[0].stream_ref != self.source
             {
                 return Err(protocol("private cut differs from its selected stream"));
             }
@@ -699,108 +704,6 @@ impl OwnStationReplica {
         self.snapshot = Some(snapshot.clone());
         // Current coverage never pretends the original predecessors were read.
         Ok(())
-    }
-
-    /// Admit the exact historical prefix without replacing current coverage.
-    /// Native governance proof and current whole-original disclosure belong to
-    /// the authenticated Account Station, including after a planned handoff.
-    pub fn install_bound_floor_predecessor(
-        &mut self,
-        stream_ref: &StreamRef,
-        basis: &StreamWindowStartBasis,
-        floor: &ReadableFloor,
-        response: BoundOwnStationResponse<(StreamRef, RealmSnapshotId), RealmStateSnapshot>,
-        dependencies: &BTreeMap<CommittedEventRef, OwnStationWindowDependency>,
-    ) -> Result<OwnStationFloorSnapshot> {
-        self.check_context(response.session())?;
-        basis
-            .validate()
-            .map_err(|error| protocol(&error.to_string()))?;
-        let snapshot = response.value()?;
-        snapshot
-            .validate_purpose()
-            .map_err(|e| protocol(&e.to_string()))?;
-        let signed = snapshot
-            .history_basis
-            .as_ref()
-            .ok_or_else(|| protocol("history window requires signed stream coverage"))?;
-        if signed.account_id != *response.session().account_id()
-            || signed.stream_ref != *stream_ref
-            || signed.anchor_position != basis.anchor_position
-            || signed.anchor_commit_ref != basis.anchor_commit_ref
-            || signed.accepted_dependency_refs
-                != basis.accepted_dependency_refs.clone().unwrap_or_default()
-        {
-            return Err(protocol("history coverage differs from Account window"));
-        }
-
-        validate_snapshot(snapshot, &self.source)?;
-        if response.request() != &(stream_ref.clone(), basis.snapshot_ref.clone())
-            || snapshot.snapshot_id != basis.snapshot_ref
-            || snapshot.governance_generation != basis.governance_generation
-            || self.heads.contains_key(stream_ref)
-        {
-            return Err(protocol(
-                "ordinary floor basis does not name its exact unused snapshot",
-            ));
-        }
-        let target = snapshot
-            .visible_stream_heads
-            .iter()
-            .find(|head| &head.stream_ref == stream_ref)
-            .ok_or_else(|| protocol("snapshot omits floor stream"))?;
-        if target.commit_id != basis.anchor_commit_ref
-            || target.stream_position != basis.anchor_position
-            || floor.oldest_position > target.stream_position
-            || (floor.oldest_position == target.stream_position
-                && floor.floor_commit_id != target.commit_id)
-            || !snapshot
-                .retention_and_history_floor
-                .stream_floors
-                .iter()
-                .any(|value| {
-                    value.stream_ref == *stream_ref
-                        && value.oldest_position == floor.oldest_position
-                })
-        {
-            return Err(protocol("ordinary floor basis mixes head, floor or stream"));
-        }
-        let creation = if self.is_sidecar {
-            Some(snapshot.sidecar_history_definition()?.0)
-        } else {
-            None
-        };
-        if dependencies.len() != usize::from(creation.is_some()) {
-            return Err(protocol(
-                "history dependencies differ from the signed basis",
-            ));
-        }
-        if let Some(dependency) = &creation {
-            let original = dependencies
-                .get(dependency)
-                .ok_or_else(|| protocol("floor dependency lacks its accepted original"))?;
-            if original.session()? != response.session()
-                || original.response.request() != &dependency.event_id
-            {
-                return Err(protocol(
-                    "history dependency belongs to another session or request",
-                ));
-            }
-            snapshot
-                .validate_sidecar_history_create(original.full()?)
-                .map_err(|error| protocol(&error.to_string()))?;
-        }
-        response.value()?;
-        self.context = Some(ReplicaContext::Session(response.session().clone()));
-        self.generations
-            .insert(stream_ref.clone(), snapshot.governance_generation);
-        self.heads.insert(stream_ref.clone(), target.clone());
-        self.history_floors
-            .insert(stream_ref.clone(), floor.clone());
-        Ok(OwnStationFloorSnapshot {
-            response,
-            stream_ref: stream_ref.clone(),
-        })
     }
 
     pub(super) fn check_head(&self, commit: &arkret_wire::StreamCommit) -> Result<()> {

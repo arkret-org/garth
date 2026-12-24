@@ -226,19 +226,17 @@ facts; a roster hint does not authorize a membership-changing Commit.
 Use `sidecar_query::project_directory` to discover the controller's private
 Realm for a project. Pass the active account to `sidecar_query::get`. The
 view identifies the private Realm and main discussion. Access also requires
-current audience evidence and, for MLS, admission of this device.
+a current MLS checkpoint and admission of this device.
 
 1. Sign `sidecar_founding::create_intent` and pass its final Event to
-   `main_intent`. Sign both members under the genesis suite. The private main
-   discussion has one primary discussion track. Localize its title in the UI.
-2. Run `check_frozen`, verify the device proofs and durably flush the two
-   originals and the idempotency key before `submit`. Supply a live session
-   predicate. On an uncertain result retain the entry. On
-   `FoundingOutcome::ReviewProtection` retire that entry and ask the
-   controller to review the existing protection mode.
+   `main_intent`. The private main discussion has one primary discussion
+   track. Prepare the matching MLS Genesis and retain its epoch-zero state.
+2. Run `check_frozen`, verify device proofs and durably flush all three
+   originals, the creator checkpoint and the idempotency key before `submit`.
+   Supply a live session predicate. Retain the entry on an uncertain outcome.
 3. Submit `initial_context` only for an unattached source. Refresh the signed
    head and the complete admitted private stream before preparing a request.
-   `sidecar_send` binds the source, recipients and audience to the original
+   `sidecar_send` binds the source, recipients and MLS epoch to the original
    request. Recheck the frozen selection before replaying any pending write.
 
 For reads, use `sidecar_exchange::history_prefix` on authenticated rows.
@@ -256,25 +254,17 @@ groups. Private rows never authorize other anchors.
 
 ### Switching a private group to solo and back
 
-On an explicit owner action, pass a fresh controller view to
-`sidecar_solo::begin` and persist the signed operation before sending it.
-Keep the accepted audience revision as a lower bound for later reads.
-On restart, drain outstanding originals and read the current view again.
+On an explicit owner action, use the verified MLS checkpoint and the current
+owner devices with `sidecar_roster::sidecar_repair_plan`. Send one Remove
+Commit, or rotate the UpdatePath when there are no Agent leaves. After
+acceptance, verify the new group state and local roster before saving an
+owner-only note. The home Station closes Agent delivery and increments
+admission generations in the same transaction.
 
-Use `sidecar_roster::sidecar_repair_plan` with the `public-mls-history`
-feature and the verified private checkpoint at the signed MLS head. In solo
-mode, supply only verified active owner devices. Remove obsolete leaves or
-refresh the binding with an UpdatePath. Skip additions even if an owner
-device has yet to join. Reopen the durable checkpoint and verify the head
-after acceptance. Pass its accepted binding to `sidecar_solo::confirmation`.
-Keep writes frozen until the confirmed view, private history and checkpoint
-agree. Use `matches_confirmation` to exclude earlier solo cycles.
-
-For an explicit return to the project, load a `sidecar_resume::Review`.
-Display its full participant list and protection mode. On owner approval
-call `confirm` with the same review. A changed proposal requires a fresh
-review. Use `status` after acceptance and verify the local checkpoint and
-recipient readiness before allowing collaboration.
+To collaborate again, select eligible Agent endpoints from a fresh home
+Station view. Use the current join references and admission generation
+when setting permissions. Issue a new Add and Welcome for each endpoint.
+Earlier Welcome receipts do not open history from the owner-only period.
 
 ### Owned Agent keys
 

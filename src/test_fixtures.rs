@@ -62,7 +62,6 @@ pub fn event(seed: u8, kind: EventKind, payload: Value) -> Event {
         signature: Some(arkret_wire::test_support::structural_only_event_signature(
             &digest,
         )),
-        jws: None,
     });
     event
 }
@@ -87,7 +86,7 @@ pub fn personal_sidecar_create(
             "genesis_salt":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","trust_domain":"ak:trust_domain:station.example",
             "security_class":"standard","governance_station_id":controller.station_id,
             "initial_join_rule":"closed","initial_history_access":"since_join","initial_discoverability":"invite_only",
-            "initial_encryption_backup_policy":"ak.encryption_backup.epoch_content_roots.v1","encryption_mode":"plaintext_allowed"}}),
+            "initial_encryption_backup_policy":"ak.encryption_backup.epoch_content_roots.v1"}}),
     );
     create.scope_ref = ScopeRef::RealmGenesis;
     create.actor_id = ActorId::account(controller.clone());
@@ -119,8 +118,6 @@ pub fn personal_sidecar_create(
     let definition = serde_json::to_value(arkret_models_collaboration::sidecar::Sidecar {
         id: arkret_wire::RealmId::from_event_id(&create.event_id),
         schema: "ak.schema.sidecar.v1".into(),
-        encryption_mode:
-            arkret_models_kernel::sidecar_types::SidecarEncryptionMode::PlaintextAllowed,
         source_realm_id: source,
         controller_account_id: controller.clone(),
         state: arkret_models_collaboration::sidecar::SidecarState::Active,

@@ -11,25 +11,6 @@ fn protocol(error: impl std::fmt::Display) -> crate::Error {
     crate::Error::Protocol(error.to_string())
 }
 
-fn closed_discovery_value(payload: serde_json::Value) -> crate::Result<serde_json::Value> {
-    let discovery: arkret_models_kernel::governance::realm_lifecycle::RealmDiscoveryPayload =
-        serde_json::from_value(payload.clone())
-            .map_err(|error| crate::Error::Protocol(error.to_string()))?;
-    if discovery
-        .to_value()
-        .map_err(|error| crate::Error::Protocol(error.to_string()))?
-        != payload
-    {
-        return Err(crate::Error::Protocol(
-            "floor discovery is not the closed payload".to_owned(),
-        ));
-    }
-    payload
-        .get("value")
-        .cloned()
-        .ok_or_else(|| crate::Error::Protocol("floor discovery omits its value".to_owned()))
-}
-
 fn closed_join_rule_value(
     policy: Option<&serde_json::Value>,
     payload: serde_json::Value,
@@ -39,18 +20,6 @@ fn closed_join_rule_value(
             "floor join rule has no verified policy bundle predecessor".to_owned(),
         ));
     };
-    let rule: arkret_models_kernel::governance::realm_lifecycle::RealmJoinRulePayload =
-        serde_json::from_value(payload.clone())
-            .map_err(|error| crate::Error::Protocol(error.to_string()))?;
-    if rule
-        .to_value()
-        .map_err(|error| crate::Error::Protocol(error.to_string()))?
-        != payload
-    {
-        return Err(crate::Error::Protocol(
-            "floor join rule is not the closed payload".to_owned(),
-        ));
-    }
     let value = payload
         .get("value")
         .cloned()
@@ -110,17 +79,8 @@ pub fn validate_floor_product_rows(
     let realm_stream = StreamRef::Realm {
         realm_id: realm_id.clone(),
     };
-    let policy = rows.iter().find_map(|row| match row {
-        arkret_wire::CurrentState::Value {
-            selector: CurrentSelector::RealmPolicyBundle,
-            value,
-            ..
-        } => Some(value),
-        _ => None,
-    });
     let mut genesis = false;
     let mut direct_conversation = false;
-    let mut history_at_genesis = false;
     let mut bindings = Vec::new();
     let mut root = false;
     let mut strands = BTreeMap::new();
@@ -149,15 +109,7 @@ pub fn validate_floor_product_rows(
         }
         let genesis_projection = matches!(selector, CurrentSelector::RealmGenesis);
         let authority_root = matches!(selector, CurrentSelector::RealmAuthorityRoot);
-        // A Direct Conversation genesis also writes `realm_history_access`
-        // `null -> since_join` in its own covering Commit
-        // (`models/realm-and-space.md` 2.5.1 step 5).
-        let genesis_history =
-            matches!(selector, CurrentSelector::RealmHistoryAccess) && revision == genesis_revision;
-        if !genesis_history
-            && !authority_root
-            && genesis_projection != (revision == genesis_revision)
-        {
+        if !authority_root && genesis_projection != (revision == genesis_revision) {
             return Err(protocol(
                 "signed floor row revision differs from its genesis covering Commit",
             ));
@@ -203,16 +155,6 @@ pub fn validate_floor_product_rows(
                 }
                 root = true;
             }
-            CurrentSelector::ScopeReadReceiptPolicy => {
-                if !matches!(&realm_stream, StreamRef::Realm { .. }) {
-                    return Err(protocol("receipt policy requires a Realm stream"));
-                }
-                closed_current_value::<
-                    arkret_models_collaboration::events_payloads::ReadReceiptPolicyPayload,
-                >(value, "scope_read_receipt_policy")?
-                .validate()
-                .map_err(protocol)?;
-            }
             CurrentSelector::RealmProfile => {
                 let parsed: arkret_models_kernel::events_payloads::realm::RealmProfile =
                     closed_current_value(value, "realm_profile")?;
@@ -220,35 +162,30 @@ pub fn validate_floor_product_rows(
                     return Err(protocol("signed Realm profile is not its closed value"));
                 }
             }
-            CurrentSelector::RealmPolicyBundle => {
-                let parsed: arkret_models_kernel::events_payloads::realm::RealmPolicyBundlePayload =
-                    closed_current_value(value, "realm_policy_bundle")?;
-                if parsed.policy_revision == 0 {
-                    return Err(protocol("signed policy bundle has no policy revision"));
+            CurrentSelector::RealmSettings => {
+                let parsed: arkret_models_collaboration::events_payloads::RealmSettings =
+                    closed_current_value(value, "realm_settings")?;
+                if parsed.history_access != history_access {
+                    return Err(protocol("signed settings disagree with history floor"));
+                }
+                closed_join_rule_value(
+                    value.get("policy_components"),
+                    serde_json::json!({"value":value["join_rule"]}),
+                )?;
+                default_strand = Some((parsed.default_strand_id, revision.stream_position));
+                parsed.policy_components.validate().map_err(protocol)?;
+                parsed.read_receipt_policy.validate().map_err(protocol)?;
+                if let Some(media) = parsed.media_service {
+                    media.validate().map_err(protocol)?;
                 }
             }
-            CurrentSelector::RealmJoinRule => {
-                closed_join_rule_value(policy, serde_json::json!({ "value": value }))?;
-            }
-            CurrentSelector::RealmHistoryAccess => {
-                let parsed: arkret_wire::HistoryAccess =
-                    closed_current_value(value, "realm_history_access")?;
-                if parsed != history_access {
-                    return Err(protocol(
-                        "signed history access differs from the signed history floor",
-                    ));
+            CurrentSelector::RealmLifecycle => {
+                if value.as_object().is_none_or(|o| o.len() != 2)
+                    || !value["frozen"].is_boolean()
+                    || !value["archived"].is_boolean()
+                {
+                    return Err(protocol("invalid signed Realm lifecycle"));
                 }
-                if genesis_history {
-                    if parsed != arkret_wire::HistoryAccess::SinceJoin {
-                        return Err(protocol(
-                            "genesis history access is not the Direct Conversation since_join",
-                        ));
-                    }
-                    history_at_genesis = true;
-                }
-            }
-            CurrentSelector::RealmDiscovery => {
-                closed_discovery_value(serde_json::json!({ "value": value }))?;
             }
             CurrentSelector::RealmAlias => {
                 closed_current_value::<
@@ -256,11 +193,6 @@ pub fn validate_floor_product_rows(
                 >(value, "realm_alias")?
                 .validate()
                 .map_err(protocol)?;
-            }
-            CurrentSelector::RealmPlaintextVisibleServices => {
-                closed_current_value::<
-                    arkret_models_kernel::governance::plaintext_visibility::PlaintextVisibleServicesPayload,
-                >(value, "realm_plaintext_visible_services")?;
             }
             CurrentSelector::MessageRevision { message_id } => {
                 // The chain's current carrier: its create, or the revise that
@@ -515,18 +447,6 @@ pub fn validate_floor_product_rows(
                     ));
                 }
             }
-            CurrentSelector::RealmSetDefaultStrand => {
-                let member = value
-                    .as_object()
-                    .filter(|object| object.len() == 1)
-                    .and_then(|object| object.get("default_strand_id"))
-                    .ok_or_else(|| {
-                        protocol("signed default Strand is not its one-member closed value")
-                    })?;
-                let pointer: Option<arkret_wire::StrandId> =
-                    serde_json::from_value(member.clone()).map_err(protocol)?;
-                default_strand = Some((pointer, revision.stream_position));
-            }
             CurrentSelector::StrandWatch { .. } => {
                 // This authenticated snapshot row remains typed current state.
                 // Only the separate exact read can supply a self-watch CAS preimage.
@@ -605,11 +525,6 @@ pub fn validate_floor_product_rows(
                     }
                 }
             }
-            CurrentSelector::RealmMediaService => {
-                let descriptor: arkret_models_kernel::events_payloads::realm::RealmMediaServiceValue =
-                    closed_current_value(value, "realm_media_service")?;
-                descriptor.validate().map_err(protocol)?;
-            }
             CurrentSelector::DirectConversationBinding { pair_key } => {
                 let binding: arkret_models_collaboration::events_payloads::direct_conversation::DirectConversationBindingCurrentValue =
                     closed_current_value(value, "direct_conversation_binding")?;
@@ -675,10 +590,8 @@ pub fn validate_floor_product_rows(
     {
         return Err(protocol("signed message names no Strand in the signed cut"));
     }
-    if history_at_genesis && !direct_conversation {
-        return Err(protocol(
-            "signed history access at genesis belongs only to a Direct Conversation genesis",
-        ));
+    if direct_conversation && history_access != arkret_wire::HistoryAccess::SinceJoin {
+        return Err(protocol("direct conversation history must start at join"));
     }
     if !bindings.is_empty() && (!direct_conversation || bindings.len() > 1) {
         return Err(protocol(
@@ -866,14 +779,9 @@ pub fn validate_current_product(
                 ));
             }
         }
-        if let arkret_wire::CurrentSelector::ScopeReadReceiptPolicy = selector {
-            let current =
-                arkret_models_collaboration::events_payloads::CurrentScopeReadReceiptPolicy {
-                    selector: selector.clone(),
-                    revision: revision.clone(),
-                    value: closed_current_value(value, "scope_read_receipt_policy")?,
-                };
-            current.validate().map_err(protocol)?;
+        if let arkret_wire::CurrentSelector::RealmSettings = selector {
+            let _: arkret_models_collaboration::events_payloads::RealmSettings =
+                closed_current_value(value, "realm_settings")?;
         }
     }
     let rows = snapshot.current_state_entries.clone();

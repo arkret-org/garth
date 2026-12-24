@@ -145,10 +145,10 @@ pub fn call_capture_source(
     )?;
     let CurrentState::Value { value, .. } = focus;
     let selected: CallFocus = crate::current_ingest::closed_current_value(value, "call_focus")?;
-    let media = current_entry(entries, &CurrentSelector::RealmMediaService)?;
+    let media = current_entry(entries, &CurrentSelector::RealmSettings)?;
     let CurrentState::Value { value, .. } = media;
     let descriptor: arkret_models_kernel::events_payloads::realm::RealmMediaServiceValue =
-        crate::current_ingest::closed_current_value(value, "realm_media_service")?;
+        crate::current_ingest::closed_current_value(&value["media_service"], "media_service")?;
     descriptor.validate()?;
     if !selected
         .session_focus

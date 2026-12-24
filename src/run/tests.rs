@@ -247,7 +247,6 @@ fn scope() -> CursorScope {
 fn delta_frame(cursor: &str) -> AccountSubscribeFrame {
     AccountSubscribeFrame {
         sidecar_windows: None,
-        sidecar_admissions: None,
         kind: AccountSubscribeFrameKind::Delta,
         cursor: Some(cursor.to_owned()),
         realms_page: None,

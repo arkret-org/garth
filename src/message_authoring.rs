@@ -436,24 +436,22 @@ pub enum MlsSendRefusal {
 impl MlsSendRefusal {
     /// Classify one problem document by its typed registered identity.
     pub fn from_problem(problem: &arkret_wire::Problem) -> Option<Self> {
-        match problem.error_code()? {
-            arkret_wire::ErrorCode::EpochMismatch => Some(Self::EpochMismatch),
-            arkret_wire::ErrorCode::FailedPrecondition => match problem_reason_code(problem)? {
-                arkret_wire::ReasonCode::EpochUpdateRequired => Some(Self::EpochUpdateRequired),
-                _ => None,
-            },
+        match (problem.error_code()?, problem_reason_code(problem)?) {
+            (arkret_wire::ErrorCode::CasConflict, arkret_wire::ReasonCode::EpochMismatch) => {
+                Some(Self::EpochMismatch)
+            }
+            (
+                arkret_wire::ErrorCode::FailedPrecondition,
+                arkret_wire::ReasonCode::EpochUpdateRequired,
+            ) => Some(Self::EpochUpdateRequired),
             _ => None,
         }
     }
 
     /// Classify one `AuthoritySubmitResponseBody::Rejected` reason code.
     pub fn from_rejection_reason(reason_code: &str) -> Option<Self> {
-        if arkret_wire::ErrorCode::from_wire(reason_code)
-            == Some(arkret_wire::ErrorCode::EpochMismatch)
-        {
-            return Some(Self::EpochMismatch);
-        }
         match arkret_wire::ReasonCode::from_wire(reason_code) {
+            arkret_wire::ReasonCode::EpochMismatch => Some(Self::EpochMismatch),
             arkret_wire::ReasonCode::EpochUpdateRequired => Some(Self::EpochUpdateRequired),
             _ => None,
         }
@@ -602,12 +600,7 @@ fn classify_registered_error(
         ErrorCode::FailedPrecondition => {
             Some(MessageAuthoringFailure::PreconditionFailed { detail })
         }
-        ErrorCode::DeviceRevoked
-        | ErrorCode::DeviceGenerationFenced
-        | ErrorCode::DeviceUnauthorized
-        | ErrorCode::AppletRevoked
-        | ErrorCode::PolicyDenied
-        | ErrorCode::CapabilityDenied => {
+        ErrorCode::EndpointRevokedOrFenced | ErrorCode::CapabilityDenied => {
             Some(MessageAuthoringFailure::PermissionRevoked { detail })
         }
         _ => None,

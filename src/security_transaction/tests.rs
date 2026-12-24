@@ -27,10 +27,6 @@ fn durable_state() -> DurableSecurityTransaction {
         canonical_create_request: br#"{"kind":"recovery"}"#.to_vec(),
         staged_secret_ref: Some("secure/recovery/1".to_owned()),
         pending_recovery_completion: None,
-        pending_continue: Some(PendingSecurityTransactionContinue {
-            expected_accepted_step_count: 0,
-            canonical_request: br#"{"expected_accepted_step_count":0}"#.to_vec(),
-        }),
         completed_recovery_receipt: None,
         last_observed_resource: None,
     }
@@ -85,14 +81,14 @@ async fn terminal_save_failure_keeps_staged_secret_for_recovery() {
     let mut state = durable_state();
     store.fail_on_save.store(1, Ordering::SeqCst);
 
-    assert!(persist_observation(&store, &mut state, true).await.is_err());
+    assert!(persist_observation(&store, &mut state).await.is_err());
     assert_eq!(
         state.staged_secret_ref.as_deref(),
         Some("secure/recovery/1")
     );
     assert!(store.memory.cleared_secret_refs().is_empty());
 
-    persist_observation(&store, &mut state, true).await.unwrap();
+    persist_observation(&store, &mut state).await.unwrap();
     assert!(state.staged_secret_ref.is_none());
     assert_eq!(store.memory.cleared_secret_refs(), ["secure/recovery/1"]);
     assert!(
@@ -112,7 +108,7 @@ async fn cleanup_save_failure_retries_from_durable_terminal_reference() {
     let mut state = durable_state();
     store.fail_on_save.store(2, Ordering::SeqCst);
 
-    assert!(persist_observation(&store, &mut state, true).await.is_err());
+    assert!(persist_observation(&store, &mut state).await.is_err());
     let mut restored = store
         .load_committed(&state.transaction_id)
         .await
@@ -124,7 +120,7 @@ async fn cleanup_save_failure_retries_from_durable_terminal_reference() {
     );
     assert_eq!(store.memory.cleared_secret_refs(), ["secure/recovery/1"]);
 
-    persist_observation(&store, &mut restored, true)
+    persist_observation(&store, &mut restored)
         .await
         .unwrap();
     assert_eq!(store.memory.cleared_secret_refs(), ["secure/recovery/1"]);
@@ -204,7 +200,6 @@ async fn seeded_recovery(
         transaction_id: request.transaction_id.clone(),
         canonical_create_request: arkret_canonical::canonical_json_bytes(&create).unwrap(),
         staged_secret_ref: None,
-        pending_continue: None,
         pending_recovery_completion: None,
         completed_recovery_receipt: None,
         last_observed_resource: None,
@@ -223,13 +218,6 @@ impl SecurityTransactionTransport for NoNetwork {
     }
     async fn get(&self, _: &TransactionId) -> Result<SecurityTransaction> {
         panic!("completion does not require a client C fetch")
-    }
-    async fn continue_transaction(
-        &self,
-        _: &TransactionId,
-        _: &SecurityTransactionContinueRequestBody,
-    ) -> Result<SecurityTransaction> {
-        panic!("Recovery has no continue")
     }
 }
 #[tokio::test]
@@ -260,7 +248,7 @@ async fn completion_freeze_reuses_first_body_and_renewal_requires_exact_expiry_d
         arkret_canonical::canonical_json_bytes(&original).unwrap()
     );
     let mut rejection = arkret_wire::Problem::from_code(
-        arkret_wire::ErrorCode::REAUTHENTICATION_REQUIRED,
+        arkret_wire::ReasonCode::REAUTHENTICATION_REQUIRED,
         "fresh proof required",
     );
     rejection.status = 401;
@@ -337,7 +325,7 @@ async fn stale_observation_cannot_overwrite_completion_body_or_resurrect_cleaned
             .unwrap();
     validate_observed_resource(&stale, &completed).unwrap();
     stale.last_observed_resource = Some(completed);
-    persist_observation(&store, &mut stale, true).await.unwrap();
+    persist_observation(&store, &mut stale).await.unwrap();
     assert_eq!(
         stale.pending_recovery_completion,
         Some(arkret_canonical::canonical_json_bytes(&request).unwrap())
@@ -411,10 +399,7 @@ async fn memory_store_preserves_exact_pending_request_bytes() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(
-        restored.pending_continue.unwrap().canonical_request,
-        br#"{"expected_accepted_step_count":0}"#
-    );
+    assert_eq!(restored.canonical_create_request, state.canonical_create_request);
 }
 
 #[tokio::test]

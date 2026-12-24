@@ -204,7 +204,7 @@ fn claim_record() -> KeyPackageClaimRecord {
         claim_id: "ak:keypackage_claim:0196419b-0000-7000-8000-000000000050".to_owned(),
         keypackage_ref: arkret_canonical::sha256_digest(KEYPACKAGE),
         actor_id: recipient(),
-        principal_id: DidCoreId::new("ak:did_core:web:bob.example").unwrap(),
+        principal_id: Some(DidCoreId::new("ak:did_core:web:bob.example").unwrap()),
         device_id: Some(device_id()),
         agent_id: None,
         agent_verification_method: None,
@@ -368,7 +368,10 @@ fn realm_actor(label: &str) -> ActorId {
     ActorId::realm(
         arkret_wire::RealmActorId::new(
             realm_id(),
-            DidCoreId::new(format!("ak:did_core:webvh:z{label}")).unwrap(),
+            arkret_wire::BotId::from_event_id(&EventId::from_digest(
+                DigestSuite::Sha256,
+                arkret_canonical::sha256_bytes(label.as_bytes()),
+            )),
         )
         .unwrap(),
     )
@@ -423,7 +426,7 @@ fn stream_committer_is_bound_as_a_full_actor_for_an_ordinary_recipient() {
     wrong_realm.claims[0].claim_attestation.requester_actor_id = ActorId::realm(
         arkret_wire::RealmActorId::new(
             RealmId::from_event_id(&EventId::from_digest(DigestSuite::Sha256, [44; 32])),
-            commit.actor_id.signing_principal_id().unwrap().clone(),
+            commit.actor_id.as_realm_actor_id().unwrap().bot_id.clone(),
         )
         .unwrap(),
     );
@@ -449,7 +452,7 @@ fn realm_recipient_requires_verified_governance_and_preserves_original_claim_des
     welcome.recipient_actor_id = actor.clone();
     let mut record = claim_record();
     record.actor_id = actor.clone();
-    record.principal_id = actor.signing_principal_id().unwrap().clone();
+    record.principal_id = None;
     let mut claims = outcome(vec![record]);
     claims.claim_receipt.claim_authority_ref = Some(
         arkret_wire::StreamCommitAuthorityRef::GenesisOrChangeEvent(authorization()),
@@ -637,8 +640,9 @@ fn realm_recipient_binds_claim_to_verified_governance_and_exact_tenure() {
         arkret_wire::RealmActorId::new(
             realm.clone(),
             realm_actor("Recipient")
-                .signing_principal_id()
+                .as_realm_actor_id()
                 .unwrap()
+                .bot_id
                 .clone(),
         )
         .unwrap(),
@@ -649,7 +653,7 @@ fn realm_recipient_binds_claim_to_verified_governance_and_exact_tenure() {
     welcome.recipient_actor_id = actor.clone();
     let mut record = claim_record();
     record.actor_id = actor.clone();
-    record.principal_id = actor.signing_principal_id().unwrap().clone();
+    record.principal_id = None;
     let mut claims = outcome(vec![record]);
     claims.claims[0].claim_attestation.mls_group_id = mls_group_id_for_realm(&realm).unwrap();
     claims.claim_receipt.claim_authority_ref = Some(

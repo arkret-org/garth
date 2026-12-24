@@ -27,7 +27,7 @@ fn general_event_signing_freezes_non_message_intent_and_retry_bytes() {
     let unsigned = AuthoredEvent::finalize_with_digest_suite(
         Event {
             event_id: seed,
-            kind: EventKind::RealmFreeze,
+            kind: EventKind::RealmLifecycleSet,
 
             scope_ref: ScopeRef::Realm { realm_id: realm },
             actor_id: ActorId::service(DidCoreId::new("ak:did_core:web:alice.example").unwrap()),
@@ -38,7 +38,7 @@ fn general_event_signing_freezes_non_message_intent_and_retry_bytes() {
             created_at: arkret_canonical::Timestamp::from_parts(1_790_000_000, 0).unwrap(),
             semantic_refs: Vec::new(),
             producer_proof: None,
-            payload: serde_json::from_value(serde_json::json!({"reason":"maintenance"})).unwrap(),
+            payload: serde_json::from_value(serde_json::json!({"expected_commit_id":null,"archived":false,"frozen":true,"reason":"maintenance"})).unwrap(),
         },
         arkret_canonical::DigestSuite::Sha256,
     )

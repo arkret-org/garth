@@ -234,7 +234,7 @@ pub fn classify_error(error: &Error) -> RunErrorClass {
         }
         Error::Api { error, .. }
             if matches!(
-                error.code(),
+                error.diagnostic_code(),
                 "grant_already_consumed"
                     | "session_logged_out"
                     | "auth_expired"

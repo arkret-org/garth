@@ -586,7 +586,7 @@ where
         let outcome = match self.transport.refresh_session_grant(request.clone()).await {
             Err(Error::Api {
                 status: 401, error, ..
-            }) if error.status == 401 && error.code() == arkret_wire::ReasonCode::PROOF_INVALID => {
+            }) if error.status == 401 && error.code() == arkret_wire::ErrorCode::SIGNATURE_INVALID && error.extensions.get("reason_code").and_then(serde_json::Value::as_str)==Some(arkret_wire::ReasonCode::PROOF_INVALID) => {
                 if self.state_lock().1 != current_epoch {
                     return Err(Error::OwnStationSessionChanged);
                 }

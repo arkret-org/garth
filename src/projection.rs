@@ -186,21 +186,6 @@ pub(crate) fn validate_client_event_payloads(events: &[ClientEvent]) -> Result<(
     Ok(())
 }
 
-/// Original signed evidence only. A missing cut cannot bootstrap private access.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct SidecarAudienceWindow {
-    pub stream_ref: StreamRef,
-    pub audience_state: Option<arkret_models_collaboration::sidecar::SidecarAudienceState>,
-}
-
-/// An independently authorized readable stream and its last durably verified cut.
-/// Read-only historical access confers no authority to send.
-pub struct SidecarAudienceBasis {
-    pub home_station: arkret_wire::DidCoreId,
-    pub resolution: arkret_models_identity::AuthenticatedServiceResolution,
-    pub previous: Option<arkret_models_collaboration::sidecar::SidecarAudienceState>,
-}
-
 /// Account-subscribe batch metadata that is not emitted as a granular event.
 ///
 /// Realm deltas, to-device messages and notifications deliberately do not live
@@ -217,13 +202,6 @@ pub struct AccountUpdateContext {
     pub initial_catchup: bool,
     /// Realm details the Station reported as unavailable in this frame.
     pub unavailable_realms: Vec<RealmId>,
-    /// Minimal private admission hints never advance a stream position.
-    #[serde(default)]
-    pub sidecar_admissions:
-        Vec<arkret_models_collaboration::sync_frames::account_subscribe::SidecarAdmission>,
-    /// Preserve signed state-only deliveries, including windows without events.
-    #[serde(default)]
-    pub sidecar_audiences: Vec<SidecarAudienceWindow>,
     pub to_device_ack_token: Option<String>,
     pub to_device_limited: bool,
     pub to_device_next_cursor: Option<String>,
@@ -259,19 +237,6 @@ pub trait ClientProjector {
         _stream: Option<&'a StreamRef>,
     ) -> impl std::future::Future<Output = Result<()>> + 'a {
         async { Ok(()) }
-    }
-
-    /// Resolve current access and authenticated home history independently of
-    /// the untrusted window. Hosts without Sidecar support fail closed.
-    fn sidecar_audience_basis<'a>(
-        &'a self,
-        _stream: &'a StreamRef,
-    ) -> impl std::future::Future<Output = Result<SidecarAudienceBasis>> + 'a {
-        async {
-            Err(Error::Protocol(
-                "Sidecar audience verification requires current authority".into(),
-            ))
-        }
     }
 
     fn project(
@@ -409,7 +374,7 @@ impl RealmProjectionState {
     /// Install a Station-signed typed snapshot as the projection baseline.
     pub fn install_snapshot(&mut self, snapshot: RealmStateSnapshot) -> Result<()> {
         snapshot
-            .require_full_recovery()
+            .validate_coverage()
             .map_err(|error| Error::Protocol(error.to_string()))?;
         let source = &snapshot
             .visible_stream_heads
@@ -542,7 +507,6 @@ pub fn account_frame_to_client_events(
     let mut batch = Vec::new();
     let mut context = AccountUpdateContext {
         initial_catchup,
-        sidecar_admissions: frame.sidecar_admissions.clone().unwrap_or_default(),
         catchup_complete: frame.kind == AccountSubscribeFrameKind::CatchupComplete,
         ..AccountUpdateContext::default()
     };
@@ -580,10 +544,6 @@ pub fn account_frame_to_client_events(
                 "private window does not name a Sidecar".into(),
             ));
         }
-        context.sidecar_audiences.push(SidecarAudienceWindow {
-            stream_ref: stream.clone(),
-            audience_state: entry.audience_state.clone(),
-        });
         for view in &entry.committed_events {
             append_delta(&mut realm_events, stream, view.clone())?;
         }
@@ -719,25 +679,6 @@ fn validate_realm_entry_bindings(realm_id: &RealmId, entry: &RealmSyncEntry) -> 
                     "timeline window is not bound to its Realm bucket".to_owned(),
                 ));
             }
-            match (
-                stream.preview_only == Some(true),
-                &stream.window_start_basis,
-            ) {
-                (true, Some(_)) => {
-                    return Err(Error::Protocol(
-                        "preview timeline window cannot also claim a snapshot basis".to_owned(),
-                    ));
-                }
-                // A position-0 window has no basis. The consuming lane must
-                // verify its complete chain from genesis before persistence.
-                (false, None) => {}
-                _ => {}
-            }
-            // A window may reference a snapshot from an earlier authority
-            // generation than the current state, and sibling streams
-            // may have distinct historical anchors. This shape validator must
-            // not promote either claim to verified input: the consuming lane
-            // checks each exact snapshot against the fresh authority chain.
             if let Some(frozen_heads) = frozen_heads {
                 let Some(head) = frozen_heads
                     .iter()
@@ -785,7 +726,7 @@ pub(crate) async fn verify_private_windows(
     batch: &AccountSubscribeBatch,
     projector: &(impl ClientProjector + ?Sized),
 ) -> Result<()> {
-    let mut bases = std::collections::BTreeMap::new();
+    let mut invalidated = std::collections::BTreeSet::new();
     for entry in batch
         .frames
         .iter()
@@ -793,28 +734,9 @@ pub(crate) async fn verify_private_windows(
     {
         entry.validate()?;
         let stream = &entry.window.stream_ref;
-        if !bases.contains_key(stream) {
-            bases.insert(
-                stream.clone(),
-                projector.sidecar_audience_basis(stream).await?,
-            );
-        }
-        let basis = bases
-            .get_mut(stream)
-            .expect("basis inserted for this stream");
-        if let Some(state) = &entry.audience_state {
-            crate::verify_sidecar_audience_state(
-                state,
-                stream,
-                &basis.home_station,
-                &basis.resolution,
-                basis.previous.as_ref(),
-            )?;
-            basis.previous = Some(state.clone());
-        } else {
-            // A former project member may still read the owner's history.
-            // Revoke only this stream's send authority; retain its last signed
-            // cut so the next page cannot replay an earlier revision.
+        // History cannot refresh sender authority. Recheck the private MLS
+        // roster and the current view independently before the next send.
+        if invalidated.insert(stream) {
             projector.invalidate_sidecar_access(Some(stream)).await?;
         }
     }

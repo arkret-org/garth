@@ -66,17 +66,13 @@ fn bootstrap(account: &AccountId) -> OrdinaryRealmBootstrapUnitSubmission {
             json!(RealmProfile::new("New Realm").unwrap()),
         ),
         (
-            EventKind::RealmPolicyBundle,
-            json!({"policy_revision":1, "federation_policy":"closed"}),
-        ),
-        (EventKind::RealmJoinRule, json!({"value":"invite"})),
-        (
-            EventKind::RealmHistoryAccess,
-            json!({"from":null, "to":"since_join"}),
-        ),
-        (
-            EventKind::RealmDiscovery,
-            json!({"value":{"discoverability":"listed"}}),
+            EventKind::RealmSettingsUpdate,
+            json!({"expected_commit_id":null,"settings":{"join_rule":"invite","discoverability":{"discoverability":"invite_only"},"history_access":"since_join","schema_refs":["ak.schema.realm.v1"],"default_strand_id":null,
+    "preview_policy":{"preview_kind":"none","audiences":["invited"],"fields":["title"]},
+    "asset_privacy_policy":{"download_mode":"provider_proxy","direct_download_allowed":false,"client_digest_check_required":true},
+    "read_receipt_policy":{"disclosure":"disabled"},
+    "search_policy":{"enabled_profile_refs":[],"allowed_service_ids":[],"data_classes":[]},
+    "plaintext_visible_services":[],"media_service":null,"policy_components":{"policy_revision":1,"federation_policy":"closed"}}}),
         ),
         (
             EventKind::MemberState,
@@ -212,7 +208,7 @@ async fn bootstrap_http_matrix_only_reads_station_on_miss() {
                 )
                 .await?;
             let mut broken = accepted.commits;
-            broken[6].authority_ref = arkret_wire::StreamCommitAuthorityRef::GenesisOrChangeEvent(
+            broken[3].authority_ref=arkret_wire::StreamCommitAuthorityRef::GenesisOrChangeEvent(
                 broken[1].event_ref.clone(),
             );
             assert!(

@@ -3,10 +3,10 @@
 //! A key-backup series is a hash-linked chain: every successor names its
 //! predecessor's `backup_id` and pins that predecessor's signature-independent
 //! canonical digest. A restoring client MUST walk the chain back to genesis
-//! before trusting the tail, otherwise a Station can roll the series back,
-//! forge a high `series_sequence`, or withhold an intermediate envelope. The walk is
-//! pure wire-shape verification, so it belongs to every client rather than to
-//! one host.
+//! before trusting the tail. This detects gaps or substitutions within the
+//! supplied chain. A valid prefix alone cannot prove the Station supplied
+//! the latest head. Callers still need an authenticated active-series pointer
+//! and must compare it with their retained state.
 
 use std::collections::BTreeMap;
 
@@ -48,8 +48,8 @@ pub fn fresh_backup_id() -> Result<BackupId> {
 /// successor's `supersedes_id` names the immediate predecessor's `backup_id`,
 /// and each `supersedes_digest` matches that predecessor's canonical digest.
 ///
-/// A gap, a duplicate, a mislinked predecessor or a digest mismatch fails
-/// closed, so a rolled-back or forged series can never be restored from.
+/// Reject gaps, duplicate sequences, owner or class changes, a substituted
+/// tail, and invalid predecessor links before importing any supplied envelope.
 pub fn verify_series_chain(tail: &KeyBackup, all: &[KeyBackup]) -> Result<()> {
     let series_id = &tail.series_id;
     let mut by_seq: BTreeMap<u64, &KeyBackup> = BTreeMap::new();
@@ -57,12 +57,20 @@ pub fn verify_series_chain(tail: &KeyBackup, all: &[KeyBackup]) -> Result<()> {
         if &backup.series_id != series_id {
             continue;
         }
+        if backup.actor_id != tail.actor_id || backup.backup_kind != tail.backup_kind {
+            return Err(broken("series changes owner or backup kind".into()));
+        }
         if by_seq.insert(backup.series_sequence, backup).is_some() {
             return Err(broken(format!(
                 "duplicate series_sequence {} in series {series_id}",
                 backup.series_sequence
             )));
         }
+    }
+    if by_seq.last_key_value().map(|(_, value)| *value) != Some(tail) {
+        return Err(broken(
+            "the selected tail differs from the listed series head".into(),
+        ));
     }
     for sequence in 0..=tail.series_sequence {
         let Some(backup) = by_seq.get(&sequence) else {
@@ -111,7 +119,7 @@ mod tests {
     use arkret_wire::{BackupSeriesId, Base64UrlString, DidUrl, EventId, StreamCommitId};
 
     use super::*;
-    use crate::test_fixtures::{actor_id, at, device_id};
+    use crate::test_fixtures::{at, device_id};
 
     fn series_id() -> BackupSeriesId {
         BackupSeriesId::new("ak:backup_series:0196419b-0000-7000-8000-000000000010").unwrap()
@@ -127,7 +135,10 @@ mod tests {
     fn backup(sequence: u64, previous: Option<&KeyBackup>) -> KeyBackup {
         let mut value = KeyBackup {
             backup_id: backup_id(sequence),
-            actor_id: actor_id(),
+            actor_id: arkret_wire::ActorId::account(arkret_wire::AccountId::new(
+                "ak:did_core:web:alice.example".parse().unwrap(),
+                "ak:did_core:web:station.example".parse().unwrap(),
+            )),
             device_id: Some(device_id()),
             backup_kind: BackupKind::SecretStorage,
             secret_storage_mixed: Some(false),
@@ -191,7 +202,6 @@ mod tests {
                 ),
                 device_generation_ref: sequence + 1,
             }),
-            authorization_binding: None,
             extra: Default::default(),
         };
         if let Some(previous) = previous {
@@ -199,6 +209,22 @@ mod tests {
             value.supersedes_digest = Some(series_supersedes_digest(previous).unwrap());
         }
         value
+    }
+
+    #[test]
+    fn rejects_a_substituted_or_stale_tail_and_an_owner_change() {
+        let genesis = backup(0, None);
+        let second = backup(1, Some(&genesis));
+        let chain = [genesis.clone(), second.clone()];
+        assert!(verify_series_chain(&genesis, &chain).is_err());
+        let mut other = second;
+        other.backup_id = backup_id(7);
+        assert!(verify_series_chain(&other, &chain).is_err());
+        other.actor_id = arkret_wire::ActorId::account(arkret_wire::AccountId::new(
+            "ak:did_core:web:bob.example".parse().unwrap(),
+            "ak:did_core:web:station.example".parse().unwrap(),
+        ));
+        assert!(verify_series_chain(&other, &[genesis, other.clone()]).is_err());
     }
 
     #[test]

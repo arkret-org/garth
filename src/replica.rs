@@ -5,7 +5,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use arkret_identity::{
     RealmAuthorityFreshness, RealmAuthorityKeyDirectory, verify_realm_authority_bundle,
 };
-use arkret_models_collaboration::sync_frames::account_sync::StreamWindowStartBasis;
 use arkret_wire::{
     CommitStreamHead, CommittedEventView, CurrentState, HistoryAccess, ReadableFloor,
     RealmAuthorityBundle, RealmAuthorityBundleRequestBody, RealmId, RealmSnapshotId,
@@ -26,41 +25,6 @@ pub struct StreamReplica {
 #[derive(Clone, Debug, PartialEq)]
 pub struct VerifiedScanPage {
     rows: Vec<CommittedEventView>,
-}
-
-/// Current rows committed by one exact signed snapshot whose head is the
-/// committed-prefix anchor immediately before a limited stream window's first
-/// verified row. The carrier contains only rows sourced from that stream, even
-/// when the signed snapshot covers several independent streams.
-#[derive(Clone, Debug, PartialEq)]
-pub struct VerifiedFloorSnapshot {
-    rows: Vec<CurrentState>,
-    head: CommitStreamHead,
-    governance_generation: u64,
-    history_access: HistoryAccess,
-}
-
-impl VerifiedFloorSnapshot {
-    pub fn rows(&self) -> &[CurrentState] {
-        &self.rows
-    }
-
-    pub fn into_rows(self) -> Vec<CurrentState> {
-        self.rows
-    }
-
-    pub fn head(&self) -> &CommitStreamHead {
-        &self.head
-    }
-
-    pub fn governance_generation(&self) -> u64 {
-        self.governance_generation
-    }
-
-    /// The signed cut's `retention_and_history_floor.history_access`.
-    pub fn history_access(&self) -> HistoryAccess {
-        self.history_access
-    }
 }
 
 impl VerifiedScanPage {
@@ -262,10 +226,7 @@ impl RealmReplica {
                     ..
                 }
             )
-        }) || snapshot
-            .history_basis
-            .as_ref()
-            .is_some_and(|basis| basis.stream_ref.realm_id() != Some(&self.realm_id))
+        })
         {
             return Err(Error::Protocol(
                 "personal Sidecar history requires its authenticated home Station".into(),
@@ -364,7 +325,7 @@ impl RealmReplica {
         keys: &dyn RealmAuthorityKeyDirectory,
     ) -> Result<()> {
         snapshot
-            .require_full_recovery()
+            .validate_coverage()
             .map_err(|e| Error::Protocol(e.to_string()))?;
         if self
             .authority
@@ -379,138 +340,9 @@ impl RealmReplica {
         self.install_verified_snapshot_heads(snapshot, &snapshot.snapshot_id, freshness, keys)
     }
 
-    /// Admit a limited stream window for the expected complete Account,
-    /// anchored to one exact signed snapshot head. The basis names the committed prefix: its anchor
-    /// is the signed head itself, the window starts right after it, and the anchor must not
-    /// lie before the caller's readable floor. The subsequent verified scan
-    /// resumes after the signed head and must extend its exact Commit. A
-    /// position-0 window and a window starting exactly at a nonzero readable
-    /// floor carry no basis; the latter stays preview-only. A public Realm
-    /// authority bundle cannot serve as the home authority for private history.
-    pub fn install_verified_floor_predecessor(
-        &mut self,
-        account: &arkret_wire::AccountId,
-        stream_ref: &StreamRef,
-        basis: &StreamWindowStartBasis,
-        floor: &ReadableFloor,
-        snapshot: &RealmStateSnapshot,
-        verification: (
-            &RealmAuthorityFreshness,
-            &dyn RealmAuthorityKeyDirectory,
-            &BTreeMap<StreamRef, Vec<VerifiedScanPage>>,
-        ),
-    ) -> Result<VerifiedFloorSnapshot> {
-        account
-            .validate()
-            .map_err(|e| Error::Protocol(e.to_string()))?;
-        if snapshot
-            .history_basis
-            .as_ref()
-            .is_none_or(|basis| &basis.account_id != account)
-        {
-            return Err(Error::Protocol(
-                "history basis belongs to another Account".into(),
-            ));
-        }
-        let (freshness, keys, dependencies) = verification;
-        if !dependencies.is_empty() {
-            return Err(Error::Protocol(
-                "public Realm history cannot depend on private originals".into(),
-            ));
-        }
-        // Verify the whole signed object, including all visible heads and
-        // rows, on an isolated replica. Only this stream's predecessor is
-        // imported: another stream may name another historical snapshot and
-        // must never inherit this head or its replay cursor.
-        let mut candidate = Self::new(self.realm_id.clone());
-        candidate.authority = self.authority.clone();
-        candidate.authority_request = self.authority_request.clone();
-        candidate.install_verified_snapshot_heads(
-            snapshot,
-            &basis.snapshot_ref,
-            freshness,
-            keys,
-        )?;
-        self.finish_floor_predecessor(candidate, stream_ref, basis, floor, snapshot)
-    }
-
-    fn finish_floor_predecessor(
-        &mut self,
-        mut candidate: Self,
-        stream_ref: &StreamRef,
-        basis: &StreamWindowStartBasis,
-        floor: &ReadableFloor,
-        snapshot: &RealmStateSnapshot,
-    ) -> Result<VerifiedFloorSnapshot> {
-        snapshot
-            .validate_purpose()
-            .map_err(|e| Error::Protocol(e.to_string()))?;
-        let signed = snapshot.history_basis.as_ref().ok_or_else(|| {
-            Error::Protocol("history window requires signed stream coverage".into())
-        })?;
-        if signed.stream_ref != *stream_ref
-            || signed.anchor_position != basis.anchor_position
-            || signed.anchor_commit_ref != basis.anchor_commit_ref
-            || signed.accepted_dependency_refs
-                != basis.accepted_dependency_refs.clone().unwrap_or_default()
-        {
-            return Err(Error::Protocol(
-                "history coverage differs from window".into(),
-            ));
-        }
-        basis
-            .validate()
-            .map_err(|error| Error::Protocol(error.to_string()))?;
-        let head = snapshot
-            .visible_stream_heads
-            .iter()
-            .find(|head| &head.stream_ref == stream_ref)
-            .ok_or_else(|| Error::Protocol("snapshot omits the floor stream head".to_owned()))?;
-        let anchored = basis.anchor_position == head.stream_position
-            && basis.anchor_commit_ref == head.commit_id
-            && floor.oldest_position <= head.stream_position
-            && (floor.oldest_position != head.stream_position
-                || floor.floor_commit_id == head.commit_id)
-            && snapshot
-                .retention_and_history_floor
-                .stream_floors
-                .iter()
-                .any(|signed| {
-                    signed.stream_ref == *stream_ref
-                        && signed.oldest_position == floor.oldest_position
-                });
-        if !anchored
-            || basis.snapshot_ref != snapshot.snapshot_id
-            || basis.governance_generation != snapshot.governance_generation
-        {
-            return Err(Error::Protocol(
-                "snapshot window basis does not anchor the limited stream window".to_owned(),
-            ));
-        }
-        if self.verified_head(stream_ref).is_some() {
-            return Err(Error::Protocol(
-                "floor snapshot cannot replace an established verified stream head".to_owned(),
-            ));
-        }
-        let predecessor = candidate
-            .verified_streams
-            .remove(stream_ref)
-            .ok_or_else(|| {
-                Error::Protocol("verified snapshot omits the floor stream head".to_owned())
-            })?;
-        self.verified_streams
-            .insert(stream_ref.clone(), predecessor);
-        Ok(VerifiedFloorSnapshot {
-            rows: snapshot.current_state_entries.clone(),
-            head: head.clone(),
-            governance_generation: snapshot.governance_generation,
-            history_access: snapshot.retention_and_history_floor.history_access,
-        })
-    }
-
     pub fn install_snapshot(&mut self, snapshot: RealmStateSnapshot) -> Result<()> {
         snapshot
-            .require_full_recovery()
+            .validate_coverage()
             .map_err(|e| Error::Protocol(e.to_string()))?;
         validate_snapshot(&snapshot, &self.realm_id)?;
         if let Some(previous) = &self.snapshot {

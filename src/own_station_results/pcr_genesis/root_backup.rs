@@ -204,19 +204,19 @@ impl OwnStationContentHistoryEvent<'_> {
         let carriers = source.event.event_content_envelopes()?;
         if root_refs.iter().any(|root| {
             !carriers.iter().any(|carrier| {
-                let EncryptedEnvelopeEncryptionContext::EpochContent { protection, .. } =
+                let EncryptedEnvelopeEncryptionContext::EpochContent { root_ref, .. } =
                     &carrier.envelope.encryption_context;
-                protection.root_refs.contains(root)
+                root_ref == root
             })
         }) {
             return Err(protocol(
-                "root import is outside original signed protection",
+                "root import is outside the original signed content",
             ));
         }
         Ok(())
     }
 
-    /// Import only selected, original-protected R values into this endpoint's
+    /// Import only selected, root references signed by the original sender into this endpoint's
     /// durable history vault. No old signer, SSK or private MLS state is read
     /// or installed. The caller obtains remote ciphertext through the separate
     /// current-device content_history challenge; locally held bytes need none.

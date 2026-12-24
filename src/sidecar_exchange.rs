@@ -2,8 +2,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use arkret_models_collaboration::events_payloads::sidecar::{
-    SidecarAudienceConfirmPayload, SidecarContextAttachPayload, SidecarEndpointConfirmPayload,
-    SidecarExchangeControlPayload,
+    SidecarContextAttachPayload, SidecarExchangeControlPayload,
 };
 use arkret_models_collaboration::objects::strand::MessageMetadata;
 use arkret_models_collaboration::sidecar::{
@@ -12,7 +11,6 @@ use arkret_models_collaboration::sidecar::{
     SidecarHistorySnapshotExt,
 };
 use arkret_models_crypto::encrypted_envelope::EncryptedEnvelope;
-use arkret_models_kernel::sidecar_types::SidecarEncryptionMode;
 use arkret_wire::{
     AccountId, CommitStreamHead, CommittedEventFullView, CommittedEventView, DidCoreId, Event,
     EventId, EventKind, Hash, RealmId, RealmStateSnapshot, ScopeRef, SidecarContextRef, StrandId,
@@ -50,8 +48,6 @@ pub trait ExchangeEvidence {
         envelope: &EncryptedEnvelope,
         agents: &[DidCoreId],
     ) -> Result<bool>;
-    /// Authenticate the historical runtime signer of a plaintext response.
-    fn verify_plaintext_reply(&mut self, event: &Event) -> Result<()>;
 }
 
 pub type RebuiltExchanges = (
@@ -278,14 +274,6 @@ pub fn rebuild(
     };
     let mut exchanges = BTreeMap::<(StrandId, String), Exchange>::new();
     let mut accepted_contexts = BTreeSet::new();
-    // Fold each original under the protection and complete audience in
-    // effect at that position. Later activation never rewrites old facts.
-    let mut clear = sidecar.encryption_mode == SidecarEncryptionMode::PlaintextAllowed;
-    let mut audience_cut: Option<(
-        arkret_wire::EventId,
-        arkret_models_collaboration::sidecar::SidecarParticipantAuthorityPreimage,
-    )> = None;
-    let mut confirmed = BTreeMap::new();
     for full in tail {
         let event = &full.event;
         if matches!(&event.scope_ref,ScopeRef::Call{parent_scope,..} if **parent_scope==scope) {
@@ -296,65 +284,6 @@ pub fn rebuild(
             event.scope_ref == scope,
             "Sidecar verified history crosses its native scope",
         )?;
-        if event.kind == EventKind::MlsGenesis {
-            clear = false;
-        }
-        if clear && event.kind == EventKind::SidecarAudienceConfirm {
-            let audience: SidecarAudienceConfirmPayload =
-                serde_json::from_value(serde_json::to_value(&event.payload)?)?;
-            audience.validate()?;
-            require(
-                event.actor_id.as_account_id() == Some(controller)
-                    && event.executed_by.is_none()
-                    && audience.genesis_event_ref.is_none()
-                    && audience.encryption_mode == SidecarEncryptionMode::PlaintextAllowed
-                    && audience.participant_authority.controller_account_id == *controller
-                    && audience.participant_authority.source_realm_id == sidecar.source_realm_id
-                    && audience.participant_authority.realm_id == *sidecar_id,
-                "Private audience differs from its original",
-            )?;
-            if let Some((_, ref old)) = audience_cut
-                && old.controller_join_event_ref
-                    != audience.participant_authority.controller_join_event_ref
-            {
-                confirmed.clear();
-            }
-            confirmed
-                .retain(|_, (agent, _)| audience.participant_authority.agents().contains(agent));
-            audience_cut = Some((event.event_id.clone(), audience.participant_authority));
-        }
-        if clear && event.kind == EventKind::SidecarEndpointConfirm {
-            let endpoint: SidecarEndpointConfirmPayload =
-                serde_json::from_value(serde_json::to_value(&event.payload)?)?;
-            endpoint.validate()?;
-            let arkret_wire::EndpointId::AgentRuntime {
-                verification_method,
-            } = endpoint.endpoint
-            else {
-                return Err(invalid("Private runtime endpoint missing"));
-            };
-            if let Some(agent) = audience_cut
-                .as_ref()
-                .filter(|(id, _)| id == &endpoint.audience_event_ref)
-                .and_then(|(_, cut)| {
-                    cut.agents().iter().find(|a| {
-                        event.actor_id.as_account_id() == Some(&a.agent_account_id)
-                            && a.admission_generation == endpoint.admission_generation
-                    })
-                })
-                && event.executed_by.is_none()
-                && event
-                    .producer_proof
-                    .as_ref()
-                    .is_some_and(|p| p.verification_method == verification_method)
-            {
-                confirmed
-                    .entry(agent.agent_account_id.principal_id.clone())
-                    .or_insert_with(|| (agent.clone(), BTreeSet::new()))
-                    .1
-                    .insert(verification_method);
-            }
-        }
         if event.kind == EventKind::SidecarContextAttach {
             let payload: SidecarContextAttachPayload =
                 serde_json::from_value(serde_json::to_value(&event.payload)?)?;
@@ -374,14 +303,15 @@ pub fn rebuild(
                 .cloned()
                 .map(serde_json::from_value::<EncryptedEnvelope>)
                 .transpose()?;
-            let metadata: MessageMetadata = match (&envelope, event.payload.get("metadata"), clear)
-            {
-                (Some(envelope), None, false) => {
-                    serde_json::from_slice(&evidence.decrypt(event, envelope)?)?
-                }
-                (None, Some(metadata), true) => serde_json::from_value(metadata.clone())?,
-                _ => continue,
+            let Some(envelope) = envelope else {
+                return Err(invalid("private metadata must be encrypted"));
             };
+            require(
+                event.payload.get("metadata").is_none(),
+                "mixed private metadata",
+            )?;
+            let metadata: MessageMetadata =
+                serde_json::from_slice(&evidence.decrypt(event, &envelope)?)?;
             let Some(binding) = binding(&metadata) else {
                 continue;
             };
@@ -424,14 +354,8 @@ pub fn rebuild(
                     let Some(coordinator) = coordinator(context) else {
                         continue;
                     };
-                    let eligible = if let Some(envelope) = &envelope {
-                        evidence.admits(event, envelope, &context.addressed_agent_ids)?
-                    } else {
-                        context
-                            .addressed_agent_ids
-                            .iter()
-                            .all(|id| confirmed.contains_key(id))
-                    };
+                    let eligible =
+                        evidence.admits(event, &envelope, &context.addressed_agent_ids)?;
                     if !eligible {
                         continue;
                     }
@@ -478,25 +402,6 @@ pub fn rebuild(
                     let Some(exchange) = exchanges.get_mut(&key) else {
                         continue;
                     };
-                    if clear
-                        && !event
-                            .actor_id
-                            .as_account_id()
-                            .and_then(|actor| {
-                                confirmed.get(&actor.principal_id).map(|(a, method)| {
-                                    &a.agent_account_id == actor
-                                        && event.producer_proof.as_ref().is_some_and(|proof| {
-                                            method.contains(&proof.verification_method)
-                                        })
-                                })
-                            })
-                            .unwrap_or(false)
-                    {
-                        continue;
-                    }
-                    if clear {
-                        evidence.verify_plaintext_reply(event)?;
-                    }
                     accept_response(exchange, event, &binding)?;
                 }
             }
@@ -510,28 +415,15 @@ pub fn rebuild(
                 "Sidecar control differs from its owner",
             )?;
             payload.validate()?;
-            let control: SidecarExchangeControl = match (
-                &payload.encrypted_payload,
-                &payload.plaintext_control,
-                clear,
-            ) {
-                (None, Some(control), true) => control.clone(),
-                (Some(envelope), None, false) => {
-                    serde_json::from_slice(&evidence.decrypt(event, envelope)?)?
-                }
-                _ => {
-                    return Err(invalid(
-                        "Private control differs from its original protection",
-                    ));
-                }
-            };
+            let control: SidecarExchangeControl =
+                serde_json::from_slice(&evidence.decrypt(event, &payload.encrypted_payload)?)?;
             control.validate_shape()?;
             if let Some(coordinator) = &control.coordinator_agent_id {
-                let authorized = if let Some(envelope) = &payload.encrypted_payload {
-                    evidence.admits(event, envelope, std::slice::from_ref(coordinator))?
-                } else {
-                    confirmed.contains_key(coordinator)
-                };
+                let authorized = evidence.admits(
+                    event,
+                    &payload.encrypted_payload,
+                    std::slice::from_ref(coordinator),
+                )?;
                 require(
                     authorized,
                     "Private reassignment needs an admitted endpoint",

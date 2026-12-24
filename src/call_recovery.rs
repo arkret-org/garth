@@ -37,7 +37,7 @@ pub type ExcludedEndpoint = (ActorId, Option<String>);
 
 pub struct CallMediaEpochCut {
     group: MlsGroupValue,
-    revisions: [Option<StreamCommitId>; 5],
+    revisions: [Option<StreamCommitId>; 4],
     roster: CallRosterCurrentValue,
     members: BTreeSet<ActorId>,
 }
@@ -85,7 +85,7 @@ impl CallMediaEpochCut {
         if group.effective_scope != group_scope {
             return None;
         }
-        let mut revisions: [Option<StreamCommitId>; 5] = Default::default();
+        let mut revisions: [Option<StreamCommitId>; 4] = Default::default();
         for (index, key) in [
             CurrentSelector::CallState {
                 call_id: call.clone(),
@@ -94,8 +94,7 @@ impl CallMediaEpochCut {
             CurrentSelector::CallModeration {
                 call_id: call.clone(),
             },
-            CurrentSelector::RealmMediaService,
-            CurrentSelector::RealmPolicyBundle,
+            CurrentSelector::RealmSettings,
         ]
         .iter()
         .enumerate()

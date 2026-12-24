@@ -8,11 +8,11 @@ pub mod checkpoint_port;
 pub mod content_history;
 pub mod content_roots;
 pub mod creator;
+pub mod join_allocation;
 pub mod key_package;
 pub mod membership;
 pub mod self_preservation;
 pub mod status;
-pub mod timeout_compensation;
 pub mod welcome_admission;
 
 pub use backup_selection::{

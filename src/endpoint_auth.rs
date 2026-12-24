@@ -200,7 +200,6 @@ pub fn historical_signer(
         SignerKeyResolution::HistoricalResolved { key, .. } => &key.public_key_base64url,
         SignerKeyResolution::HistoricalServiceResolved { .. }
         | SignerKeyResolution::HistoricalRealmDeviceResolved { .. }
-        | SignerKeyResolution::CompensationStationResolved { .. }
         | SignerKeyResolution::HistoricalCallServiceResolved { .. } => return Ok(()),
         _ => {
             return Err(rejected(

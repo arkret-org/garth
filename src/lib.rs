@@ -52,11 +52,9 @@ pub mod session;
 pub mod sidecar_exchange;
 pub mod sidecar_founding;
 pub mod sidecar_query;
-pub mod sidecar_resume;
 #[cfg(feature = "public-mls-history")]
 pub mod sidecar_roster;
 pub mod sidecar_send;
-pub mod sidecar_solo;
 pub mod signal;
 pub mod signal_counters;
 pub mod signal_message_stream;
@@ -101,10 +99,8 @@ pub use executor::NativeExecutor;
 pub use executor::WasmExecutor;
 pub use executor::{Executor, HostClock, SystemClock};
 pub use historical_station_keys::{
-    check_sidecar_audience_refresh, check_sidecar_audience_successor,
     fetch_historical_station_key_directory, fetch_historical_station_keys_for_commits,
     historical_station_key_directory, required_historical_station_ids,
-    verify_sidecar_audience_state,
 };
 pub use maybe_send::{MaybeSend, MaybeSendSync};
 pub use message_authoring::{
@@ -132,10 +128,10 @@ pub use outbound::{
 pub use projection::{
     AccountUpdateContext, ClientEvent, ClientProjector, CommittedDelta, DecodedInbound,
     DecodedMessage, InboundDecoder, RealmProjectionFrame, RealmProjectionState,
-    SidecarAudienceBasis, SidecarAudienceWindow, account_batch_to_client_events,
-    account_frame_to_client_events, reconcile_realm_projection, validate_account_data_updates,
+    account_batch_to_client_events, account_frame_to_client_events, reconcile_realm_projection,
+    validate_account_data_updates,
 };
-pub use replica::{RealmReplica, StreamReplica, VerifiedFloorSnapshot, VerifiedScanPage};
+pub use replica::{RealmReplica, StreamReplica, VerifiedScanPage};
 pub use run::{
     AccountRunner, ReconnectScope, RunError, RunErrorClass, RunEvent, RunOptions, RunResult,
     RunStopReason, SyncLoopControl, TransportProvider, classify_error,
@@ -143,11 +139,9 @@ pub use run::{
 pub use runtime_journey::{ParticipationAction, ParticipationAdmissionFacts};
 pub use security_transaction::{
     DurableCompletedRecoveryReceipt, DurableSecurityTransaction, MemorySecurityTransactionStore,
-    PendingSecurityTransactionContinue, RecoveryReceipt, RecoveryTransactionCompletion,
-    RecoveryTransactionCreateRequestBody, RecoveryUnit, SecurityRotationTransaction,
-    SecurityTransaction, SecurityTransactionContinueRequestBody,
-    SecurityTransactionCreateRequestBody, SecurityTransactionEngine, SecurityTransactionStore,
-    SecurityTransactionTerminalOutcome, SecurityTransactionTransport,
+    RecoveryReceipt, RecoveryTransactionCompletion, RecoveryTransactionCreateRequestBody,
+    RecoveryUnit, SecurityTransaction, SecurityTransactionCreateRequestBody,
+    SecurityTransactionEngine, SecurityTransactionStore, SecurityTransactionTransport,
     validate_recovery_commit_boundary,
 };
 pub use service_route::{

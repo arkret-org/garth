@@ -6,7 +6,7 @@ use arkret_event_draft::EventIntent;
 use arkret_models_collaboration::agent_operations::{AgentLifecycleState, KeyState};
 use arkret_models_collaboration::events_payloads::agent::{
     AgentKeyAuthorizePayload, AgentKeyAuthorizePayloadRuntimeAttestation, AgentKeyRevokePayload,
-    AgentKeyRuntimeAttestationKind, AgentKeyScope, AgentKeySupersession,
+    AgentKeyRuntimeAttestationKind, AgentKeyScope,
 };
 use arkret_signatures::endpoint_auth::candidate::{
     EndpointCapabilityCandidateProof, EndpointCapabilityProposal,
@@ -345,7 +345,6 @@ fn build_direct_authorize_payload(
         &verification_method,
     )
     .map_err(rejected)?;
-    let supersedes = supersessions(key_state);
 
     let runtime_attestation = verified.claim.runtime_attestation.as_ref().map(|att| {
         AgentKeyAuthorizePayloadRuntimeAttestation {
@@ -391,7 +390,6 @@ fn build_direct_authorize_payload(
         audience: vec![key_state.controller_account_id.station_id.to_string()],
         issued_at,
         expires_at,
-        supersedes,
         revocation_check_ref: None,
         runtime_attestation,
         expected_control_commit_id: key_state.control_commit_id.clone(),
@@ -613,7 +611,6 @@ impl Reconfirmation<'_> {
         payload.expires_at = Some(cert.expires_at);
         payload.endpoint_capability_certificate = Some(cert);
         payload.expected_control_commit_id = self.state.control_commit_id.clone();
-        payload.supersedes = supersessions(self.state);
         payload.validate()?;
         authorize_intent(self.state, &payload)
     }
@@ -637,25 +634,6 @@ fn check_certificate(
         ));
     }
     Ok(())
-}
-
-fn supersessions(state: &KeyState) -> arkret_canonical::OptionalField<Vec<AgentKeySupersession>> {
-    if state.active_authorizations.is_empty() {
-        return Default::default();
-    }
-    let mut rows: Vec<_> = state
-        .active_authorizations
-        .iter()
-        .map(|entry| AgentKeySupersession {
-            key_id: entry.key_id.clone(),
-            authorized_event_ref: entry.authorized_event_ref.clone(),
-        })
-        .collect();
-    rows.sort_by(|a, b| {
-        (a.key_id.as_str(), a.authorized_event_ref.as_str())
-            .cmp(&(b.key_id.as_str(), b.authorized_event_ref.as_str()))
-    });
-    rows.into()
 }
 
 fn agent_actor(state: &KeyState) -> ActorId {

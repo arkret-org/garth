@@ -9,7 +9,6 @@ use arkret_http_client::own_station_results::{
     BoundOwnStationResponse, OwnStationSessionSnapshot, OwnStationStateClient,
 };
 use arkret_models_collaboration::sidecar::SidecarHistorySnapshotExt as _;
-use arkret_models_collaboration::sync_frames::account_sync::StreamWindowStartBasis;
 use arkret_models_identity::signer_key_operations::{
     HistoricalSignerKeyQuerySender, SignerKeyQuerySelector, SignerKeyResolution,
     SignerKeysQueryRequestBody,
@@ -147,7 +146,7 @@ pub async fn read_window_dependency(
 }
 
 /// Read the same-stream position-zero original explicitly covered by this
-/// recipient's signed history basis, without changing the readable floor.
+/// recipient's signed readable floor and current head, without changing the readable floor.
 pub async fn read_sidecar_history_create<Query>(
     client: &OwnStationStateClient,
     snapshot: &BoundOwnStationResponse<Query, RealmStateSnapshot>,
@@ -155,20 +154,13 @@ pub async fn read_sidecar_history_create<Query>(
 ) -> Result<OwnStationWindowDependency> {
     let signed = snapshot.value()?;
     if snapshot.session() != client.session()?
-        || signed.history_basis.as_ref().is_none_or(|basis| {
-            &basis.account_id != snapshot.session().account_id()
-                || !matches!(basis.stream_ref, StreamRef::Realm { .. })
-                || reference.stream_ref != basis.stream_ref
-                || reference.stream_position != 0
-                || !basis.accepted_dependency_refs.is_empty()
-                || signed
-                    .sidecar_history_definition()
-                    .ok()
-                    .is_none_or(|(found, _)| &found != reference)
-        })
+        || reference.stream_position != 0
+        || !matches!(reference.stream_ref, StreamRef::Realm { .. })
+        || !signed.visible_stream_heads.iter().any(|head| head.stream_ref == reference.stream_ref)
+        || signed.sidecar_history_definition().ok().is_none_or(|(found, _)| &found != reference)
     {
         return Err(protocol(
-            "private creation reference is outside the signed history basis",
+            "private creation reference is outside the signed readable floor and current head",
         ));
     }
     let response = client.committed_event_get(&reference.event_id).await?;

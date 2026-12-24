@@ -253,18 +253,12 @@ async fn concurrent_exact_salt_intents_converge_and_changed_bindings_never_reuse
         device_id: backup.signature_proof.device_id.clone().unwrap(),
     };
     let vault = ContentRootVault::new(&store, &backup.actor_id, &endpoint);
-    let protection = ContentProtection {
-        root_refs: vec![root.root_ref.clone()],
-        blob_refs: vec![],
-        backup_refs: vec![backup.backup_id.clone()],
-    };
     let mut binding = ContentSaltBinding {
         intent: &intent,
         root_context: &root.root_context,
         root_ref: &root.root_ref,
         producer: &producer,
         content_type: "application/vnd.arkret.message+json",
-        protection: &protection,
         plaintext: b"first plaintext",
     };
     assert!(
@@ -331,7 +325,7 @@ async fn concurrent_exact_salt_intents_converge_and_changed_bindings_never_reuse
 }
 
 #[tokio::test]
-async fn salt_rejects_another_actual_actor_scope_or_missing_backup_dependency() {
+async fn salt_is_local_and_rejects_another_actual_actor_scope() {
     let (root, backup, mut producer, intent) = fixture();
     let store = MemorySecureKeyStore::default();
     let endpoint = EndpointId::Device {
@@ -339,27 +333,20 @@ async fn salt_rejects_another_actual_actor_scope_or_missing_backup_dependency() 
     };
     let vault = ContentRootVault::new(&store, &backup.actor_id, &endpoint);
     vault.retain_root(&root).await.unwrap();
-    let mut protection = ContentProtection {
-        root_refs: vec![root.root_ref.clone()],
-        blob_refs: vec![],
-        backup_refs: vec![],
-    };
     let binding = ContentSaltBinding {
         intent: &intent,
         root_context: &root.root_context,
         root_ref: &root.root_ref,
         producer: &producer,
         content_type: "application/vnd.arkret.message+json",
-        protection: &protection,
         plaintext: b"secret",
     };
     assert!(
         vault
             .reserve_salt("message", "/encrypted_content", &binding)
             .await
-            .is_err()
+            .is_ok()
     );
-    protection.backup_refs.push(backup.backup_id.clone());
     producer.actor_id = ActorId::account(arkret_wire::AccountId::new(
         arkret_wire::DidCoreId::new("ak:did_core:web:other.example").unwrap(),
         backup.actor_id.as_account_id().unwrap().station_id.clone(),
@@ -370,7 +357,6 @@ async fn salt_rejects_another_actual_actor_scope_or_missing_backup_dependency() 
         root_ref: &root.root_ref,
         producer: &producer,
         content_type: "application/vnd.arkret.message+json",
-        protection: &protection,
         plaintext: b"secret",
     };
     assert!(
@@ -667,5 +653,20 @@ async fn authenticated_attachment_replay_is_exact_and_cannot_replace_the_winner(
             .bind_authenticated_attachment(&context, loser)
             .await
             .is_err()
+    );
+}
+
+#[tokio::test]
+async fn pending_deposit_survives_reopen_and_requires_receipt() {
+    let (root, _, producer, _) = fixture();
+    let store = MemorySecureKeyStore::default();
+    let vault = ContentRootVault::new(&store, &producer.actor_id, &producer.endpoint);
+    vault.retain_for_deposit(&root).await.unwrap();
+    vault.retain_for_deposit(&root).await.unwrap();
+    let reopened = ContentRootVault::new(&store, &producer.actor_id, &producer.endpoint);
+    assert!(reopened.finish_deposit(&root).await.is_err());
+    assert_eq!(
+        reopened.pending_deposits().await.unwrap(),
+        vec![root.root_ref]
     );
 }

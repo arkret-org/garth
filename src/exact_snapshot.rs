@@ -38,12 +38,12 @@ impl ExactSnapshotRefusal {
     /// Any other response stays a generic API error.
     pub fn from_problem(status: u16, problem: &Problem) -> Option<Self> {
         let code = problem.error_code()?;
-        if code.http_status() != status {
+        if code.http_status() != status || problem.status != status {
             return None;
         }
         match code {
-            ErrorCode::RealmStateSnapshotUnavailable => Some(Self::Unavailable),
-            ErrorCode::RealmStateSnapshotAuthorityUnverified => Some(Self::AuthorityUnverified),
+            ErrorCode::TemporarilyUnavailable if problem.diagnostic_code() == arkret_wire::ReasonCode::REALM_STATE_SNAPSHOT_UNAVAILABLE => Some(Self::Unavailable),
+            ErrorCode::CapabilityDenied if problem.diagnostic_code() == arkret_wire::ReasonCode::REALM_STATE_SNAPSHOT_AUTHORITY_UNVERIFIED => Some(Self::AuthorityUnverified),
             ErrorCode::CapabilityDenied => Some(Self::CapabilityDenied),
             _ => None,
         }
@@ -185,8 +185,6 @@ mod tests {
     fn snapshot(snapshot_id: RealmSnapshotId) -> RealmStateSnapshot {
         let stream_ref = crate::test_fixtures::realm_stream();
         RealmStateSnapshot {
-            purpose: arkret_wire::RealmSnapshotPurpose::FullRecovery,
-            history_basis: None,
             snapshot_id,
             realm_id: crate::test_fixtures::realm_id(),
             governance_generation: 0,
@@ -323,6 +321,7 @@ mod tests {
                 Some(ExactSnapshotRefusal::CapabilityDenied),
             ),
             ("realm_state_snapshot_unavailable", 404, None),
+            ("temporarily_unavailable", 503, None),
             ("internal_error", 500, None),
             ("snapshot_gone", 410, None),
         ];

@@ -502,11 +502,18 @@ async fn opaque_login_and_rotation_check_expiry_after_transport_completion() {
 async fn rejected_refresh_proof_stops_replay_for_that_session_only() {
     let rejection = || Error::Api {
         status: 401,
-        error: Box::new(arkret_wire::Problem::new(
-            "proof_invalid",
-            401,
-            "proof rejected",
-        )),
+        error: Box::new({
+            let mut problem = arkret_wire::Problem::new(
+                arkret_wire::ErrorCode::SIGNATURE_INVALID,
+                401,
+                "proof rejected",
+            );
+            problem.extensions.insert(
+                "reason_code".into(),
+                arkret_wire::ReasonCode::PROOF_INVALID.into(),
+            );
+            problem
+        }),
         retry_after: None,
     };
     let transport =

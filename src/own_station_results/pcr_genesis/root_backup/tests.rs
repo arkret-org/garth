@@ -216,7 +216,6 @@ async fn mnemonic_root_import_checks_original_signers_and_keeps_only_selected_hi
         "none",
         "direct",
         "private_creation",
-        "private_upgrade",
         "expired_retry",
         "expired_response",
         "lost_challenge_response",
@@ -239,7 +238,6 @@ async fn mnemonic_root_import_checks_original_signers_and_keeps_only_selected_hi
             "none"
                 | "direct"
                 | "private_creation"
-                | "private_upgrade"
                 | "expired_retry"
                 | "expired_response"
                 | "lost_challenge_response"
@@ -404,8 +402,7 @@ async fn mnemonic_root_import_checks_original_signers_and_keeps_only_selected_hi
             RealmCreatePayload, RealmGenesis, RealmPurpose,
         };
         let direct = refusal == "direct";
-        let private = matches!(refusal, "private_creation" | "private_upgrade");
-        let upgrade = refusal == "private_upgrade";
+        let private = refusal == "private_creation";
         let object = RealmGenesis::new(
             if direct {
                 RealmPurpose::DirectConversation
@@ -442,11 +439,6 @@ async fn mnemonic_root_import_checks_original_signers_and_keeps_only_selected_hi
         let realm = create.event.realm_id().unwrap();
         let mut genesis = crate::test_fixtures::genesis_payload(34, realm.clone());
         let create = if private {
-            let mode = if upgrade {
-                "plaintext_allowed"
-            } else {
-                "mls_required"
-            };
             let mut payload = json!(create.event.payload);
             let object = &mut payload["object"];
             object["purpose"] = json!("sidecar");
@@ -454,7 +446,6 @@ async fn mnemonic_root_import_checks_original_signers_and_keeps_only_selected_hi
             object["initial_join_rule"] = json!("closed");
             object["initial_history_access"] = json!("since_join");
             object["initial_discoverability"] = json!("invite_only");
-            object["encryption_mode"] = json!(mode);
             let private_create = business_original(
                 &f,
                 &pair,
@@ -468,20 +459,9 @@ async fn mnemonic_root_import_checks_original_signers_and_keeps_only_selected_hi
                 None,
             );
             let sidecar = arkret_wire::RealmId::from_event_id(&private_create.event.event_id);
-            let digest =
-                arkret_models_collaboration::sidecar::sidecar_participant_authority_digest(
-                    &sidecar,
-                    &realm,
-                    &f.account,
-                    &create.event.event_id,
-                    &[],
-                )
-                .unwrap();
             genesis["governance_binding"] = json!(
-                arkret_models_crypto::MlsGovernanceBindingPayload::sidecar(
-                    sidecar, None, 0, 0, 0, digest
-                )
-                .unwrap()
+                arkret_models_crypto::MlsGovernanceBindingPayload::realm(sidecar, None, 0, 0, 0)
+                    .unwrap()
             );
             private_create
         } else {
@@ -578,8 +558,6 @@ async fn mnemonic_root_import_checks_original_signers_and_keeps_only_selected_hi
         carrier["encryption_context"]["group_state_event_id"] =
             json!(root.root_context.group_state_ref);
         carrier["encryption_context"]["root_ref"] = json!(root.root_ref);
-        carrier["encryption_context"]["protection"]["root_refs"] = json!([root.root_ref]);
-        carrier["encryption_context"]["protection"]["backup_ids"] = json!([envelope.backup_id]);
         let mut context: ContentContext = serde_json::from_value::<
             arkret_models_crypto::ContentKdfContext,
         >(vector["kat"]["content_context"].clone())
@@ -627,10 +605,6 @@ async fn mnemonic_root_import_checks_original_signers_and_keeps_only_selected_hi
             EventContentMaterial {
                 content_context: context,
                 outer_event: outer.clone(),
-                protection: serde_json::from_value(
-                    carrier["encryption_context"]["protection"].clone(),
-                )
-                .unwrap(),
                 key_commitment: serde_json::from_value(
                     carrier["encryption_context"]["key_commitment"].clone(),
                 )

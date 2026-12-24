@@ -36,18 +36,12 @@ async fn salt_intent_survives_process_exit() {
         };
         let vault = ContentRootVault::new(&store, &backup.actor_id, &endpoint);
         vault.retain_root(&root).await.unwrap();
-        let protection = ContentProtection {
-            root_refs: vec![root.root_ref.clone()],
-            blob_refs: vec![],
-            backup_refs: vec![backup.backup_id],
-        };
         let binding = ContentSaltBinding {
             intent: &intent,
             root_context: &root.root_context,
             root_ref: &root.root_ref,
             producer: &producer,
             content_type: "application/vnd.arkret.message+json",
-            protection: &protection,
             plaintext: if step == "original" {
                 b"first"
             } else {

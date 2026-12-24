@@ -1,20 +1,12 @@
 //! Private message preparation and authorization across retries.
 use arkret_models_collaboration::agent_operations::SidecarView;
-use arkret_models_collaboration::events_payloads::message::{ContentBlock, MessageTrackName};
-use arkret_models_collaboration::message_authoring::{
-    MessageAuthoringContent, MessageAuthoringIntent,
-};
 use arkret_models_collaboration::sidecar::{
-    SidecarAccessReadiness, SidecarAudienceMode, SidecarAudienceState, SidecarEventExchangeBinding,
-    SidecarExchangeRequestContext, SidecarExchangeRole, SidecarSourceTrackRef, SidecarState,
+    SidecarAccessReadiness, SidecarEventExchangeBinding, SidecarExchangeRequestContext,
+    SidecarExchangeRole, SidecarSourceTrackRef, SidecarState,
 };
-use arkret_models_kernel::sidecar_types::SidecarEncryptionMode;
 use arkret_wire::{AccountId, DidCoreId, EventId, Hlc, SchemaId, StrandId};
 
 use crate::{Error, Result};
-
-mod history;
-pub use history::{solo_history, solo_history_ready};
 
 /// Local authorization at the explicit send action. Replay compares this
 /// complete cut to a fresh, bound view without rebuilding the signed Event.
@@ -22,58 +14,29 @@ pub use history::{solo_history, solo_history_ready};
 pub struct PrivateSendAccess {
     // A queued operation cannot survive an intervening removal and re-add
     // even if the final roster and protection look identical.
-    audience_revision: u64,
+    controller: AccountId,
     main_strand_id: StrandId,
-    authority: arkret_models_collaboration::sidecar::SidecarParticipantAuthorityPreimage,
-    protection: SidecarEncryptionMode,
-    genesis: Option<arkret_wire::EventId>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    solo_epoch: Option<u64>,
+    group: arkret_wire::MlsGroupId,
+    genesis: EventId,
+    epoch: u64,
     endpoints: Vec<arkret_models_collaboration::sidecar::SidecarEffectiveEndpoint>,
 }
 impl PrivateSendAccess {
     pub fn capture(view: &SidecarView) -> Self {
         Self {
-            audience_revision: view.audience_state.audience_revision,
+            controller: view.sidecar.controller_account_id.clone(),
             main_strand_id: view.main_strand_id.clone(),
-            authority: view.participant_authority.clone(),
-            protection: view.sidecar.encryption_mode,
-            genesis: view
-                .mls_context
-                .as_ref()
-                .map(|group| group.genesis_event_ref.clone()),
-            solo_epoch: view
-                .mls_context
-                .as_ref()
-                .filter(|_| view.participant_authority.mode == SidecarAudienceMode::Solo)
-                .map(|mls| mls.epoch),
+            group: view.mls_context.mls_group_id.clone(),
+            genesis: view.mls_context.genesis_event_ref.clone(),
+            epoch: view.mls_context.epoch,
             endpoints: view.effective_endpoints.clone(),
         }
     }
     pub fn matches(&self, view: &SidecarView) -> bool {
         view.validate().is_ok()
-            && match self.authority.mode {
-                SidecarAudienceMode::Solo => {
-                    solo_note_main(view, &self.authority.controller_account_id).is_ok()
-                        && self.solo_epoch == view.mls_context.as_ref().map(|mls| mls.epoch)
-                }
-                SidecarAudienceMode::Project => self.solo_epoch.is_none(),
-            }
-            && self.audience_revision == view.audience_state.audience_revision
-            && self.main_strand_id == view.main_strand_id
-            && !view.audience_state.confirmation_pending
-            && self.authority == view.participant_authority
-            && self.protection == view.sidecar.encryption_mode
-            && self.genesis.as_ref()
-                == view
-                    .mls_context
-                    .as_ref()
-                    .map(|group| &group.genesis_event_ref)
-            && self.endpoints.len() == view.effective_endpoints.len()
-            && view
-                .effective_endpoints
-                .iter()
-                .all(|endpoint| self.endpoints.contains(endpoint))
+            && view.access_readiness == SidecarAccessReadiness::Ready
+            && view.mls_context.current_controller_device_ready
+            && self == &Self::capture(view)
     }
 }
 /// A client-local journal entry. Only a source-routed Agent request has
@@ -104,15 +67,9 @@ pub fn solo_note_main<'a>(view: &'a SidecarView, owner: &AccountId) -> Result<&'
     view.validate()?;
     if &view.sidecar.controller_account_id != owner
         || view.sidecar.state != SidecarState::Active
-        || view.participant_authority.mode != SidecarAudienceMode::Solo
-        || view.sidecar.encryption_mode != SidecarEncryptionMode::MlsRequired
-        || view.audience_state.confirmation_pending
         || view.access_readiness != SidecarAccessReadiness::Ready
         || !view.effective_endpoints.is_empty()
-        || !view
-            .mls_context
-            .as_ref()
-            .is_some_and(|mls| mls.current_controller_device_ready)
+        || !view.mls_context.current_controller_device_ready
     {
         return Err(deny(
             "Private notes require an effective owner-only MLS audience",
@@ -129,19 +86,15 @@ pub fn addressed_agents(
     view.validate()?;
     agents.sort_by(|a, b| a.as_str().cmp(b.as_str()));
     agents.dedup();
-    if view.participant_authority.mode != SidecarAudienceMode::Project
+    if view.access_readiness != SidecarAccessReadiness::Ready
+        || !view.mls_context.current_controller_device_ready
         || agents.is_empty()
         || &view.sidecar.controller_account_id != owner
-        || view.audience_state.confirmation_pending
         || agents.iter().any(|id| {
             id == &owner.principal_id
                 || !view.effective_endpoints.iter().any(|ep| {
                     &ep.agent_account_id.principal_id == id
                         && ep.agent_account_id.station_id == owner.station_id
-                        && view.participant_authority.agents().iter().any(|a| {
-                            a.agent_account_id == ep.agent_account_id
-                                && a.admission_generation == ep.admission_generation
-                        })
                 })
         })
     {
@@ -233,32 +186,4 @@ pub fn request_binding(
     };
     binding.validate_shape()?;
     Ok(binding)
-}
-
-pub fn plaintext_intent(
-    main: &StrandId,
-    content: ContentBlock,
-    binding: SidecarEventExchangeBinding,
-    audience: &SidecarAudienceState,
-) -> Result<MessageAuthoringIntent> {
-    binding.validate_shape()?;
-    if audience.confirmation_pending
-        || audience.encryption_mode != SidecarEncryptionMode::PlaintextAllowed
-    {
-        return Err(deny("Private plaintext requires a confirmed audience"));
-    }
-    Ok(MessageAuthoringIntent {
-        participant_authority_digest: Some(audience.participant_authority_digest.clone()),
-        audience_revision: Some(audience.audience_revision),
-        sidecar_exchange_ref: None,
-        sidecar_exchange_binding: Some(binding),
-        strand_id: main.clone(),
-        track_name: MessageTrackName::Discussion,
-        blob_refs: content.referenced_blobs()?.into(),
-        content: MessageAuthoringContent::Plaintext {
-            content,
-            metadata: None,
-        },
-        reply_to_id: None,
-    })
 }

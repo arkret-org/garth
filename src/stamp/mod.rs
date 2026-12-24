@@ -22,7 +22,6 @@ fn validate_floor(physical: u64, now: u64) -> Result<()> {
     use arkret_identifiers::hlc::{HlcFutureDrift, validate_physical_drift};
     match validate_physical_drift(physical, now) {
         Ok(HlcFutureDrift::Accept) => (),
-        Ok(HlcFutureDrift::SoftFail) => tracing::warn!(physical, now, "HLC ahead of UTC"),
         Err(error) => {
             tracing::error!(%error, physical, now, "HLC writes suspended");
             return Err(error.into());

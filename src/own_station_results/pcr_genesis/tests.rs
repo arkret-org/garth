@@ -116,7 +116,7 @@ fn successor(f: &HumanPcrOriginalsFixture, foreign: &str) -> arkret_wire::Event 
         EventKind::DeviceRevoke,
         json!({
             "device_id":"ak:device:0196419b-0000-7000-8000-000000000002",
-            "revoked_by":f.device_id,"revoked_at":"2026-09-16T00:00:02.000Z","reason":"security_rotation"
+            "revoked_by":f.device_id,"revoked_at":"2026-09-16T00:00:02.000Z","reason":"user_request"
         }),
     );
     event.actor_id = ActorId::account(actor);
