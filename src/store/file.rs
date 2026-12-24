@@ -359,6 +359,24 @@ impl EventCacheStore for FileStore {
 }
 
 impl crate::OutboundQueueStore for FileStore {
+    fn outbound_snapshot(
+        &self,
+    ) -> crate::outbound::BoxOutboundFuture<'_, crate::SendQueueSnapshot> {
+        // A read must still validate queued requests, but must not rewrite the
+        // cursor, stamp and delivery state just to inspect the retry ledger.
+        Box::pin(self.offload(|store| {
+            let _guard = acquire_store_lock(&store.path)?;
+            // Recover an interrupted forwarding attempt exactly as the
+            // mutation path does, without writing back during inspection.
+            let queue =
+                crate::SendQueue::from_snapshot(load_state(&store.path)?.outbound).into_snapshot();
+            for item in &queue.items {
+                item.submission.validate_queued_request()?;
+            }
+            Ok(queue)
+        }))
+    }
+
     fn mutate_outbound<'a, R>(
         &'a self,
         mutation: impl FnOnce(&mut crate::SendQueue) -> Result<R> + crate::MaybeSend + 'a,
@@ -374,7 +392,7 @@ impl crate::OutboundQueueStore for FileStore {
                 for item in queue.items() {
                     item.submission.validate_queued_request()?;
                 }
-                state.outbound = queue.snapshot();
+                state.outbound = queue.into_snapshot();
                 Ok((value, true))
             })
         })
@@ -495,6 +513,26 @@ mod inbox_tests {
     use arkret_wire::{AccountId, ActorId, DeviceId, DidCoreId};
 
     use super::*;
+
+    #[tokio::test]
+    async fn outbound_snapshot_reads_current_file_without_creating_or_replacing_it() {
+        use crate::OutboundQueueStore as _;
+
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("account.json");
+        let reader = FileStore::open(&path).unwrap();
+        assert!(reader.outbound_snapshot().await.unwrap().items.is_empty());
+        assert!(!path.exists());
+        let writer = FileStore::open(&path).unwrap();
+        writer.mutate_outbound(|_| Ok(())).await.unwrap();
+        let mut marked = std::fs::read(&path).unwrap();
+        marked.push(b'\n');
+        std::fs::write(&path, &marked).unwrap();
+        assert!(reader.outbound_snapshot().await.unwrap().items.is_empty());
+        assert_eq!(std::fs::read(&path).unwrap(), marked);
+        std::fs::write(&path, b"{").unwrap();
+        assert!(reader.outbound_snapshot().await.is_err());
+    }
 
     fn scope() -> CursorScope {
         let principal =

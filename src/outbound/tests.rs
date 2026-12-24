@@ -925,6 +925,33 @@ fn only_an_exact_authority_rejection_releases_a_holder_key_for_reauthoring() {
 
 #[cfg(feature = "native")]
 #[tokio::test]
+async fn native_snapshot_normalizes_interrupted_forwarding_without_replacing_the_store() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("garth-state.json");
+    let store = crate::FileStore::open(&path).unwrap();
+    let queued = submission(3);
+    store
+        .mutate_outbound(|queue| {
+            queue.enqueue(queued.clone(), FixedClock.now())?;
+            assert_eq!(
+                queue.claim_due(FixedClock.now()).unwrap().status,
+                SendQueueStatus::Forwarding
+            );
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let before = std::fs::read(&path).unwrap();
+    let fresh = crate::FileStore::open(&path).unwrap();
+    let snapshot = fresh.outbound_snapshot().await.unwrap();
+    assert_eq!(snapshot.items[0].status, SendQueueStatus::Queued);
+    assert_eq!(snapshot.items[0].attempts, 1);
+    assert_eq!(snapshot.items[0].submission, queued);
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+}
+
+#[cfg(feature = "native")]
+#[tokio::test]
 async fn native_store_reopens_with_the_exact_frozen_submission() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("garth-state.json");
