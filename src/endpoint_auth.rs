@@ -372,6 +372,58 @@ fn retained_directory_row(
     Ok((entry.clone(), projection.clone()))
 }
 
+/// Verify the restricted GET at its own cut. Onboarding is a historical
+/// prefix only. Persist the new pins after the complete signature check.
+pub async fn verify_recovery_policy_discovery(
+    store: &dyn SecureKeyStore,
+    view: &arkret_models_crypto::RecoveryPolicyStatusView,
+    onboarding: &arkret_wire::EndpointAuthBundle,
+    principal: &arkret_wire::Did,
+    at: Timestamp,
+) -> Result<()> {
+    view.validate_shape()?;
+    let bundle = view
+        .current_endpoint_auth_bundle
+        .as_ref()
+        .ok_or_else(|| rejected("missing policy generation history"))?;
+    onboarding.validate_shape()?;
+    if !onboarding.capability_certificates.is_empty()
+        || onboarding.account_id != bundle.account_id
+        || onboarding.generation_entries.len() > bundle.generation_entries.len()
+        || onboarding
+            .generation_entries
+            .iter()
+            .zip(&bundle.generation_entries)
+            .any(|(old, new)| {
+                old.certificate != new.certificate
+                    || !new.policy_updates.starts_with(&old.policy_updates)
+            })
+    {
+        return Err(rejected(
+            "recovery generation history forked from onboarding",
+        ));
+    }
+    let account = &bundle.account_id;
+    let prefix = EndpointAuthBundleEntry {
+        endpoint_bundle_id: bundle.content_id()?,
+        bundle: bundle.clone(),
+    };
+    modify(store, account, |state| {
+        let verifier = WebvhEndpointVerifier::new_historical(&prefix, account, at, &state.pins)
+            .map_err(rejected)?;
+        arkret_signatures::endpoint_auth::verify_recovery_generation_history(
+            &prefix, account, &verifier,
+        )?;
+        verifier.verify_recovery_policy_signer(view, principal)?;
+        state.pins.advance_recovery_history(&prefix)?;
+        state
+            .entries
+            .insert(prefix.endpoint_bundle_id.to_string(), prefix.clone());
+        Ok(())
+    })
+    .await
+}
+
 /// Load a complete, already accepted chain. Verify its authority independently
 /// of the new session. Recovery may replace a compromised anchor, so this is
 /// not a grant of live signing rights to the old device.
@@ -410,8 +462,10 @@ pub async fn recovery_generation(
     modify(store, account, |state| {
         let verifier = WebvhEndpointVerifier::new_historical(&prefix, account, at, &state.pins)
             .map_err(rejected)?;
-        verify_endpoint_auth_bundle(&prefix, account, &terminal_subject(&prefix)?, at, &verifier)?;
-        state.pins.advance(&prefix)?;
+        arkret_signatures::endpoint_auth::verify_recovery_generation_history(
+            &prefix, account, &verifier,
+        )?;
+        state.pins.advance_recovery_history(&prefix)?;
         state
             .entries
             .insert(prefix.endpoint_bundle_id.to_string(), prefix.clone());

@@ -166,3 +166,165 @@ async fn three_root_recoveries_reject_omitted_generations_forks_and_rollback() {
     );
     authenticate(&prefix).await.unwrap();
 }
+
+#[tokio::test]
+async fn recovery_discovery_verifies_original_through_minimal_historical_path() {
+    use arkret_models_crypto::{
+        RecoveryPolicyStatusView, recovery_policy_signature_transcript_bytes,
+    };
+    use arkret_signatures::endpoint_auth::{
+        capability_candidate_pop_input, endpoint_capability_certificate_input,
+        recovery_policy_certificate_input,
+    };
+    use ed25519_dalek::{Signer, SigningKey};
+
+    use crate::test_fixtures::at;
+
+    let fixture = crate::test_fixtures::anchor();
+    let principal = arkret_wire::Did::new(
+        fixture
+            .device_verification_method
+            .as_str()
+            .split_once('#')
+            .unwrap()
+            .0
+            .to_owned(),
+    )
+    .unwrap();
+    let onboarding = &fixture.endpoint_auth_bundle.bundle;
+    let mut bundle = onboarding.clone();
+    let anchor = &mut bundle.generation_entries[0].certificate;
+    let mut original = arkret_test_kit::endpoint_auth::bind_founding_policy(
+        anchor,
+        &principal,
+        arkret_wire::TrustDomainId::new("ak:trust_domain:holder.example").unwrap(),
+        [41; 32],
+        [7; 32],
+    )
+    .unwrap();
+    assert_eq!(&bundle, onboarding);
+    let anchor = &onboarding.generation_entries[0].certificate;
+    let encode =
+        |bytes: &[u8]| Base64UrlString::new(arkret_canonical::base64url_encode(bytes)).unwrap();
+    let sign = |seed: u8, input: &[u8]| {
+        encode(&SigningKey::from_bytes(&[seed; 32]).sign(input).to_bytes())
+    };
+    let mut path = Vec::new();
+    let mut issuer = fixture.device_id.clone();
+    let mut issuer_seed = 41;
+    for depth in 0..=2 {
+        if depth > 0 {
+            let id = DeviceId::new(format!(
+                "ak:device:01964137-0000-7000-8000-00000000002{depth}"
+            ))
+            .unwrap();
+            let seed = 10 + depth as u8;
+            let mut cert = arkret_wire::EndpointCapabilityCert {
+                account_id: fixture.account.clone(),
+                device_generation: 1,
+                delegation_depth: depth,
+                issuer_device_id: issuer.clone(),
+                candidate_issued_at: at(1),
+                not_before: at(2),
+                expires_at: at(20),
+                endpoint_subject: EndpointSubject::HumanDevice {
+                    device_id: id.clone(),
+                    signing_key: encode(
+                        SigningKey::from_bytes(&[seed; 32])
+                            .verifying_key()
+                            .as_bytes(),
+                    ),
+                    hpke_key: encode(&[seed + 40; 32]),
+                    algorithms: anchor.anchor_algorithms.clone(),
+                },
+                candidate_pop_signature: encode(&[0; 64]),
+                issuer_signature: encode(&[0; 64]),
+            };
+            cert.candidate_pop_signature =
+                sign(seed, &capability_candidate_pop_input(&cert).unwrap());
+            cert.issuer_signature = sign(
+                issuer_seed,
+                &endpoint_capability_certificate_input(&cert).unwrap(),
+            );
+            path.push(cert);
+            issuer = id;
+            issuer_seed = seed;
+            original.policy_revision = 2;
+            original.issued_at = at(5);
+            original.signature_proof.verification_method =
+                arkret_wire::DidUrl::new(format!("{principal}#{issuer}")).unwrap();
+            original.signature_proof.signature = sign(
+                seed,
+                &recovery_policy_signature_transcript_bytes(&original).unwrap(),
+            );
+            let mut update = arkret_wire::RecoveryPolicyCert {
+                account_id: fixture.account.clone(),
+                device_generation: 1,
+                previous_policy_digest: arkret_wire::Hash::new(
+                    arkret_canonical::canonical_sha256(&anchor.initial_recovery_policy).unwrap(),
+                )
+                .unwrap(),
+                policy: original.endpoint_projection().unwrap(),
+                authority_proof: anchor.authority_proof.clone(),
+                republication_device_approval: None,
+            };
+            update.authority_proof.signatures = vec![sign(
+                7,
+                &recovery_policy_certificate_input(&update).unwrap(),
+            )];
+            bundle.generation_entries[0].policy_updates = vec![update];
+        }
+        let basis = arkret_wire::StreamCommitId::from_digest([31; 32]);
+        let mut view: RecoveryPolicyStatusView = serde_json::from_value(serde_json::json!({
+            "account_id": fixture.account, "active_policy": {
+                "account_id":fixture.account,"policy_id":original.policy_id,"policy_revision":original.policy_revision,
+                "policy":original,"trust_domain":original.trust_domain,"accepted_at":at(6),"issued_at":original.issued_at,
+                "methods":original.methods,"acceptance_basis_commit_id":basis,
+            },
+            "recovery_policy_ref":{"policy_id":original.policy_id,"policy_revision":original.policy_revision},
+            "current_device_generation":1, "current_endpoint_auth_bundle":bundle, "policy_signer_capability_path":path,
+            "evaluated_at":at(40),"authority_stream_head":{"stream_ref":{"kind":"realm","realm_id":crate::test_fixtures::realm_id()},"stream_position":7,"commit_id":basis}
+        })).unwrap();
+        let store = MemorySecureKeyStore::default();
+        record_revocation(&store, &fixture.account, &issuer, at(10))
+            .await
+            .unwrap();
+        verify_recovery_policy_discovery(&store, &view, onboarding, &principal, at(40))
+            .await
+            .unwrap();
+        let pins = retained_pins(&store, &fixture.account).unwrap();
+        assert!(pins.is_revoked(&issuer));
+        if depth == 0 {
+            assert!(pins.clone().advance(&fixture.endpoint_auth_bundle).is_err());
+        }
+        let mut fork = onboarding.clone();
+        fork.generation_entries[0]
+            .certificate
+            .anchor_device_pop_signature = encode(&[3; 64]);
+        assert!(
+            verify_recovery_policy_discovery(&store, &view, &fork, &principal, at(40))
+                .await
+                .is_err()
+        );
+        if depth > 0 {
+            view.policy_signer_capability_path = Some(Vec::new());
+            assert!(
+                verify_recovery_policy_discovery(&store, &view, onboarding, &principal, at(40))
+                    .await
+                    .is_err()
+            );
+            let mut altered = path.clone();
+            if let EndpointSubject::HumanDevice { signing_key, .. } =
+                &mut altered[0].endpoint_subject
+            {
+                *signing_key = encode(&[17; 32]);
+            }
+            view.policy_signer_capability_path = Some(altered);
+            assert!(
+                verify_recovery_policy_discovery(&store, &view, onboarding, &principal, at(40))
+                    .await
+                    .is_err()
+            );
+        }
+    }
+}
