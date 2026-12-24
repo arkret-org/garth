@@ -187,6 +187,10 @@ fn bound_session_route_keeps_device_setup_and_diagnostics_distinct() {
     let did = did("did:webvh:z6mkfixture:alice.example");
     let principal_id = core_id(did.as_str());
     let disposition = AccountHandoffDisposition::Bound {
+        principal_control_realm_id: arkret_wire::RealmId::new(
+            "ak:realm:ARmJMvTcKFyiF-V_8oL4mIoHfnlqERCrcgNBONtY4HQD",
+        )
+        .unwrap(),
         principal_id: principal_id.clone(),
         did: did.clone(),
     };
@@ -519,6 +523,10 @@ fn canonical_handoff_disposition_rejects_open_allowlist() {
         account_handoff_grant: "g".repeat(32),
         expires_at: arkret_canonical::Timestamp::now(),
         binding: AccountHandoffBinding::Bound {
+            principal_control_realm_id: arkret_wire::RealmId::new(
+                "ak:realm:ARmJMvTcKFyiF-V_8oL4mIoHfnlqERCrcgNBONtY4HQD",
+            )
+            .unwrap(),
             principal_id: core_id("did:webvh:z6mkfixture:alice.example"),
             did: did("did:webvh:z6mkfixture:alice.example"),
         },
@@ -528,8 +536,11 @@ fn canonical_handoff_disposition_rejects_open_allowlist() {
         AccountHandoffDisposition::Bound { .. }
     ));
     let mut wire = serde_json::to_value(&outcome).unwrap();
-    wire["allowed_operations"] = serde_json::json!(arkret_models_identity::ACCOUNT_HANDOFF_ALLOWED_OPERATIONS);
-    assert!(serde_json::from_value::<arkret_models_identity::AccountHandoffResponseBody>(wire).is_err());
+    wire["allowed_operations"] =
+        serde_json::json!(arkret_models_identity::ACCOUNT_HANDOFF_ALLOWED_OPERATIONS);
+    assert!(
+        serde_json::from_value::<arkret_models_identity::AccountHandoffResponseBody>(wire).is_err()
+    );
 }
 
 #[test]

@@ -45,6 +45,7 @@ pub enum AccountHandoffDisposition {
         expires_at: arkret_canonical::Timestamp,
     },
     Bound {
+        principal_control_realm_id: arkret_wire::RealmId,
         principal_id: DidCoreId,
         did: Did,
     },
@@ -522,7 +523,12 @@ pub fn account_handoff_disposition(
             retry_after_ms: *retry_after_ms,
             expires_at: *expires_at,
         },
-        AccountHandoffBinding::Bound { principal_id, did } => AccountHandoffDisposition::Bound {
+        AccountHandoffBinding::Bound {
+            principal_id,
+            did,
+            principal_control_realm_id,
+        } => AccountHandoffDisposition::Bound {
+            principal_control_realm_id: principal_control_realm_id.clone(),
             principal_id: principal_id.clone(),
             did: did.clone(),
         },
