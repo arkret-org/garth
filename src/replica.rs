@@ -6,10 +6,9 @@ use arkret_identity::{
     RealmAuthorityFreshness, RealmAuthorityKeyDirectory, verify_realm_authority_bundle,
 };
 use arkret_wire::{
-    CommitStreamHead, CommittedEventView, CurrentState, HistoryAccess, ReadableFloor,
-    RealmAuthorityBundle, RealmAuthorityBundleRequestBody, RealmId, RealmSnapshotId,
-    RealmStateSnapshot, StreamCommit, StreamRef, StreamScanDirection, StreamScanRequestBody,
-    StreamScanResponseBody,
+    CommitStreamHead, CommittedEventView, CurrentState, RealmAuthorityBundle,
+    RealmAuthorityBundleRequestBody, RealmId, RealmSnapshotId, RealmStateSnapshot, StreamCommit,
+    StreamRef, StreamScanDirection, StreamScanRequestBody, StreamScanResponseBody,
 };
 
 use crate::{Error, Result};
@@ -226,8 +225,7 @@ impl RealmReplica {
                     ..
                 }
             )
-        })
-        {
+        }) {
             return Err(Error::Protocol(
                 "personal Sidecar history requires its authenticated home Station".into(),
             ));

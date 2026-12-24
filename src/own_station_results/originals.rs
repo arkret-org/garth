@@ -497,15 +497,11 @@ pub async fn verify_pairing_original(
     {
         return Err(protocol("pairing original is outside the bound Human PCR"));
     }
-    let before = full
-        .commit
-        .stream_position
-        .checked_add(1)
-        .ok_or_else(|| protocol("pairing position overflow"))?;
+    let before = crate::own_station_results::exact_row_direction(full.commit.stream_position)?;
     let page = client
         .scan_commit_stream(&StreamScanRequestBody {
             stream_ref: stream.clone(),
-            direction: StreamScanDirection::Before(Some(before)),
+            direction: before,
             limit: 1,
         })
         .await?

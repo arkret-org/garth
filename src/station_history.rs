@@ -1,4 +1,4 @@
-//! Session-shared Station history for ordinary Realm creation. Descriptions
+//! Session-shared Station history for Realm and Direct creation. Descriptions
 //! constrain the authenticated history but never supply signing keys.
 
 use std::collections::BTreeMap;
@@ -9,7 +9,8 @@ use arkret_http_client::Client;
 use arkret_identity::VerifiedStationHistory;
 use arkret_models_identity::{AuthenticatedServiceResolution, ResolutionCommitment};
 use arkret_models_kernel::authority_commit::{
-    OrdinaryRealmBootstrapAcceptanceOutcome, OrdinaryRealmBootstrapUnitSubmission,
+    DirectConversationFoundingUnitSubmission, OrdinaryRealmBootstrapAcceptanceOutcome,
+    OrdinaryRealmBootstrapUnitSubmission,
 };
 use arkret_models_kernel::events_payloads::realm::{RealmCreatePayload, RealmPurpose};
 use arkret_wire::{AccountId, DidCoreId, StreamCommit};
@@ -122,7 +123,46 @@ impl StationHistoryCache {
         {
             return Err(protocol("wrong founding account, Station or slot count"));
         }
-        for (slot, commit) in unit.events.iter().zip(commits) {
+        self.verify_founding_slots(http, station, &unit.events, commits)
+            .await
+    }
+
+    /// Direct governance belongs to the root Contact round, potentially remote.
+    /// The caller validates the aggregate outcome against the frozen submission first.
+    pub async fn verify_direct_founding(
+        &self,
+        http: &Client,
+        account: &AccountId,
+        unit: &DirectConversationFoundingUnitSubmission,
+        commits: &[StreamCommit],
+    ) -> Result<()> {
+        unit.validate()?;
+        let first = &unit.events[0].event;
+        let genesis: RealmCreatePayload =
+            serde_json::from_value(serde_json::to_value(&first.payload)?)?;
+        if first.actor_id.as_account_id() != Some(account)
+            || genesis.object.purpose != RealmPurpose::DirectConversation
+            || unit.events.len() != commits.len()
+        {
+            return Err(protocol("wrong Direct founder, purpose or slot count"));
+        }
+        self.verify_founding_slots(
+            http,
+            &genesis.object.governance_station_id,
+            &unit.events,
+            commits,
+        )
+        .await
+    }
+
+    async fn verify_founding_slots(
+        &self,
+        http: &Client,
+        station: &DidCoreId,
+        events: &[arkret_wire::EventAdmissionSubmission],
+        commits: &[StreamCommit],
+    ) -> Result<()> {
+        for (slot, commit) in events.iter().zip(commits) {
             let event = &slot.event;
             let suite = event.event_id.digest_suite_code().digest_suite();
             event.verify_event_id_matches_content_with_digest_suite(suite)?;

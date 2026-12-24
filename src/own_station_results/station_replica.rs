@@ -201,13 +201,10 @@ impl OwnStationReplica {
         client: &OwnStationStateClient,
         expected: &CommitStreamHead,
     ) -> Result<()> {
-        let before = expected
-            .stream_position
-            .checked_add(1)
-            .ok_or_else(|| protocol("checkpoint position overflow"))?;
+        let before = crate::own_station_results::exact_row_direction(expected.stream_position)?;
         let request = StreamScanRequestBody {
             stream_ref: expected.stream_ref.clone(),
-            direction: StreamScanDirection::Before(Some(before)),
+            direction: before,
             limit: 1,
         };
         let response = client.scan_commit_stream(&request).await?;
@@ -245,13 +242,10 @@ impl OwnStationReplica {
         outcome
             .validate_for_request(request)
             .map_err(|error| protocol(&error.to_string()))?;
-        let before = expected
-            .stream_position
-            .checked_add(1)
-            .ok_or_else(|| protocol("checkpoint position overflow"))?;
+        let before = crate::own_station_results::exact_row_direction(expected.stream_position)?;
         if !self.covers(&request.stream_ref)
             || request.stream_ref != expected.stream_ref
-            || request.direction != StreamScanDirection::Before(Some(before))
+            || request.direction != before
             || request.limit != 1
             || outcome.committed_events.len() != 1
         {
@@ -489,21 +483,38 @@ impl OwnStationReplica {
         } else {
             None
         };
-        if saved.is_none() && outcome.committed_events.is_empty()
-            && outcome.readable_floor.as_ref().is_some_and(|floor| floor.oldest_position > 0) {
+        if saved.is_none()
+            && outcome.committed_events.is_empty()
+            && outcome
+                .readable_floor
+                .as_ref()
+                .is_some_and(|floor| floor.oldest_position > 0)
+        {
             return Err(protocol("limited history scan lacks its floor commit"));
         }
-        if saved.is_none() && let Some(first) = outcome.committed_events.first() {
-            let floor = outcome.readable_floor.as_ref()
+        if saved.is_none()
+            && let Some(first) = outcome.committed_events.first()
+        {
+            let floor = outcome
+                .readable_floor
+                .as_ref()
                 .ok_or_else(|| protocol("scan omits its readable floor"))?;
             let commit = first.commit();
-            if commit.stream_position != floor.oldest_position || commit.commit_id != floor.floor_commit_id {
-                return Err(protocol("first commit does not match the authenticated readable floor"));
+            if commit.stream_position != floor.oldest_position
+                || commit.commit_id != floor.floor_commit_id
+            {
+                return Err(protocol(
+                    "first commit does not match the authenticated readable floor",
+                ));
             }
             if floor.oldest_position > 0 {
                 position = floor.oldest_position;
-                previous_id = Some(commit.previous_commit_ref.clone()
-                    .ok_or_else(|| protocol("non-genesis floor has no predecessor"))?);
+                previous_id = Some(
+                    commit
+                        .previous_commit_ref
+                        .clone()
+                        .ok_or_else(|| protocol("non-genesis floor has no predecessor"))?,
+                );
             }
         }
         let complete_prefix = complete_prefix && (saved.is_some() || position == 0);
@@ -539,8 +550,11 @@ impl OwnStationReplica {
         let verified_signers =
             verify_scan_originals(client, &request.stream_ref, &outcome.committed_events).await?;
         if let Some(last) = outcome.committed_events.last() {
-            if saved.is_none() && let Some(floor) = &outcome.readable_floor {
-                self.history_floors.insert(request.stream_ref.clone(), floor.clone());
+            if saved.is_none()
+                && let Some(floor) = &outcome.readable_floor
+            {
+                self.history_floors
+                    .insert(request.stream_ref.clone(), floor.clone());
             }
             if self.is_sidecar {
                 if complete_prefix

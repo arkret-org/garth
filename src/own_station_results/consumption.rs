@@ -375,12 +375,7 @@ pub async fn read_call_create(
     };
     let request = StreamScanRequestBody {
         stream_ref: reference.stream_ref.clone(),
-        direction: StreamScanDirection::Before(Some(
-            reference
-                .stream_position
-                .checked_add(1)
-                .ok_or_else(|| protocol("CallCreate position overflow"))?,
-        )),
+        direction: crate::own_station_results::exact_row_direction(reference.stream_position)?,
         limit: 1,
     };
     let scan = client.scan_commit_stream(&request).await?;
@@ -478,13 +473,10 @@ pub(super) async fn verify_get_candidate(
     candidate: &CommittedEventView,
     source: OriginalSource,
 ) -> Result<()> {
-    let before = expected
-        .stream_position
-        .checked_add(1)
-        .ok_or_else(|| protocol("historical row position overflow"))?;
+    let before = crate::own_station_results::exact_row_direction(expected.stream_position)?;
     let request = StreamScanRequestBody {
         stream_ref: expected.stream_ref.clone(),
-        direction: StreamScanDirection::Before(Some(before)),
+        direction: before,
         limit: 1,
     };
     let scan = client.scan_commit_stream(&request).await?;
@@ -514,13 +506,10 @@ pub(super) async fn verify_bound_scan_row(
     source: OriginalSource,
 ) -> Result<BoundOwnStationResponse<StreamScanRequestBody, StreamScanResponseBody>> {
     let request = response.request();
-    let before = expected
-        .stream_position
-        .checked_add(1)
-        .ok_or_else(|| protocol("historical row position overflow"))?;
+    let before = crate::own_station_results::exact_row_direction(expected.stream_position)?;
     if response.session() != client.session()?
         || request.stream_ref != expected.stream_ref
-        || request.direction != StreamScanDirection::Before(Some(before))
+        || request.direction != before
         || request.limit != 1
     {
         return Err(protocol(

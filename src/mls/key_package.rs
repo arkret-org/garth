@@ -110,7 +110,7 @@ impl<S: SecureKeyStore> MlsKeyPackageInventoryStore<S> {
 }
 
 /// Bind an upload receipt to the ordered batch before updating either host's
-/// inventory. A count alone identifies the accepted records only for all or none.
+/// inventory. Acceptance is atomic. Optional references must echo the complete batch.
 pub fn accepted_key_package_refs(
     records: &[MlsKeyPackageRecord],
     receipt: &KeyPackagesUploadResponseBody,
@@ -125,28 +125,22 @@ fn match_upload_refs<'a>(
     submitted: impl ExactSizeIterator<Item = &'a str>,
     receipt: &KeyPackagesUploadResponseBody,
 ) -> Result<BTreeSet<String>> {
-    let count = receipt.accepted_count as usize;
     let total = submitted.len();
     let invalid = || Error::Protocol("KeyPackage receipt does not match upload batch".to_owned());
-    if total == 0 || count > total || (count == total && !receipt.rejections.is_empty()) {
+    if total == 0 || receipt.accepted_count as usize != total {
         return Err(invalid());
     }
-    let mut seen = BTreeSet::new();
     let mut accepted = BTreeSet::new();
-    let mut explicit = receipt.keypackage_refs.iter().peekable();
+    let mut explicit = receipt.keypackage_refs.iter();
     for reference in submitted {
-        if !seen.insert(reference) {
+        if !accepted.insert(reference.to_owned())
+            || (!receipt.keypackage_refs.is_empty()
+                && explicit.next().map(String::as_str) != Some(reference))
+        {
             return Err(invalid());
         }
-        if explicit
-            .next_if(|next| next.as_str() == reference)
-            .is_some()
-            || (receipt.keypackage_refs.is_empty() && count == total)
-        {
-            accepted.insert(reference.to_owned());
-        }
     }
-    if explicit.next().is_some() || accepted.len() != count {
+    if explicit.next().is_some() {
         return Err(invalid());
     }
     Ok(accepted)
@@ -175,13 +169,12 @@ mod tests {
     fn receipt(count: u32, refs: &[&str]) -> KeyPackagesUploadResponseBody {
         KeyPackagesUploadResponseBody {
             accepted_count: count,
-            rejections: Default::default(),
             keypackage_refs: refs.iter().map(|r| (*r).to_owned()).collect(),
         }
     }
 
     #[test]
-    fn upload_receipt_can_identify_all_none_or_an_ordered_subset() {
+    fn upload_receipt_requires_the_entire_ordered_batch() {
         let batch = ["a", "b", "c"];
         for refs in [&[][..], &batch[..]] {
             assert_eq!(
@@ -189,15 +182,9 @@ mod tests {
                 batch.map(String::from).into()
             );
         }
-        assert!(
-            match_upload_refs(batch.into_iter(), &receipt(0, &[]))
-                .unwrap()
-                .is_empty()
-        );
-        assert_eq!(
-            match_upload_refs(batch.into_iter(), &receipt(2, &["a", "c"])).unwrap(),
-            ["a", "c"].map(String::from).into()
-        );
+        assert!(match_upload_refs(batch.into_iter(), &receipt(0, &[])).is_err());
+        assert!(match_upload_refs(batch.into_iter(), &receipt(2, &["a", "c"])).is_err());
+        assert!(match_upload_refs(batch.into_iter(), &receipt(3, &["a", "c", "b"])).is_err());
     }
 
     #[test]

@@ -527,7 +527,7 @@ mod tests {
         // Only the persistence boundary is exercised here. Use a signed Event
         // so that changing the proof alone leaves the Event ID intact.
         let event: arkret_wire::Event =
-            serde_json::from_value(fixture["reserved_member_event"].clone()).unwrap();
+            serde_json::from_value(fixture["signed_member_event"].clone()).unwrap();
         let digest: arkret_wire::Hash = format!("sha256:{}", "1".repeat(64)).parse().unwrap();
         let mut response = AppletConfigurationResponseBody {
             request_id: record.intent.request_id.clone(),

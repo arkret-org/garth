@@ -163,14 +163,10 @@ impl OwnStationHumanPcrGenesis {
                 "historical original is outside this registered Human PCR",
             ));
         }
-        let before = full
-            .commit
-            .stream_position
-            .checked_add(1)
-            .ok_or_else(|| protocol("PCR original position overflow"))?;
+        let before = crate::own_station_results::exact_row_direction(full.commit.stream_position)?;
         let request = StreamScanRequestBody {
             stream_ref: stream,
-            direction: StreamScanDirection::Before(Some(before)),
+            direction: before,
             limit: 1,
         };
         let successor = self.source.scan_commit_stream(&request).await?;

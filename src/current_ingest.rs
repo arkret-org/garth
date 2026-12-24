@@ -759,9 +759,7 @@ pub fn validate_current_product(
         .ok_or_else(|| protocol("own Station snapshot omits Realm coverage"))?;
     for row in &snapshot.current_state_entries {
         let arkret_wire::CurrentState::Value {
-            selector,
-            revision,
-            value,
+            selector, value, ..
         } = row;
         if matches!(
             selector,

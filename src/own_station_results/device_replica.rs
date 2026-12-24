@@ -166,12 +166,7 @@ impl OwnStationDeviceReplica {
         }
         let request = StreamScanRequestBody {
             stream_ref: stream,
-            direction: StreamScanDirection::Before(Some(
-                expected
-                    .stream_position
-                    .checked_add(1)
-                    .ok_or_else(|| protocol("native checkpoint position overflow"))?,
-            )),
+            direction: crate::own_station_results::exact_row_direction(expected.stream_position)?,
             limit: 1,
         };
         let response = client.scan_commit_stream(&request).await?;

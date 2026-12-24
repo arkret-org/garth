@@ -138,29 +138,6 @@ fn seal_founding_commit(
     commit
 }
 
-pub(crate) fn native_client(
-    base: &str,
-    original: &CommittedEventFullView,
-) -> (OwnStationDeviceClient, Arc<NativeSource>) {
-    let materials = native_client_materials(base, original);
-    (materials.client, materials.source)
-}
-
-pub(crate) struct NativeClientMaterials {
-    pub(crate) client: OwnStationDeviceClient,
-    pub(crate) source: Arc<NativeSource>,
-    pub(crate) authority: arkret_identity::VerifiedRealmAuthority,
-    pub(crate) resolution: arkret_models_identity::AuthenticatedServiceResolution,
-    pub(crate) keys: arkret_identity::RealmAuthorityKeyMap,
-}
-
-pub(crate) fn native_client_materials(
-    base: &str,
-    original: &CommittedEventFullView,
-) -> NativeClientMaterials {
-    native_client_materials_for_station(base, original, &native_station())
-}
-
 fn native_station() -> arkret_test_kit::service_identity::ServiceIdentityFixture {
     arkret_test_kit::service_identity::ServiceIdentityFixture::webvh(
         &url::Url::parse("https://station.example/").unwrap(),
@@ -173,28 +150,11 @@ fn native_station() -> arkret_test_kit::service_identity::ServiceIdentityFixture
     .unwrap()
 }
 
-/// Historical consumers receive a genuine, reproducible WebVH Station history.
-pub(crate) fn historical_native_client_materials(
-    base: &str,
-) -> (
-    CommittedEventFullView,
-    NativeClientMaterials,
-    arkret_test_kit::service_identity::ServiceIdentityFixture,
-) {
-    let station = native_station();
-    let (original, _) = founding_original_for_station(
-        arkret_models_kernel::events_payloads::realm::RealmPurpose::Collaboration,
-        &station,
-    );
-    let materials = native_client_materials_for_station(base, &original, &station);
-    (original, materials, station)
-}
-
-fn native_client_materials_for_station(
+pub(crate) fn native_client(
     base: &str,
     original: &CommittedEventFullView,
-    station: &arkret_test_kit::service_identity::ServiceIdentityFixture,
-) -> NativeClientMaterials {
+) -> (OwnStationDeviceClient, Arc<NativeSource>) {
+    let station = native_station();
     use arkret_identity::{
         RealmAuthorityFreshness, RealmAuthorityKeyMap, verify_realm_authority_bundle,
     };
@@ -322,13 +282,10 @@ fn native_client_materials_for_station(
             ),
         )
         .unwrap();
-    NativeClientMaterials {
-        client: OwnStationDeviceClient::new(raw, source.clone()).unwrap(),
+    (
+        OwnStationDeviceClient::new(raw, source.clone()).unwrap(),
         source,
-        authority,
-        resolution: route.resolution,
-        keys,
-    }
+    )
 }
 
 type NativeServer = (

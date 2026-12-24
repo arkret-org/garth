@@ -51,6 +51,57 @@ struct VerifiedSigners {
     captures: BTreeMap<EventId, arkret_signatures::PublicKeyMaterial>,
 }
 
+/// A single-row scan is exclusive. At the final wire position ask for the
+/// readable tail and still compare the returned position to the expected row.
+pub fn exact_row_direction(position: u64) -> Result<StreamScanDirection> {
+    const LAST: u64 = (1 << 53) - 1;
+    match position.cmp(&LAST) {
+        std::cmp::Ordering::Less => Ok(StreamScanDirection::Before(Some(position + 1))),
+        std::cmp::Ordering::Equal => Ok(StreamScanDirection::Before(None)),
+        std::cmp::Ordering::Greater => Err(protocol("invalid stream position")),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn exact_scan_never_addresses_an_unrepresentable_successor() {
+    let last = (1_u64 << 53) - 1;
+    assert_eq!(
+        exact_row_direction(last - 1).unwrap(),
+        StreamScanDirection::Before(Some(last))
+    );
+    assert_eq!(
+        exact_row_direction(last).unwrap(),
+        StreamScanDirection::Before(None)
+    );
+    assert!(exact_row_direction(last + 1).is_err());
+    assert!(exact_row_direction(u64::MAX).is_err());
+}
+
+/// The signed full GET for a Welcome Add is a point read, never a replay cursor.
+pub async fn consume_welcome_original(
+    client: &OwnStationStateClient,
+    delivery: &arkret_wire::MlsWelcomeDelivery,
+    response: BoundOwnStationResponse<EventId, CommittedEventView>,
+) -> Result<BoundOwnStationResponse<EventId, CommittedEventView>> {
+    let CommittedEventView::Full(full) = response.value()? else {
+        return Err(protocol("Welcome Commit was withheld"));
+    };
+    if response.session() != client.session()?
+        || response.request() != &delivery.commit_event_ref
+        || full.event.kind != arkret_wire::EventKind::MlsCommit
+        || full.event.event_id != delivery.commit_event_ref
+        || full.commit.event_ref != delivery.commit_event_ref
+        || full.event.scope_ref != delivery.effective_scope
+        || full.commit.stream_ref != StreamRef::from_scope(&delivery.effective_scope, None)?
+    {
+        return Err(protocol("Welcome Commit differs from the named original"));
+    }
+    verify_row_from_source(client, response.value()?, OriginalSource::Ordinary).await?;
+    response.value()?;
+    Ok(response)
+}
+
 pub struct OwnStationScanPage {
     verified_signers: VerifiedSigners,
     response: PageSource,
@@ -156,8 +207,14 @@ pub async fn read_sidecar_history_create<Query>(
     if snapshot.session() != client.session()?
         || reference.stream_position != 0
         || !matches!(reference.stream_ref, StreamRef::Realm { .. })
-        || !signed.visible_stream_heads.iter().any(|head| head.stream_ref == reference.stream_ref)
-        || signed.sidecar_history_definition().ok().is_none_or(|(found, _)| &found != reference)
+        || !signed
+            .visible_stream_heads
+            .iter()
+            .any(|head| head.stream_ref == reference.stream_ref)
+        || signed
+            .sidecar_history_definition()
+            .ok()
+            .is_none_or(|(found, _)| &found != reference)
     {
         return Err(protocol(
             "private creation reference is outside the signed readable floor and current head",
@@ -273,12 +330,6 @@ impl OwnStationWindowDependency {
             return Err(protocol("attachment original scope differs"));
         }
         Ok(message)
-    }
-
-    pub(crate) fn encoded_len(&self) -> Result<usize> {
-        Ok(serde_json::to_vec(self.response.value()?)
-            .map_err(|error| protocol(&error.to_string()))?
-            .len())
     }
 }
 
@@ -448,13 +499,10 @@ pub async fn consume_own_station_device_event(
     // original stream row before constructing any historical signer query.
     let candidate = response.value()?;
     let commit = candidate.commit();
-    let before = commit
-        .stream_position
-        .checked_add(1)
-        .ok_or_else(|| protocol("native historical row position overflow"))?;
+    let before = crate::own_station_results::exact_row_direction(commit.stream_position)?;
     let request = StreamScanRequestBody {
         stream_ref: commit.stream_ref.clone(),
-        direction: StreamScanDirection::Before(Some(before)),
+        direction: before,
         limit: 1,
     };
     let original = client.scan_commit_stream(&request).await?;
