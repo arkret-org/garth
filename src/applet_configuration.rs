@@ -343,11 +343,6 @@ pub fn approved_actions_from_plan(
             plan.schema
         )));
     }
-    if plan.compute_plan_digest()? != plan.plan_digest {
-        return Err(Error::Protocol(
-            "preview plan_digest does not cover the returned plan".into(),
-        ));
-    }
     if plan.applet_id != package.applet_id
         || plan.service_id != package.service_id
         || Some(&plan.package_digest) != package.package_digest.as_ref()

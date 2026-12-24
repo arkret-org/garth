@@ -361,7 +361,7 @@ pub fn signed_welcome_consume(
             DomainSeparationId::MLS_RECIPIENT_DURABLE_RECEIPT_V1.to_owned(),
         )
         .map_err(refused)?,
-        claim_request_token: outcome.claim_request_token.clone(),
+        claim_request_token: outcome.claim_receipt.claim_request_token.clone(),
         keypackage_ref: NonEmptyString::new(record.keypackage_ref.clone()).map_err(refused)?,
         recipient,
         recipient_id: local_station.clone(),

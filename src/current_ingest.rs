@@ -526,10 +526,10 @@ pub fn validate_floor_product_rows(
                 }
             }
             CurrentSelector::DirectConversationBinding { pair_key } => {
-                let binding: arkret_models_collaboration::events_payloads::direct_conversation::DirectConversationBindingCurrentValue =
+                let binding: arkret_models_collaboration::events_payloads::direct_conversation::DirectConversationBindingFacts =
                     closed_current_value(value, "direct_conversation_binding")?;
                 binding.validate().map_err(protocol)?;
-                if &binding.binding.pair_key != pair_key {
+                if &binding.pair_key != pair_key {
                     return Err(protocol(
                         "signed Direct Conversation binding names another pair",
                     ));

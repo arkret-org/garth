@@ -202,7 +202,8 @@ pub struct AccountUpdateContext {
     pub initial_catchup: bool,
     /// Realm details the Station reported as unavailable in this frame.
     pub unavailable_realms: Vec<RealmId>,
-    pub to_device_ack_token: Option<String>,
+    #[serde(default)]
+    pub to_device_nonempty: bool,
     pub to_device_limited: bool,
     pub to_device_next_cursor: Option<String>,
     pub to_device_lost: bool,
@@ -511,7 +512,7 @@ pub fn account_frame_to_client_events(
         ..AccountUpdateContext::default()
     };
     if let Some(to_device) = &frame.to_device {
-        context.to_device_ack_token = to_device.acknowledgement_token.clone();
+        context.to_device_nonempty = !to_device.deliveries.is_empty();
         context.to_device_limited = to_device.has_more;
         context.to_device_next_cursor = to_device.next_cursor.clone();
         context.to_device_lost = to_device.lost.unwrap_or(false);

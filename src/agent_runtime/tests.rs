@@ -384,7 +384,12 @@ fn lifecycle_actions_require_the_reviewed_transition_and_original_controller() {
             event.realm_id_opt(),
             Some(&state.principal_control_realm_id)
         );
-        assert_eq!(event.payload()["expected_status"], prior.as_wire_str());
+        assert!(event.payload().get("transition").is_none());
+        if matches!(action, Deactivate(_)) {
+            assert_eq!(event.payload()["expected_status"], prior.as_wire_str());
+        } else {
+            assert!(event.payload().get("expected_status").is_none());
+        }
         for stale in [Active, Paused, Deactivated] {
             if stale != prior {
                 assert!(lifecycle_intent(&state, stale, action, now).is_err());

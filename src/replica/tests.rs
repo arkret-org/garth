@@ -886,7 +886,7 @@ fn verified_scan_rejects_bad_late_commit_atomically_then_accepts_signed_page() {
         private_state: private_state.into(),
         handoff: handoff.clone(),
         final_stream_heads: handoff_snapshot.visible_stream_heads.clone(),
-        snapshot: handoff_snapshot,
+        snapshot: handoff_snapshot.manifest().unwrap(),
         authority_bundle: successor_bundle.clone(),
     }
     .validate_shape()

@@ -1,6 +1,5 @@
-//! One contiguous durable recipient queue window, scoped to one host session.
-//! Persistence and session checks are host barriers. Only the final opaque
-//! token issued for the persisted prefix may be acknowledged.
+//! Bound a resumable scan to one session. Cursors only select the next page.
+//! Each acknowledgement belongs exclusively to its original ordered page.
 use std::collections::BTreeSet;
 
 use arkret_models_kernel::device_messages::DeviceMessagesGetResponseBody;
@@ -10,17 +9,12 @@ use crate::{Error, Result};
 #[derive(Debug, Default, Clone)]
 pub struct DurableWindow {
     next: Option<String>,
-    token: Option<String>,
     seen: BTreeSet<String>,
     complete: bool,
     failed: bool,
-    deferred: bool,
 }
 
 impl DurableWindow {
-    pub fn token(&self) -> Option<&str> {
-        self.token.as_deref()
-    }
     pub fn next_cursor(&self) -> Option<&str> {
         self.next.as_deref()
     }
@@ -28,24 +22,12 @@ impl DurableWindow {
         self.complete
     }
 
-    /// Record a previously journalled subscription frame as the first page.
-    pub fn record_frame(
-        &mut self,
-        nonempty: bool,
-        lost: bool,
-        has_more: bool,
-        token: Option<&str>,
-        next: Option<&str>,
-    ) -> Result<()> {
-        self.append(None, nonempty, lost, has_more, token, next)
-    }
-
-    /// Call only once the entire page has crossed the durable journal barrier.
     pub fn record(
         &mut self,
         after: Option<&str>,
         page: &DeviceMessagesGetResponseBody,
     ) -> Result<()> {
+        page.validate().map_err(Error::from)?;
         self.append(
             after,
             !page.deliveries.is_empty(),
@@ -54,21 +36,6 @@ impl DurableWindow {
             page.acknowledgement_token.as_deref(),
             page.next_cursor.as_deref(),
         )
-    }
-
-    /// Continue scanning unrelated deliveries while pinning the ACK before
-    /// the first page whose durable journal is incomplete.
-    pub fn defer(
-        &mut self,
-        after: Option<&str>,
-        page: &DeviceMessagesGetResponseBody,
-    ) -> Result<()> {
-        self.deferred = true;
-        self.record(after, page)
-    }
-
-    pub fn deferred(&self) -> bool {
-        self.deferred
     }
 
     fn append(
@@ -85,7 +52,7 @@ impl DurableWindow {
             || lost
             || after != self.next_cursor()
             || more != next.is_some()
-            || (nonempty && token.is_none())
+            || (nonempty != token.is_some())
             || token.is_some_and(|t| t.is_empty() || t.chars().count() > 1024)
             || next.is_some_and(|c| {
                 arkret_wire::cursor::validate_stream_cursor(c, "device messages cursor").is_err()
@@ -98,55 +65,43 @@ impl DurableWindow {
         if let Some(c) = next {
             self.seen.insert(c.into());
         }
-        if nonempty && !self.deferred {
-            self.token = token.map(str::to_owned);
-        }
         self.next = next.map(str::to_owned);
         self.complete = !more;
         Ok(())
     }
 }
 
-/// Drain a bounded run. A failed fetch or journal leaves only the previously
-/// committed prefix eligible. The host must recheck session identity inside
-/// each callback, including immediately before submitting the single ACK.
+/// Persist returns only page indices that crossed the host write barrier.
+/// An isolated item or an entirely deferred page does not block later items.
 pub async fn drain_device_pages<E: From<Error>>(
     mut window: DurableWindow,
     fetch: impl AsyncFn(Option<&str>) -> std::result::Result<DeviceMessagesGetResponseBody, E>,
     persist: impl AsyncFn(
         &[arkret_models_kernel::device_messages::RecipientDelivery],
+    ) -> std::result::Result<Vec<u8>, E>,
+    ack: impl AsyncFn(
+        &arkret_models_kernel::device_messages::DeviceMessagesAcknowledgementRequestBody,
     ) -> std::result::Result<(), E>,
-    ack: impl AsyncFn(&str) -> std::result::Result<(), E>,
 ) -> std::result::Result<(), E> {
-    let result: std::result::Result<(), E> = async {
-        for _ in 0..32 {
-            if window.complete() {
-                return Ok::<(), E>(());
-            }
-            let cursor = window.next_cursor().map(str::to_owned);
-            let page = fetch(cursor.as_deref()).await?;
-            page.validate().map_err(Error::from)?;
-            // Reject a gap or repeated continuation before journalling the
-            // page. Only publish the staged ACK after the write barrier.
-            let mut staged = window.clone();
-            staged.record(cursor.as_deref(), &page)?;
-            if !page.deliveries.is_empty() {
-                persist(&page.deliveries).await?;
-            }
-            window = staged;
+    for _ in 0..32 {
+        if window.complete() {
+            return Ok(());
         }
-        if !window.complete() {
-            return Err(Error::Protocol("device backfill exceeded 32 pages".into()).into());
+        let cursor = window.next_cursor().map(str::to_owned);
+        let page = fetch(cursor.as_deref()).await?;
+        window.record(cursor.as_deref(), &page)?;
+        if !page.deliveries.is_empty() {
+            let selected = persist(&page.deliveries).await?;
+            if !selected.is_empty() {
+                let body = page.acknowledgement(selected).map_err(Error::from)?;
+                ack(&body).await?;
+            }
         }
-        Ok(())
     }
-    .await;
-    if let Some(token) = window.token() {
-        let submitted = ack(token).await;
-        result?;
-        return submitted;
+    if !window.complete() {
+        return Err(Error::Protocol("device backfill exceeded 32 pages".into()).into());
     }
-    result
+    Ok(())
 }
 
 #[cfg(test)]
@@ -157,13 +112,13 @@ mod tests {
     fn first() -> DurableWindow {
         let mut window = DurableWindow::default();
         window
-            .record_frame(true, false, true, Some("one"), Some(NEXT))
+            .append(None, true, false, true, Some("one"), Some(NEXT))
             .unwrap();
         window
     }
 
     #[test]
-    fn deferred_page_permits_tail_delivery_but_never_tail_ack() {
+    fn empty_page_permits_tail_delivery() {
         let mut window = first();
         let page = DeviceMessagesGetResponseBody {
             deliveries: Vec::new(),
@@ -172,32 +127,27 @@ mod tests {
             has_more: true,
             lost: None,
         };
-        window.defer(Some(NEXT), &page).unwrap();
-        assert!(window.deferred());
+        window.record(Some(NEXT), &page).unwrap();
         assert_eq!(window.next_cursor(), Some("ak:cursor:p3"));
         window
             .append(Some("ak:cursor:p3"), true, false, false, Some("last"), None)
             .unwrap();
         assert!(window.complete());
-        assert_eq!(window.token(), Some("one"));
     }
 
     #[test]
-    fn limited_frame_and_tail_share_one_acknowledgement() {
+    fn limited_frame_and_tail_have_independent_acknowledgements() {
         let mut window = first();
-        assert_eq!(window.token(), Some("one"));
         assert!(!window.complete());
         window
             .append(Some(NEXT), true, false, false, Some("last"), None)
             .unwrap();
         assert!(window.complete());
-        assert_eq!(window.token(), Some("last"));
         assert!(
             window
-                .record_frame(true, false, false, Some("extra"), None)
+                .append(None, true, false, false, Some("extra"), None)
                 .is_err()
         );
-        assert_eq!(window.token(), Some("last"));
     }
 
     #[test]
@@ -216,7 +166,6 @@ mod tests {
                 w.append(Some(NEXT), true, false, false, Some("later"), None)
                     .is_err()
             );
-            assert_eq!(w.token(), Some("one"));
         }
     }
 }

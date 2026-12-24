@@ -510,7 +510,7 @@ fn oidc_handoff_request_keeps_only_the_http_proof() {
 
 #[test]
 fn canonical_handoff_disposition_rejects_open_allowlist() {
-    let mut outcome = AccountHandoffResponseBody {
+    let outcome = AccountHandoffResponseBody {
         request_id: RequestId::new("ak:request:01964137-0000-7000-8000-000000000001".to_owned())
             .unwrap(),
         account_handle: arkret_models_identity::Handle::parse("alice:example.com").unwrap(),
@@ -518,7 +518,6 @@ fn canonical_handoff_disposition_rejects_open_allowlist() {
         preferred_locale: None,
         account_handoff_grant: "g".repeat(32),
         expires_at: arkret_canonical::Timestamp::now(),
-        allowed_operations: arkret_models_identity::ACCOUNT_HANDOFF_ALLOWED_OPERATIONS,
         binding: AccountHandoffBinding::Bound {
             principal_id: core_id("did:webvh:z6mkfixture:alice.example"),
             did: did("did:webvh:z6mkfixture:alice.example"),
@@ -528,8 +527,9 @@ fn canonical_handoff_disposition_rejects_open_allowlist() {
         account_handoff_disposition(&outcome).unwrap(),
         AccountHandoffDisposition::Bound { .. }
     ));
-    outcome.allowed_operations.swap(0, 1);
-    assert!(account_handoff_disposition(&outcome).is_err());
+    let mut wire = serde_json::to_value(&outcome).unwrap();
+    wire["allowed_operations"] = serde_json::json!(arkret_models_identity::ACCOUNT_HANDOFF_ALLOWED_OPERATIONS);
+    assert!(serde_json::from_value::<arkret_models_identity::AccountHandoffResponseBody>(wire).is_err());
 }
 
 #[test]

@@ -224,7 +224,6 @@ fn outcome(claims: Vec<KeyPackageClaimRecord>) -> KeyPackagesClaimResponseBody {
     let claim_request_token = Base64UrlString::new("Y2xhaW0tcmVxdWVzdC1pZC0x").unwrap();
     KeyPackagesClaimResponseBody {
         endpoint_auth_bundles: Vec::new(),
-        claim_request_token: claim_request_token.clone(),
         claim_receipt: arkret_models_crypto::PeerKeyPackageClaimReceipt {
             claim_request_token,
             request_digest: arkret_wire::Hash::new(format!("sha256:{}", "1".repeat(64))).unwrap(),
@@ -744,7 +743,14 @@ fn the_welcome_consume_command_binds_the_durable_join() {
     .unwrap();
     let receipt = &request;
     assert_eq!(request.claim_id, welcome.keypackage_claim_ref);
-    assert_eq!(receipt.claim_request_token, claims.claim_request_token);
+    assert_eq!(
+        receipt.claim_request_token,
+        claims.claim_receipt.claim_request_token
+    );
+    assert_eq!(
+        receipt.claim_request_token,
+        claims.claims[0].claim_attestation.claim_request_token
+    );
     assert_eq!(
         receipt.keypackage_ref.as_str(),
         claim_record().keypackage_ref
