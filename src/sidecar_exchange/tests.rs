@@ -44,7 +44,7 @@ fn exchange() -> Exchange {
     let mut exchange = Exchange {
             projection:serde_json::from_value(serde_json::json!({
                 "schema":"ak.schema.sidecar_exchange_projection.v1","controller_account_id":controller,
-                "realm_id":arkret_wire::RealmId::from_event_id(&id(9)),"exchange_id":"fold-exchange-0000000001",
+                "realm_id":arkret_wire::RealmId::from_event_id(&id(9)),"exchange_handle":"fold-exchange-0000000001",
                 "source_track_ref":{"realm_id":arkret_wire::RealmId::from_event_id(&id(8)),"strand_id":arkret_wire::StrandId::from_event_id(&id(10)),"track_name":"discussion"},
                 "source_hlc":"0198ff000000-0001-0a0b0c0d","client_order_key":"order-1",
                 "addressed_agent_ids":["ak:did_core:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG"],"coordinator_agent_id":"ak:did_core:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG",
@@ -63,7 +63,7 @@ fn exchange() -> Exchange {
 fn binding(role: SidecarExchangeRole) -> SidecarEventExchangeBinding {
     SidecarEventExchangeBinding {
         schema: arkret_wire::SchemaId::SIDECAR_EVENT_EXCHANGE_BINDING_V1.to_owned(),
-        exchange_id: "fold-exchange-0000000001".to_owned(),
+        exchange_handle: "fold-exchange-0000000001".to_owned(),
         role,
         request_event_id: Some(id(1)),
         completes_exchange: None,
@@ -75,7 +75,7 @@ fn binding(role: SidecarExchangeRole) -> SidecarEventExchangeBinding {
 fn close(exchange: &Exchange) -> SidecarExchangeControl {
     SidecarExchangeControl {
         schema: arkret_wire::SchemaId::SIDECAR_EXCHANGE_CONTROL_V1.to_owned(),
-        exchange_id: exchange.projection.exchange_id.clone(),
+        exchange_handle: exchange.projection.exchange_handle.clone(),
         request_event_id: id(1),
         basis_event_ids: exchange.heads(),
         action: SidecarExchangeAction::Close,
@@ -260,7 +260,7 @@ fn controller_request_and_runtime_reply_share_one_binding_and_assignment() {
     let mut state = exchange();
     let projection = &state.projection;
     let request = crate::sidecar_send::request_binding(
-        projection.exchange_id.clone(),
+        projection.exchange_handle.clone(),
         arkret_models_collaboration::sidecar::SidecarExchangeRequestContext {
             addressed_agent_ids: projection.addressed_agent_ids.clone(),
             coordinator_agent_id: None,

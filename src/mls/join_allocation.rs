@@ -47,7 +47,7 @@ pub fn candidate_leaf(
     let mut matching = leaves.iter().filter(|leaf| {
         leaf.actor_id == claim.actor_id
             && leaf.signature_key == claim.leaf_signature_key_base64url
-            && leaf.endpoint_bundle_id == claim.endpoint_bundle_id
+            && leaf.endpoint_bundle_ref == claim.endpoint_bundle_ref
     });
     let leaf = matching
         .next()

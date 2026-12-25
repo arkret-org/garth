@@ -235,7 +235,7 @@ async fn reopened_vault_keeps_only_original_roots_and_exact_backup_ciphertext() 
         .is_none()
     );
     let mut changed = root.clone();
-    changed.secret_id.push_str("_changed");
+    changed.secret_key.push_str("_changed");
     vault.retain_root(&changed).await.unwrap();
     assert_eq!(
         vault.root(&root.root_ref).await.unwrap(),
@@ -630,9 +630,7 @@ async fn authenticated_attachment_replay_is_exact_and_cannot_replace_the_winner(
         content_key_salt: arkret_models_crypto::AttachmentContentKeySalt::from_bytes([42; 32]),
         producer,
     };
-    let blob = |digit: &str| {
-        arkret_wire::BlobRef::new(format!("ak:blob:sha256:{}", digit.repeat(64))).unwrap()
-    };
+    let blob = |digit: &str| arkret_wire::BlobRef::from_bytes(digit.as_bytes());
     let (first, second) = (blob("1"), blob("2"));
     let (a, b) = tokio::join!(
         vault.bind_authenticated_attachment(&context, &first),

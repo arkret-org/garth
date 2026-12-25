@@ -173,7 +173,7 @@ mod tests {
                     &[7; 32],
                 )),
                 capture_segment: None,
-                secret_id: Some("account-secret".to_owned()),
+                secret_key: Some("account-secret".to_owned()),
                 root_ref: None,
                 root_context: None,
             }],

@@ -94,7 +94,7 @@ pub fn transcript_encryption_context(
 }
 
 /// Encrypt a call recording segment with the 32-byte DEK derived from
-/// `ak.rtc-recording-key-v1` at `epoch_id`, producing the closed
+/// `ak.rtc.recording_key.v1` at `epoch_id`, producing the closed
 /// `CallRecordingArtifact` and exact STREAM ciphertext bytes.
 #[allow(clippy::too_many_arguments)]
 pub fn encrypt_call_recording_segment(
@@ -170,7 +170,7 @@ pub fn encrypt_call_recording_segment(
 }
 
 /// Encrypt a call transcript segment with the 32-byte DEK derived from
-/// `ak.rtc-transcript-key-v1` at `epoch_id`, producing the closed
+/// `ak.rtc.transcript_key.v1` at `epoch_id`, producing the closed
 /// `CallTranscriptArtifact` and exact STREAM ciphertext bytes.
 #[allow(clippy::too_many_arguments)]
 pub fn encrypt_call_transcript_segment(

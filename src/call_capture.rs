@@ -153,7 +153,7 @@ pub fn call_capture_source(
     if !selected
         .session_focus
         .as_ref()
-        .is_some_and(|focus| descriptor.foci.iter().any(|row| &row.focus_id == focus))
+        .is_some_and(|focus| descriptor.foci.iter().any(|row| &row.focus_handle == focus))
     {
         return Err(crate::Error::Protocol(
             "Capture requires the committed focus in the current media descriptor".into(),

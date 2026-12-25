@@ -325,7 +325,7 @@ pub fn rebuild(
                     .ok_or_else(|| invalid("missing private Strand"))?
                     .clone(),
             )?;
-            let key = (strand_id.clone(), binding.exchange_id.clone());
+            let key = (strand_id.clone(), binding.exchange_handle.clone());
             match binding.role {
                 SidecarExchangeRole::Request => {
                     if event.actor_id.as_account_id() != Some(controller) {
@@ -368,7 +368,7 @@ pub fn rebuild(
                         controller_account_id: controller.clone(),
                         realm_id: sidecar_id.clone(),
                         strand_id,
-                        exchange_id: binding.exchange_id.clone(),
+                        exchange_handle: binding.exchange_handle.clone(),
                         source_track_ref: context.source_track_ref.clone(),
                         source_event_id: context.source_event_id.clone(),
                         source_hlc: context.source_hlc.clone(),
@@ -430,7 +430,7 @@ pub fn rebuild(
                 )?;
             }
             let exchange = exchanges
-                .get_mut(&(payload.strand_id.clone(), control.exchange_id.clone()))
+                .get_mut(&(payload.strand_id.clone(), control.exchange_handle.clone()))
                 .ok_or_else(|| invalid("Sidecar control names no authenticated request"))?;
             accept_control(exchange, event, &control)?;
         }
@@ -444,7 +444,7 @@ pub fn rebuild(
                 exchange.projection.clone(),
                 SidecarExchangeControl {
                     schema: arkret_wire::SchemaId::SIDECAR_EXCHANGE_CONTROL_V1.to_owned(),
-                    exchange_id: exchange.projection.exchange_id.clone(),
+                    exchange_handle: exchange.projection.exchange_handle.clone(),
                     request_event_id: exchange.projection.private_request_event_id.clone(),
                     basis_event_ids: exchange.heads(),
                     action: SidecarExchangeAction::Close,
@@ -525,7 +525,7 @@ fn accept_control(
 ) -> Result<()> {
     control.validate_shape()?;
     require(
-        control.exchange_id == exchange.projection.exchange_id
+        control.exchange_handle == exchange.projection.exchange_handle
             && control.request_event_id == exchange.projection.private_request_event_id
             && !control.basis_event_ids.is_empty()
             && sorted_unique(&control.basis_event_ids)

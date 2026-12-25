@@ -134,7 +134,7 @@ mod tests {
             series_sequence: sequence,
             contents: vec![
                 serde_json::from_value(
-                    serde_json::json!({"item_kind":"recovery_key_share","secret_id":"share"}),
+                    serde_json::json!({"item_kind":"recovery_key_share","secret_key":"share"}),
                 )
                 .unwrap(),
             ],

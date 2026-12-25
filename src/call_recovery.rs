@@ -29,7 +29,7 @@ impl FocusLeg<'_> {
             if participant.actor_id == *self.actor
                 && matches!(&participant.endpoint, EndpointId::Device{device_id} if device_id.as_str() == self.device)
                 && participant.participant_id.as_deref() == Some(self.participant)
-                && participant.focus_id.as_deref() == Some(self.focus))
+                && participant.focus_handle.as_deref() == Some(self.focus))
     }
 }
 

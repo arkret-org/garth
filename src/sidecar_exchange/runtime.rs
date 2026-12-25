@@ -13,7 +13,7 @@ use super::{
 /// verified Event establishes this runtime as coordinator.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SidecarExchangeContext {
-    pub exchange_id: String,
+    pub exchange_handle: String,
     pub request_event_id: String,
     /// Initial or reassigned coordinator assignment Event id when this
     /// runtime is the verified coordinator. `None` keeps the reply visible
@@ -34,7 +34,7 @@ pub fn sidecar_binding_from_metadata_plaintext(
 }
 
 /// Outcome of the runtime-side consumption gate for one decrypted binding
-/// (`zh/models/sidecar.md` §5/§8). Idempotency (`exchange_id` already
+/// (`zh/models/sidecar.md` §5/§8). Idempotency (`exchange_handle` already
 /// consumed / mapped to a different Event id) is checked separately via
 /// the runtime store.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -95,7 +95,7 @@ pub fn gate_inbound_request_binding(
     let coordinator_assignment_event_id =
         (coordinator.as_str() == principal).then(|| request_event_id.to_owned());
     SidecarRequestGate::Addressed(SidecarExchangeContext {
-        exchange_id: binding.exchange_id.as_str().to_owned(),
+        exchange_handle: binding.exchange_handle.as_str().to_owned(),
         request_event_id: request_event_id.to_owned(),
         coordinator_assignment_event_id,
     })
@@ -109,7 +109,7 @@ pub fn gate_inbound_request_binding(
 /// the Event actor being the Sidecar controller (Agent-authored control is
 /// always invalid), and the outer payload `strand_id` matching the private
 /// Strand the control was delivered on. The remaining consumer duty —
-/// `request_event_id` being the canonical request of the same `exchange_id` —
+/// `request_event_id` being the canonical request of the same `exchange_handle` —
 /// belongs to the runtime store, which owns
 /// that mapping.
 ///
@@ -147,7 +147,7 @@ pub fn build_user_facing_response_metadata(
         .transpose()?;
     let binding = SidecarEventExchangeBinding {
         schema: arkret_wire::SchemaId::SIDECAR_EVENT_EXCHANGE_BINDING_V1.to_owned(),
-        exchange_id: context.exchange_id.clone(),
+        exchange_handle: context.exchange_handle.clone(),
         role: SidecarExchangeRole::UserFacingResponse,
         request_event_id: Some(request_event_id),
         completes_exchange: assignment.as_ref().map(|_| true),

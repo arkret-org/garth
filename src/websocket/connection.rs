@@ -62,10 +62,10 @@ pub struct WebSocketChannelState {
 }
 
 impl WebSocketChannelState {
-    pub fn connection_id(&self) -> &str {
+    pub fn connection_nonce(&self) -> &str {
         self.state
-            .connection_id()
-            .expect("an established connection always has an id")
+            .connection_nonce()
+            .expect("an established connection always has a connection nonce")
     }
 
     pub fn limits(&self) -> &WebSocketConnectionLimits {
@@ -88,7 +88,7 @@ impl WebSocketChannelState {
                 "cannot open a channel on a terminated WebSocket".to_owned(),
             ));
         }
-        let operation_id = match &parameters {
+        let operation = match &parameters {
             WebSocketOpenParameters::Account(_) => WebSocketOperationId::AccountStreamSubscribe,
             WebSocketOpenParameters::Events(_) => {
                 WebSocketOperationId::CommittedEventStreamSubscribe
@@ -99,27 +99,27 @@ impl WebSocketChannelState {
             .channel_sequence
             .checked_add(1)
             .ok_or_else(|| Error::Protocol("WebSocket channel sequence overflow".to_owned()))?;
-        let prefix = match operation_id {
+        let prefix = match operation {
             WebSocketOperationId::AccountStreamSubscribe => "account",
             WebSocketOperationId::CommittedEventStreamSubscribe => "events",
             WebSocketOperationId::SignalStreamSubscribe => "signal",
         };
-        let channel_id = format!("{prefix}-{}", self.channel_sequence);
+        let channel_key = format!("{prefix}-{}", self.channel_sequence);
         let frame = WebSocketClientFrame::Open {
-            channel_id: channel_id.clone(),
-            operation_id,
+            channel_key: channel_key.clone(),
+            operation,
             parameters,
         };
         let encoded = encode_client(&frame, self.max_frame_bytes)?;
         self.state.observe_client(&frame)?;
         self.outbound.push(encoded);
-        self.inbound.insert(channel_id.clone(), Vec::new());
-        Ok(channel_id)
+        self.inbound.insert(channel_key.clone(), Vec::new());
+        Ok(channel_key)
     }
 
-    pub fn close_channel(&mut self, channel_id: &str) -> Result<()> {
+    pub fn close_channel(&mut self, channel_key: &str) -> Result<()> {
         let frame = WebSocketClientFrame::Close {
-            channel_id: channel_id.to_owned(),
+            channel_key: channel_key.to_owned(),
             reason: WebSocketCloseReason::ClientRequest,
         };
         let encoded = encode_client(&frame, self.max_frame_bytes)?;
@@ -128,25 +128,25 @@ impl WebSocketChannelState {
         Ok(())
     }
 
-    pub fn take_channel_frames(&mut self, channel_id: &str) -> Vec<ChannelFrame> {
+    pub fn take_channel_frames(&mut self, channel_key: &str) -> Vec<ChannelFrame> {
         self.inbound
-            .get_mut(channel_id)
+            .get_mut(channel_key)
             .map(std::mem::take)
             .unwrap_or_default()
     }
 
-    pub fn durable_cursor(&self, channel_id: &str) -> Option<&str> {
-        self.durable_cursors.get(channel_id).map(String::as_str)
+    pub fn durable_cursor(&self, channel_key: &str) -> Option<&str> {
+        self.durable_cursors.get(channel_key).map(String::as_str)
     }
 
     /// Promote only the exact cursor most recently accepted by the SDK state
     /// machine. Receiving a frame alone never makes its cursor durable.
-    pub fn checkpoint_exact(&mut self, channel_id: &str, cursor: &str) -> Result<()> {
+    pub fn checkpoint_exact(&mut self, channel_key: &str, cursor: &str) -> Result<()> {
         let channel = self
             .state
-            .channel(channel_id)
+            .channel(channel_key)
             .ok_or_else(|| Error::Protocol("WebSocket channel is absent".to_owned()))?;
-        if !channel.operation_id.is_durable() {
+        if !channel.operation.is_durable() {
             return Err(Error::Protocol(
                 "a Signal WebSocket channel has no durable cursor".to_owned(),
             ));
@@ -157,7 +157,7 @@ impl WebSocketChannelState {
             ));
         }
         self.durable_cursors
-            .insert(channel_id.to_owned(), cursor.to_owned());
+            .insert(channel_key.to_owned(), cursor.to_owned());
         Ok(())
     }
 
@@ -170,13 +170,13 @@ impl WebSocketChannelState {
             base_url: self.base_url.clone(),
             session_grant,
             nonce: nonce.to_owned(),
-            jti: fresh_jti(self.connection_id(), nonce, self.proof_sequence),
+            jti: fresh_jti(self.connection_nonce(), nonce, self.proof_sequence),
         })
     }
 
     fn enqueue_authenticate(&mut self, request: &AuthProofRequest, proof: String) -> Result<()> {
         let frame = WebSocketClientFrame::Authenticate {
-            connection_id: self.connection_id().to_owned(),
+            connection_nonce: self.connection_nonce().to_owned(),
             session_grant: request.session_grant.clone(),
             dpop_proof: proof,
         };
@@ -186,23 +186,23 @@ impl WebSocketChannelState {
         Ok(())
     }
 
-    fn push(&mut self, channel_id: &str, frame: ChannelFrame) {
+    fn push(&mut self, channel_key: &str, frame: ChannelFrame) {
         self.inbound
-            .entry(channel_id.to_owned())
+            .entry(channel_key.to_owned())
             .or_default()
             .push(frame);
     }
 
-    fn push_closed(&mut self, channel_id: &str) {
-        let frames = self.inbound.entry(channel_id.to_owned()).or_default();
+    fn push_closed(&mut self, channel_key: &str) {
+        let frames = self.inbound.entry(channel_key.to_owned()).or_default();
         if !matches!(frames.last(), Some(ChannelFrame::Closed)) {
             frames.push(ChannelFrame::Closed);
         }
     }
 
     fn terminate(&mut self, code: WebSocketCloseCode) -> PumpOutcome {
-        for channel_id in self.inbound.keys().cloned().collect::<Vec<_>>() {
-            self.push_closed(&channel_id);
+        for channel_key in self.inbound.keys().cloned().collect::<Vec<_>>() {
+            self.push_closed(&channel_key);
         }
         self.terminated = true;
         PumpOutcome::Closed {
@@ -222,23 +222,23 @@ impl WebSocketChannelState {
                     self.max_frame_bytes as u32, None,
                 ).decode_server_frame(text.as_bytes());
                 if let Ok(
-                    WebSocketServerFrame::Data { channel_id, .. }
-                    | WebSocketServerFrame::ChannelControl { channel_id, .. },
+                    WebSocketServerFrame::Data { channel_key, .. }
+                    | WebSocketServerFrame::ChannelControl { channel_key, .. },
                 ) = generic
                     && self
                         .state
-                        .channel(&channel_id)
+                        .channel(&channel_key)
                         .is_some_and(|channel| !channel.closed)
-                    && self.close_channel(&channel_id).is_ok()
+                    && self.close_channel(&channel_key).is_ok()
                 {
                     self.push(
-                        &channel_id,
+                        &channel_key,
                         ChannelFrame::Failed(WebSocketTransportError::new(
                             arkret_wire::ErrorCode::SchemaViolation,
                             "payload does not match the channel operation",
                         )),
                     );
-                    self.push_closed(&channel_id);
+                    self.push_closed(&channel_key);
                     return Dispatch::Continue;
                 }
                 return Dispatch::Close {
@@ -255,27 +255,27 @@ impl WebSocketChannelState {
         }
         match frame {
             WebSocketServerFrame::Data {
-                channel_id,
+                channel_key,
                 payload,
-            } => self.push(&channel_id, ChannelFrame::Data(payload)),
+            } => self.push(&channel_key, ChannelFrame::Data(payload)),
             WebSocketServerFrame::ChannelControl {
-                channel_id,
+                channel_key,
                 payload,
                 ..
             } => {
                 let terminal = payload.is_terminal();
-                self.push(&channel_id, ChannelFrame::Control(payload));
+                self.push(&channel_key, ChannelFrame::Control(payload));
                 if terminal {
-                    self.push_closed(&channel_id);
+                    self.push_closed(&channel_key);
                 }
             }
             WebSocketServerFrame::ChannelError {
-                channel_id, error, ..
+                channel_key, error, ..
             } => {
-                self.push(&channel_id, ChannelFrame::Failed(error));
-                self.push_closed(&channel_id);
+                self.push(&channel_key, ChannelFrame::Failed(error));
+                self.push_closed(&channel_key);
             }
-            WebSocketServerFrame::Closed { channel_id, .. } => self.push_closed(&channel_id),
+            WebSocketServerFrame::Closed { channel_key, .. } => self.push_closed(&channel_key),
             WebSocketServerFrame::ConnectionControl { payload, .. } => {
                 self.drain_reconnect_after_ms = Some(payload.reconnect_after_ms);
                 return Dispatch::Draining {
@@ -285,8 +285,8 @@ impl WebSocketChannelState {
             WebSocketServerFrame::ConnectionError { error, .. } => {
                 return Dispatch::Failed(error);
             }
-            WebSocketServerFrame::Ping { ping_id, .. } => {
-                let pong = WebSocketClientFrame::Pong { ping_id };
+            WebSocketServerFrame::Ping { ping_nonce, .. } => {
+                let pong = WebSocketClientFrame::Pong { ping_nonce };
                 let encoded = match encode_client(&pong, self.max_frame_bytes) {
                     Ok(encoded) => encoded,
                     Err(_) => {
@@ -320,7 +320,7 @@ impl WebSocketChannelState {
             None,
         )
         .decode_server_frame_for_channels(text.as_bytes(), |id| {
-            self.state.channel(id).map(|channel| channel.operation_id)
+            self.state.channel(id).map(|channel| channel.operation)
         })
         .map_err(|error| Error::Protocol(error.message))
     }
@@ -368,7 +368,7 @@ where
         }
         let challenge = read_server_frame(&mut socket, advertised_max_frame_bytes).await?;
         let WebSocketServerFrame::Challenge {
-            connection_id,
+            connection_nonce,
             nonce,
             ..
         } = &challenge
@@ -385,10 +385,10 @@ where
             base_url: base_url.to_owned(),
             session_grant: session_grant.clone(),
             nonce: nonce.clone(),
-            jti: fresh_jti(connection_id, nonce, 0),
+            jti: fresh_jti(connection_nonce, nonce, 0),
         };
         let authenticate = WebSocketClientFrame::Authenticate {
-            connection_id: connection_id.clone(),
+            connection_nonce: connection_nonce.clone(),
             session_grant,
             dpop_proof: connector.sign_auth_proof(&request).await?,
         };
@@ -546,10 +546,10 @@ fn encode_client(frame: &WebSocketClientFrame, max_frame_bytes: usize) -> Result
         .map_err(|error| Error::Protocol(format!("WebSocket frame is not UTF-8: {error}")))
 }
 
-fn fresh_jti(connection_id: &str, nonce: &str, sequence: u32) -> String {
+fn fresh_jti(connection_nonce: &str, nonce: &str, sequence: u32) -> String {
     arkret_canonical::canonical::sha256_base64url(
         format!(
-            "{}|{connection_id}|{nonce}|{sequence}",
+            "{}|{connection_nonce}|{nonce}|{sequence}",
             arkret_wire::WEBSOCKET_AUTH_REPLAY_CONTEXT
         )
         .as_bytes(),
@@ -568,7 +568,7 @@ mod tests {
     use super::*;
     use crate::websocket::socket::BoxSocketFuture;
 
-    const CONNECTION_ID: &str = "Y29ubmVjdGlvbi0wMTIzNDU2Nzg5YWJjZGVm";
+    const CONNECTION_NONCE: &str = "Y29ubmVjdGlvbi0wMTIzNDU2Nzg5YWJjZGVm";
     const NONCE: &str = "bm9uY2UtMDEyMzQ1Njc4OWFiY2RlZg";
     const REAUTH_NONCE: &str = "cmVhdXRoLTAxMjM0NTY3ODlhYmNkZWY";
     const BASE_URL: &str = "wss://server.example/_arkret/ws";
@@ -663,7 +663,7 @@ mod tests {
     fn challenge() -> String {
         serde_json::to_string(&json!({
             "kind": "challenge",
-            "connection_id": CONNECTION_ID,
+            "connection_nonce": CONNECTION_NONCE,
             "nonce": NONCE,
             "expires_at": "2026-09-19T12:00:05.000Z"
         }))
@@ -723,7 +723,7 @@ mod tests {
     async fn handshake_sends_authenticate_only_after_challenge() {
         let (connection, connector, record) = establish(Vec::new()).await;
         connection.shared().with_mut(|state| {
-            assert_eq!(state.connection_id(), CONNECTION_ID);
+            assert_eq!(state.connection_nonce(), CONNECTION_NONCE);
             assert_eq!(state.limits().max_frame_bytes, 65_536);
         });
         let sent = record.sent.with_mut(|sent| sent.clone());
@@ -731,7 +731,7 @@ mod tests {
         assert_eq!(
             arkret_canonical::from_canonical_json_str::<WebSocketClientFrame>(&sent[0]).unwrap(),
             WebSocketClientFrame::Authenticate {
-                connection_id: CONNECTION_ID.to_owned(),
+                connection_nonce: CONNECTION_NONCE.to_owned(),
                 session_grant: "ak.session.grant.fixture.websocket.v1".to_owned(),
                 dpop_proof: PROOF.to_owned(),
             }
@@ -745,11 +745,11 @@ mod tests {
     #[tokio::test]
     async fn data_and_control_frames_are_isolated_by_channel() {
         let account_data = WebSocketInbound::Text(
-            "{\"channel_id\":\"account-1\",\"kind\":\"data\",\"payload\":{\"cursor\":\"ak:cursor:YWNjountY3Vyc29yLTAwMDE\",\"kind\":\"delta\"}}"
+            "{\"channel_key\":\"account-1\",\"kind\":\"data\",\"payload\":{\"cursor\":\"ak:cursor:YWNjountY3Vyc29yLTAwMDE\",\"kind\":\"delta\"}}"
                 .to_owned(),
         );
         let signal_control = WebSocketInbound::Text(
-            "{\"channel_id\":\"signal-2\",\"kind\":\"control\",\"payload\":{\"kind\":\"heartbeat\"}}"
+            "{\"channel_key\":\"signal-2\",\"kind\":\"control\",\"payload\":{\"kind\":\"heartbeat\"}}"
                 .to_owned(),
         );
         let (mut connection, ..) = establish(vec![account_data, signal_control]).await;
@@ -795,7 +795,7 @@ mod tests {
     #[tokio::test]
     async fn ping_queues_pong_without_advancing_a_durable_cursor() {
         let ping = WebSocketInbound::Text(
-            "{\"kind\":\"ping\",\"ping_id\":\"cGluZy0wMTIzNDU2Nzg5YWJjZGVm\",\"sent_at\":\"2026-09-19T12:01:00.000Z\"}"
+            "{\"kind\":\"ping\",\"ping_nonce\":\"cGluZy0wMTIzNDU2Nzg5YWJjZGVm\",\"sent_at\":\"2026-09-19T12:01:00.000Z\"}"
                 .to_owned(),
         );
         let (mut connection, _, record) = establish(vec![ping]).await;
@@ -814,10 +814,10 @@ mod tests {
     #[tokio::test]
     async fn a_registered_payload_for_the_wrong_rail_closes_only_its_channel() {
         let wrong = WebSocketInbound::Text(
-            r#"{"channel_id":"signal-2","kind":"data","payload":{"cursor":"ak:cursor:YWNjountY3Vyc29yLTAwMDE","kind":"delta"}}"#.to_owned(),
+            r#"{"channel_key":"signal-2","kind":"data","payload":{"cursor":"ak:cursor:YWNjountY3Vyc29yLTAwMDE","kind":"delta"}}"#.to_owned(),
         );
         let good = WebSocketInbound::Text(
-            r#"{"channel_id":"account-1","kind":"data","payload":{"cursor":"ak:cursor:YWNjountY3Vyc29yLTAwMDE","kind":"delta"}}"#.to_owned(),
+            r#"{"channel_key":"account-1","kind":"data","payload":{"cursor":"ak:cursor:YWNjountY3Vyc29yLTAwMDE","kind":"delta"}}"#.to_owned(),
         );
         let (mut connection, _, record) = establish(vec![wrong, good]).await;
         let shared = connection.shared();

@@ -90,7 +90,7 @@ fn lease(state: IdentityCreationLeaseState) -> IdentityCreationLease {
         .has_reserved_identity()
         .then(|| ReservedIdentityCreation::from_anchor(webvh_anchor()).unwrap());
     IdentityCreationLease {
-        identity_creation_lease_id: "lease-fixture".to_owned(),
+        identity_creation_lease_handle: "lease-fixture".to_owned(),
         fence: 1,
         state,
         expires_at: arkret_canonical::Timestamp::now() + jiff::SignedDuration::from_mins(15),

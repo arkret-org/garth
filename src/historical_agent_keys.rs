@@ -96,7 +96,7 @@ pub async fn resolve_historical_agent_keys(
     let mut batches = pending_by_stream.into_iter().collect::<VecDeque<_>>();
     'batches: while let Some((stream_ref, mut pending)) = batches.pop_front() {
         let mut request = SignerKeysQueryRequestBody {
-            known_endpoint_bundle_ids: Vec::new(),
+            known_endpoint_bundle_refs: Vec::new(),
             request_id: arkret_wire::RequestId::new_v7_at(
                 clock.now().as_millisecond().max(0) as u64
             ),
@@ -154,7 +154,7 @@ pub async fn resolve_historical_agent_keys(
             let SignerKeyResolution::HistoricalResolved {
                 key,
                 accepted_at,
-                endpoint_bundle_id,
+                endpoint_bundle_ref,
                 ..
             } = result
             else {
@@ -166,7 +166,7 @@ pub async fn resolve_historical_agent_keys(
             let Some(bundle) = outcome
                 .endpoint_auth_bundles
                 .iter()
-                .find(|e| e.endpoint_bundle_id == endpoint_bundle_id)
+                .find(|e| e.endpoint_bundle_ref == endpoint_bundle_ref)
             else {
                 report
                     .errors
@@ -286,14 +286,14 @@ pub(crate) fn agent_fact_digest(
     };
     let SignerKeyResolution::HistoricalResolved {
         key,
-        endpoint_bundle_id,
+        endpoint_bundle_ref,
         ..
     } = resolution
     else {
         return None;
     };
     AgentRuntimeHistoricalSignerFact {
-        endpoint_bundle_id: endpoint_bundle_id.clone(),
+        endpoint_bundle_ref: endpoint_bundle_ref.clone(),
         kind: AgentRuntimeHistoricalSignerFactKind::AgentRuntime,
         event_ref: event.event_id.clone(),
         actor_id: event.actual_signer().clone(),
@@ -327,7 +327,7 @@ pub fn historical_key(
     let row = SignerKeyResolution::HistoricalResolved {
         selector: query_selector(selector),
         accepted_at: entry.accepted_at,
-        endpoint_bundle_id: bundle.endpoint_bundle_id.clone(),
+        endpoint_bundle_ref: bundle.endpoint_bundle_ref.clone(),
         key: arkret_models_identity::signer_key_operations::ResolvedSignerKey {
             public_key_base64url: entry.public_key_base64url.clone(),
             authorization_ref: entry.authorization_ref.clone(),

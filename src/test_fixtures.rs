@@ -104,9 +104,9 @@ pub fn personal_sidecar_create(
     .unwrap();
     let create = create.into_event();
     let fact = arkret_models_kernel::authority_commit::AccountDeviceHistoricalSignerFact {
-        endpoint_bundle_id: crate::test_fixtures::anchor()
+        endpoint_bundle_ref: crate::test_fixtures::anchor()
             .endpoint_auth_bundle
-            .endpoint_bundle_id
+            .endpoint_bundle_ref
             .clone(),
         event_id: create.event_id.clone(),
         actor: create.actor_id.clone(),
@@ -143,16 +143,8 @@ pub fn genesis_payload(seed: u8, realm: RealmId) -> Value {
             "MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519",
         )
         .unwrap(),
-        group_info_ref: arkret_wire::BlobRef::new(format!(
-            "ak:blob:{}",
-            arkret_canonical::sha256_digest([seed])
-        ))
-        .unwrap(),
-        ratchet_tree_ref: arkret_wire::BlobRef::new(format!(
-            "ak:blob:{}",
-            arkret_canonical::sha256_digest([seed.wrapping_add(1)])
-        ))
-        .unwrap(),
+        group_info_ref: arkret_wire::BlobRef::from_bytes(&[seed]),
+        ratchet_tree_ref: arkret_wire::BlobRef::from_bytes(&[seed.wrapping_add(1)]),
         creator_leaf_authority:
             arkret_models_kernel::events_payloads::mls::MlsGenesisCreatorLeafAuthority {
                 leaf_signature_key_base64url: Base64UrlString::new(

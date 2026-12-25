@@ -159,7 +159,7 @@ pub struct RegistrationCheckpointFacts {
     /// identity all match the account handoff this sign-in continues.
     pub continues_current_transaction: bool,
     /// The continued handoff still carries the exact identity-creation lease
-    /// id and fence frozen into the checkpoint, or the server already bound
+    /// handle and fence frozen into the checkpoint, or the server already bound
     /// the identity this checkpoint created.
     pub lease_matches: bool,
     /// The identity-creation lease window observed on the continued handoff
@@ -628,7 +628,7 @@ pub fn identity_creation_register_request(
             )?)?,
             initial_session_request_digest: initial_session.canonical_request_digest()?,
             genesis_unit_kinds: arkret_models_identity::PCR_GENESIS_UNIT_KINDS,
-            identity_creation_lease_id: lease.identity_creation_lease_id.clone(),
+            identity_creation_lease_handle: lease.identity_creation_lease_handle.clone(),
             lease_fence: lease.fence,
             dpop_jkt: context.dpop_jkt.clone(),
             audience_id: context.audience_id.clone(),
@@ -649,7 +649,7 @@ pub fn identity_creation_register_request(
         display_name,
         proof: None,
         identity_creation: Some(IdentityCreationRegistration {
-            identity_creation_lease_id: lease.identity_creation_lease_id.clone(),
+            identity_creation_lease_handle: lease.identity_creation_lease_handle.clone(),
             lease_fence: lease.fence,
             did: validated.did.clone(),
             principal_registration_anchor: principal_registration_anchor.clone(),
@@ -680,8 +680,8 @@ pub fn validate_identity_creation_outcome(
     if receipt.account_subject != registration.control_proof.account_subject
         || receipt.principal_id != request.principal_id
         || receipt.did != request.did
-        || receipt.identity_creation_lease_id.as_str()
-            != registration.identity_creation_lease_id.as_str()
+        || receipt.identity_creation_lease_handle.as_str()
+            != registration.identity_creation_lease_handle.as_str()
         || receipt.lease_fence != registration.lease_fence
         || receipt.registration_anchor_digest
             != registration.control_proof.registration_anchor_digest

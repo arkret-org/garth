@@ -116,7 +116,7 @@ pub async fn verified_directory_device(
         outcome
             .device_keys
             .iter()
-            .flat_map(|g| g.device_keys.values().map(|row| &row.endpoint_bundle_id)),
+            .flat_map(|g| g.device_keys.values().map(|row| &row.endpoint_bundle_ref)),
     )?;
     let [group] = outcome.device_keys.as_slice() else {
         return Err(rejected("expected one device directory account"));
@@ -163,7 +163,7 @@ pub async fn verified_directory_device(
     let entry = outcome
         .endpoint_auth_bundles
         .iter()
-        .find(|e| e.endpoint_bundle_id == row.endpoint_bundle_id)
+        .find(|e| e.endpoint_bundle_ref == row.endpoint_bundle_ref)
         .ok_or_else(|| rejected("device authorization bundle omitted"))?;
     let expected = expected_device(device, row, entry)?;
     modify(store, account, |state| {
@@ -184,7 +184,7 @@ pub async fn verified_directory_device(
         state.reconfirmations.remove(device);
         state
             .entries
-            .insert(entry.endpoint_bundle_id.to_string(), entry.clone());
+            .insert(entry.endpoint_bundle_ref.to_string(), entry.clone());
         Ok(entry.clone())
     })
     .await
@@ -208,11 +208,11 @@ pub fn historical_signer(
         }
     };
     let id = row
-        .endpoint_bundle_id()
+        .endpoint_bundle_ref()
         .ok_or_else(|| rejected("user signer lacks an endpoint address"))?;
     let entry = entries
         .iter()
-        .find(|e| &e.endpoint_bundle_id == id)
+        .find(|e| &e.endpoint_bundle_ref == id)
         .ok_or_else(|| rejected("historical endpoint authorization is missing"))?;
     let actor = row
         .selector()
@@ -360,8 +360,8 @@ fn retained_directory_row(
     }
     let entry = state
         .entries
-        .get(row.endpoint_bundle_id.as_str())
-        .filter(|e| e.endpoint_bundle_id == row.endpoint_bundle_id)
+        .get(row.endpoint_bundle_ref.as_str())
+        .filter(|e| e.endpoint_bundle_ref == row.endpoint_bundle_ref)
         .ok_or_else(|| rejected("missing retained device authorization"))?;
     let expected = expected_device(device, row, entry)?;
     let verifier =
@@ -403,7 +403,7 @@ pub async fn verify_recovery_policy_discovery(
     }
     let account = &bundle.account_id;
     let prefix = EndpointAuthBundleEntry {
-        endpoint_bundle_id: bundle.content_id()?,
+        endpoint_bundle_ref: bundle.content_ref()?,
         bundle: bundle.clone(),
     };
     modify(store, account, |state| {
@@ -416,7 +416,7 @@ pub async fn verify_recovery_policy_discovery(
         state.pins.advance_recovery_history(&prefix)?;
         state
             .entries
-            .insert(prefix.endpoint_bundle_id.to_string(), prefix.clone());
+            .insert(prefix.endpoint_bundle_ref.to_string(), prefix.clone());
         Ok(())
     })
     .await
@@ -454,7 +454,7 @@ pub async fn recovery_generation(
         ));
     }
     let prefix = EndpointAuthBundleEntry {
-        endpoint_bundle_id: bundle.content_id()?,
+        endpoint_bundle_ref: bundle.content_ref()?,
         bundle: bundle.clone(),
     };
     modify(store, account, |state| {
@@ -466,7 +466,7 @@ pub async fn recovery_generation(
         state.pins.advance_recovery_history(&prefix)?;
         state
             .entries
-            .insert(prefix.endpoint_bundle_id.to_string(), prefix.clone());
+            .insert(prefix.endpoint_bundle_ref.to_string(), prefix.clone());
         Ok(prior.clone())
     })
     .await
@@ -544,7 +544,7 @@ pub async fn verify_claim_endpoints(
         outcome
             .claims
             .iter()
-            .filter_map(|c| c.claim_attestation.endpoint_bundle_id.as_ref()),
+            .filter_map(|c| c.claim_attestation.endpoint_bundle_ref.as_ref()),
     )?;
     for claim in &outcome.claims {
         let proof = &claim.claim_attestation;
@@ -561,7 +561,7 @@ pub async fn verify_claim_endpoints(
             .map_err(rejected)?;
         if leaf.actor_id != proof.actor_id
             || leaf.leaf_signature_key != proof.leaf_signature_key_base64url
-            || leaf.endpoint_bundle_id != proof.endpoint_bundle_id
+            || leaf.endpoint_bundle_ref != proof.endpoint_bundle_ref
         {
             return Err(rejected("claimed MLS leaf differs from signed authority"));
         }
@@ -572,7 +572,7 @@ pub async fn verify_claim_endpoints(
             arkret_mls::verify_add_proposal_leaf_at(&proposal, now).map_err(rejected)?;
         }
         let Some(actor) = proof.actor_id.as_account_id() else {
-            if leaf.endpoint_bundle_id.is_some()
+            if leaf.endpoint_bundle_ref.is_some()
                 || !matches!(proof.endpoint, EndpointId::Device { .. })
             {
                 return Err(rejected("RealmDevice cannot claim user authority"));
@@ -582,7 +582,7 @@ pub async fn verify_claim_endpoints(
         let entry = outcome
             .endpoint_auth_bundles
             .iter()
-            .find(|e| Some(&e.endpoint_bundle_id) == proof.endpoint_bundle_id.as_ref())
+            .find(|e| Some(&e.endpoint_bundle_ref) == proof.endpoint_bundle_ref.as_ref())
             .ok_or_else(|| rejected("claimed leaf lacks endpoint evidence"))?;
         let owner = &entry.bundle.account_id;
         let expected = terminal_subject(entry)?;
@@ -625,7 +625,7 @@ pub async fn verify_claim_endpoints(
             }
             state
                 .entries
-                .insert(entry.endpoint_bundle_id.to_string(), entry.clone());
+                .insert(entry.endpoint_bundle_ref.to_string(), entry.clone());
             Ok(())
         })
         .await?;
@@ -648,8 +648,8 @@ fn prior_subject(
     }
     let entry = state
         .entries
-        .get(prior.endpoint_bundle_id.as_str())
-        .filter(|entry| entry.endpoint_bundle_id == prior.endpoint_bundle_id)
+        .get(prior.endpoint_bundle_ref.as_str())
+        .filter(|entry| entry.endpoint_bundle_ref == prior.endpoint_bundle_ref)
         .ok_or_else(|| rejected("previous device evidence unavailable"))?;
     let subject = expected_device(device, prior, entry)?;
     let cut = prior.device_projection.attested_at;
@@ -714,7 +714,7 @@ pub async fn pin_reconfirmation(
         .certificate
         .anchor_device_id;
     let entry = EndpointAuthBundleEntry {
-        endpoint_bundle_id: prefix.content_id()?,
+        endpoint_bundle_ref: prefix.content_ref()?,
         bundle: prefix.clone(),
     };
     modify(store, account, |state| {
@@ -742,7 +742,7 @@ pub async fn pin_reconfirmation(
         state.pins.advance(&entry)?;
         state
             .entries
-            .insert(entry.endpoint_bundle_id.to_string(), entry.clone());
+            .insert(entry.endpoint_bundle_ref.to_string(), entry.clone());
         state
             .reconfirmations
             .insert(device.clone(), candidate.clone());
@@ -775,7 +775,7 @@ pub async fn verify_registered_reconfirmation(
         return Err(rejected("reconfirmation issuer generation mismatch"));
     }
     let entry = EndpointAuthBundleEntry {
-        endpoint_bundle_id: prefix.content_id()?,
+        endpoint_bundle_ref: prefix.content_ref()?,
         bundle: prefix.clone(),
     };
     let verifier =
@@ -895,7 +895,7 @@ pub fn issue_recovery_generation(
             policy_updates: vec![],
         });
     let entry = EndpointAuthBundleEntry {
-        endpoint_bundle_id: bundle.content_id()?,
+        endpoint_bundle_ref: bundle.content_ref()?,
         bundle,
     };
     let pins = EndpointAuthPins::default();

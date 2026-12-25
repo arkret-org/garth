@@ -159,7 +159,7 @@ fn business_original(
     previous: Option<&CommittedEventFullView>,
 ) -> CommittedEventFullView {
     let fact = arkret_models_kernel::authority_commit::AccountDeviceHistoricalSignerFact {
-        endpoint_bundle_id: f.endpoint_auth_bundle.endpoint_bundle_id.clone(),
+        endpoint_bundle_ref: f.endpoint_auth_bundle.endpoint_bundle_ref.clone(),
         event_id: event.event_id.clone(),
         actor: event.actor_id.clone(),
         device_id: f.device_id.clone(),
@@ -497,7 +497,7 @@ async fn mnemonic_root_import_checks_original_signers_and_keeps_only_selected_hi
         )
         .unwrap();
         let mut extra = root.clone();
-        extra.secret_id = "extra_root".into();
+        extra.secret_key = "extra_root".into();
         extra.root_context.epoch += 1;
         extra.root_ref = arkret_crypto::content_history::content_root_ref(
             &extra.root_base64url,
@@ -529,7 +529,7 @@ async fn mnemonic_root_import_checks_original_signers_and_keeps_only_selected_hi
                 key_ref: None,
                 item_kind: SecretStorageItemKind::ContentEpochRoot,
                 capture_segment: None,
-                secret_id: Some(entry.secret_id.clone()),
+                secret_key: Some(entry.secret_key.clone()),
                 root_context: Some(entry.root_context.clone()),
                 root_ref: Some(entry.root_ref.clone().try_into().unwrap()),
             })

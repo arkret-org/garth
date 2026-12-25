@@ -323,7 +323,7 @@ pub(super) fn verify_original_signer(
             }
             SignerKeyQuerySelector::HistoricalEvent { .. } => {
                 let SignerKeyResolution::HistoricalResolved {
-                    endpoint_bundle_id,
+                    endpoint_bundle_ref,
                     key,
                     accepted_at,
                     ..
@@ -377,7 +377,7 @@ pub(super) fn verify_original_signer(
                     )
                 }) {
                     let fact = AccountDeviceHistoricalSignerFact {
-                        endpoint_bundle_id: endpoint_bundle_id.clone(),
+                        endpoint_bundle_ref: endpoint_bundle_ref.clone(),
                         event_id: event.event_id.clone(),
                         actor: event.actual_signer().clone(),
                         device_id: human.device_id.clone(),
@@ -434,7 +434,7 @@ pub(super) fn historical_signer_request(
 ) -> Result<SignerKeysQueryRequestBody> {
     let recipient = client.recipient_actor()?;
     Ok(SignerKeysQueryRequestBody {
-        known_endpoint_bundle_ids: Vec::new(),
+        known_endpoint_bundle_refs: Vec::new(),
         request_id: request_id(),
         stream_ref,
         recipient_account_id: recipient.as_account_id().cloned(),
@@ -448,12 +448,12 @@ pub(super) fn historical_pins(
     resolution: &SignerKeyResolution,
     entries: &[arkret_wire::EndpointAuthBundleEntry],
 ) -> Result<arkret_wire::EndpointAuthPins> {
-    let Some(id) = resolution.endpoint_bundle_id() else {
+    let Some(id) = resolution.endpoint_bundle_ref() else {
         return Ok(arkret_wire::EndpointAuthPins::default());
     };
     let entry = entries
         .iter()
-        .find(|entry| &entry.endpoint_bundle_id == id)
+        .find(|entry| &entry.endpoint_bundle_ref == id)
         .ok_or_else(|| protocol("historical endpoint authorization is missing"))?;
     client.retained_pins(&entry.bundle.account_id)
 }
@@ -510,7 +510,7 @@ pub async fn verify_pairing_original(
         return Err(protocol("pairing GET differs from accepted PCR original"));
     }
     let request = SignerKeysQueryRequestBody {
-        known_endpoint_bundle_ids: Vec::new(),
+        known_endpoint_bundle_refs: Vec::new(),
         request_id: request_id(),
         stream_ref: stream,
         recipient_account_id: Some(account.clone()),

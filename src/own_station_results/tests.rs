@@ -542,7 +542,7 @@ pub(crate) fn observed_client_for_account(
                             SignerKeyResolution::Unavailable { selector }
                         } else {
                             SignerKeyResolution::HistoricalResolved {
-                                endpoint_bundle_id: bundle.endpoint_bundle_id.clone(),
+                                endpoint_bundle_ref: bundle.endpoint_bundle_ref.clone(),
                                 selector,
                                 key,
                                 accepted_at: if body
@@ -766,9 +766,9 @@ async fn own_station_full_producer_actual_signature_and_exact_historical_query()
         governance_generation: 0,
     };
     let original_fact = arkret_models_kernel::authority_commit::AccountDeviceHistoricalSignerFact {
-        endpoint_bundle_id: crate::test_fixtures::anchor()
+        endpoint_bundle_ref: crate::test_fixtures::anchor()
             .endpoint_auth_bundle
-            .endpoint_bundle_id
+            .endpoint_bundle_ref
             .clone(),
         event_id: event.event_id.clone(),
         actor: event.actual_signer().clone(),
@@ -1083,9 +1083,9 @@ async fn collaboration_genesis_uses_exact_get_and_historical_signature() {
         0,
     );
     let fact = AccountDeviceHistoricalSignerFact {
-        endpoint_bundle_id: crate::test_fixtures::anchor()
+        endpoint_bundle_ref: crate::test_fixtures::anchor()
             .endpoint_auth_bundle
-            .endpoint_bundle_id
+            .endpoint_bundle_ref
             .clone(),
         event_id: event.event_id.clone(),
         actor: event.actor_id.clone(),
@@ -1184,9 +1184,9 @@ async fn assert_batched_page_signers(
     let resolution =
         |event: &arkret_wire::Event, commit: &arkret_wire::StreamCommit, accepted_at| {
             SignerKeyResolution::HistoricalResolved {
-                endpoint_bundle_id: crate::test_fixtures::anchor()
+                endpoint_bundle_ref: crate::test_fixtures::anchor()
                     .endpoint_auth_bundle
-                    .endpoint_bundle_id
+                    .endpoint_bundle_ref
                     .clone(),
                 selector: SignerKeyQuerySelector::HistoricalEvent {
                     sender: HistoricalSignerKeyQuerySender::AccountDevice {
@@ -1843,7 +1843,7 @@ async fn verify_realm_device_history(ghost: bool) {
         event.applet_id = Some(applet_id.clone());
         event.authorization_ref =
             Some(arkret_wire::GrantId::from_event_id(&public(3).event_id).into());
-        if ghost {event.external_ref=Some(serde_json::from_value(serde_json::json!({"protocol":"matrix","instance_id":"bridge.example","location_id":"room"})).unwrap());
+        if ghost {event.external_ref=Some(serde_json::from_value(serde_json::json!({"protocol":"matrix","external_instance_id":"bridge.example","external_location_id":"room"})).unwrap());
         assert_eq!(event.ghost_gateway(), Some(&gateway));}
         (
             Some(arkret_wire::AppletAdmission {
@@ -1865,7 +1865,7 @@ async fn verify_realm_device_history(ghost: bool) {
                 ghost_create_commit_ref: control(75),
                 ghost_status_commit_ref: control(76),
                 protocol: "matrix".into(),
-                instance_id: "bridge.example".into(),
+                external_instance_id: "bridge.example".into(),
             }),
         )
     };
@@ -1931,7 +1931,7 @@ async fn verify_realm_device_history(ghost: bool) {
         let mut admission = fact.applet_admission.clone();
         match refusal {
             "missing_binding" => binding = None,
-            "wrong_instance" => binding.as_mut().unwrap().instance_id = "other.example".into(),
+            "wrong_instance" => binding.as_mut().unwrap().external_instance_id = "other.example".into(),
             "ambiguous_gateway" => admission.as_mut().unwrap().unique_scope_gateway = false,
             "wrong_grant" => admission.as_mut().unwrap().child_grant_commit_ref = None,
             _ => {}
@@ -2261,8 +2261,8 @@ fn native_controller_profile_fixture(
     arkret_models_identity::ResolvedSignerKey,
 ) {
     use arkret_signatures::{Ed25519DetachedJwsSigner, SignEventOptions, sign_event};
-    let (mut event, _, historical) = native_self_genesis_fixture(controller);
-    let avatar = format!("ak:blob:sha256:{}", "ab".repeat(32));
+    let (mut event, genesis_commit, historical) = native_self_genesis_fixture(controller);
+    let avatar = "ak:blob:Aaurq6urq6urq6urq6urq6urq6urq6urq6urq6urq6ur".to_owned();
     event.payload = serde_json::from_value(match kind {
         arkret_wire::EventKind::ActorProfileCreate => serde_json::to_value(
             arkret_models_kernel::events_payloads::actor_profile::ActorProfileCreatePayload {
@@ -2296,6 +2296,7 @@ fn native_controller_profile_fixture(
                 arkret_models_kernel::events_payloads::actor_profile::ActorProfileUpdatePayload,
             >(serde_json::json!({
                 "actor_profile_id": arkret_wire::ActorProfileId::from_event_id(&event.event_id),
+                "expected_commit_id": genesis_commit.commit_id,
                 "patch": {"avatar_blob_ref": avatar}
             }))
             .unwrap(),

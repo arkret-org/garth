@@ -164,7 +164,7 @@ fn floor_product_fixture() -> FloorProductFixture {
         arkret_wire::PolicyId::new("ak:policy:0196419b-0000-7000-8000-000000000001").unwrap();
     let policy = json!({
         "schema":"ak.schema.policy.v1", "id":policy_id, "realm_id":realm,
-        "policy_kind":"agent", "rules":[{"kind":"agent", "rule_id":"owned_join", "effect":"allow", "agent_target":{"kind":"all"}, "agent_operations":["join"]}],
+        "policy_kind":"agent", "rules":[{"kind":"agent", "rule_key":"owned_join", "effect":"allow", "agent_target":{"kind":"all"}, "agent_operations":["join"]}],
         "default_effect":"deny", "created_by":actor, "created_at":"2026-09-16T00:00:00.000Z"
     });
     let rows = vec![

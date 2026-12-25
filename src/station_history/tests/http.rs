@@ -63,7 +63,10 @@ fn bootstrap(account: &AccountId) -> OrdinaryRealmBootstrapUnitSubmission {
     for (kind, payload) in [
         (
             EventKind::RealmProfile,
-            json!(RealmProfile::new("New Realm").unwrap()),
+            json!({
+                "expected_commit_id": null,
+                "profile": RealmProfile::new("New Realm").unwrap(),
+            }),
         ),
         (
             EventKind::RealmSettingsUpdate,

@@ -48,7 +48,7 @@ pub struct PendingSidecarSubmission {
     pub sidecar_id: arkret_wire::RealmId,
     pub source_strand_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub exchange_id: Option<String>,
+    pub exchange_handle: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub request_context: Option<SidecarExchangeRequestContext>,
     /// Message id of the latest submit attempt (used to recognise the
@@ -127,7 +127,7 @@ impl PendingSidecarSubmission {
                 "Private access changed. Review the previous request and start a new draft.",
             ));
         }
-        match (&self.exchange_id, &self.request_context) {
+        match (&self.exchange_handle, &self.request_context) {
             (None, None)
                 if agents.is_empty() && solo_note_main(view, owner)?.as_str() == strand => {}
             (Some(id), Some(context))
@@ -172,12 +172,12 @@ pub fn request_context(
 }
 
 pub fn request_binding(
-    exchange_id: String,
+    exchange_handle: String,
     context: SidecarExchangeRequestContext,
 ) -> Result<SidecarEventExchangeBinding> {
     let binding = SidecarEventExchangeBinding {
         schema: SchemaId::SIDECAR_EVENT_EXCHANGE_BINDING_V1.to_owned(),
-        exchange_id,
+        exchange_handle,
         role: SidecarExchangeRole::Request,
         request_event_id: None,
         completes_exchange: None,

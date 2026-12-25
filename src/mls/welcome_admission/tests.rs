@@ -137,16 +137,8 @@ fn accepted_commit_in(realm: RealmId, added: &[u8]) -> Event {
         0,
         &envelope,
         binding,
-        arkret_wire::BlobRef::new(format!(
-            "ak:blob:{}",
-            arkret_canonical::sha256_digest(b"welcome parser GroupInfo reference")
-        ))
-        .unwrap(),
-        arkret_wire::BlobRef::new(format!(
-            "ak:blob:{}",
-            arkret_canonical::sha256_digest(b"welcome parser ratchet tree reference")
-        ))
-        .unwrap(),
+        arkret_wire::BlobRef::from_bytes(b"welcome parser GroupInfo reference"),
+        arkret_wire::BlobRef::from_bytes(b"welcome parser ratchet tree reference"),
     )
     .unwrap();
     let mut event = crate::test_fixtures::event(
@@ -162,10 +154,10 @@ fn accepted_commit_in(realm: RealmId, added: &[u8]) -> Event {
 fn claim_record() -> KeyPackageClaimRecord {
     KeyPackageClaimRecord {
         claim_attestation: arkret_wire::KeyPackageClaimAttestation {
-            endpoint_bundle_id: Some(
+            endpoint_bundle_ref: Some(
                 crate::test_fixtures::anchor()
                     .endpoint_auth_bundle
-                    .endpoint_bundle_id
+                    .endpoint_bundle_ref
                     .clone(),
             ),
             leaf_allocation_digest: None,
@@ -254,7 +246,7 @@ fn bind_test_attestation(outcome: &mut KeyPackagesClaimResponseBody) {
         attestation.actor_id = record.actor_id.clone();
         attestation.claim_authority_ref = receipt.claim_authority_ref.clone();
         if matches!(attestation.actor_id, ActorId::Realm { .. }) {
-            attestation.endpoint_bundle_id = None;
+            attestation.endpoint_bundle_ref = None;
         }
     }
     receipt.claims_digest =
