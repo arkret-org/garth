@@ -98,7 +98,8 @@ fn bind_to_snapshot(
         ));
     }
     let effective = match outcome {
-        ExactCurrentStateReadResponseBody::MemberCleanupBasis { .. } => {
+        ExactCurrentStateReadResponseBody::MemberCleanupBasis { .. }
+        | ExactCurrentStateReadResponseBody::AppletPublicBotSurface { .. } => {
             return Err(crate::Error::Protocol(
                 "Expected an Agent interaction read".into(),
             ));

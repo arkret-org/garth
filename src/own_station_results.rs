@@ -739,7 +739,8 @@ pub async fn read_agent_interaction_at_cut(
     consume_bound_snapshot(&after, &stream)?;
     let after_value = after.value()?;
     let (generation, result_head) = match result.value()? {
-        ExactCurrentStateReadResponseBody::MemberCleanupBasis { .. } => {
+        ExactCurrentStateReadResponseBody::MemberCleanupBasis { .. }
+        | ExactCurrentStateReadResponseBody::AppletPublicBotSurface { .. } => {
             return Err(crate::Error::Protocol(
                 "Expected an Agent interaction read".into(),
             ));

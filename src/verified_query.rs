@@ -298,6 +298,11 @@ pub async fn read_verified_exact_state_at_cut(
             effective_stream_head,
             governance_generation,
             ..
+        }
+        | ExactCurrentStateReadResponseBody::AppletPublicBotSurface {
+            effective_stream_head,
+            governance_generation,
+            ..
         } => (effective_stream_head.clone(), *governance_generation),
     };
     if before.session() != after.session() {

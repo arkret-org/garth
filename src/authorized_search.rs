@@ -7,16 +7,24 @@
 //! [`SearchProfileRef::AuthorizedPlaintext`] over [`SearchDataClass::Plaintext`].
 //! All other Realms fail closed to [`SearchRouteDecision::LocalEncryptedIndexOnly`].
 
+use std::collections::BTreeSet;
 use std::future::Future;
 use std::pin::Pin;
 
+use arkret_canonical::Timestamp;
 use arkret_models_collaboration::objects::productivity::{
     SearchDataClass, SearchPolicy, SearchProfileRef,
 };
 use arkret_models_collaboration::objects::queries::{
-    SearchMatchView, SearchRequestBody, SearchResponseBody,
+    SearchMatchView, SearchObjectKind, SearchRequestBody, SearchResponseBody,
 };
-use arkret_wire::{RealmId, ScopeRef, ServiceOperationId, SpaceId, StrandId, StreamRef};
+use arkret_models_kernel::governance::plaintext_visibility::{
+    PlaintextVisibleService, PlaintextVisibleServiceKind,
+};
+use arkret_wire::{
+    DidCoreId, PlaintextDataClassKind, RealmId, ScopeRef, ServiceOperationId, SpaceId, StrandId,
+    StreamRef,
+};
 use thiserror::Error;
 
 use crate::{Error, MaybeSendSync};
@@ -52,6 +60,82 @@ pub struct SearchRoutingContext {
 }
 
 impl SearchRoutingContext {
+    /// Build a routing context for a non-MLS plaintext Collaboration Realm.
+    pub fn for_non_mls_realm(
+        realm_id: RealmId,
+        server_advertises_full_text_index: bool,
+        search_policy: Option<SearchPolicy>,
+    ) -> Self {
+        Self {
+            realm_id,
+            plaintext_visible_to_server: true,
+            server_advertises_full_text_index,
+            search_policy,
+        }
+    }
+
+    /// Build a routing context for an active-MLS encrypted Realm by checking
+    /// that `allowed_service_ids` contains `station_service_id` and a single
+    /// unexpired `station` entry in `plaintext_visible_services` covers
+    /// `full_text_index` and all queried content classes without cross-entry splicing.
+    pub fn for_active_mls_realm(
+        realm_id: RealmId,
+        station_service_id: &DidCoreId,
+        server_advertises_full_text_index: bool,
+        search_policy: Option<SearchPolicy>,
+        plaintext_visible_services: &[PlaintextVisibleService],
+        object_kinds: Option<&[SearchObjectKind]>,
+        at: Timestamp,
+    ) -> (Self, bool) {
+        let (want_space, want_strand, want_message) = match object_kinds {
+            None | Some([]) => (true, true, true),
+            Some(kinds) => (
+                kinds.contains(&SearchObjectKind::Space),
+                kinds.contains(&SearchObjectKind::Strand),
+                kinds.contains(&SearchObjectKind::Message),
+            ),
+        };
+        let service_allowed = search_policy
+            .as_ref()
+            .is_some_and(|p| p.allowed_service_ids.contains(station_service_id));
+        let qualifying: Vec<&PlaintextVisibleService> = plaintext_visible_services
+            .iter()
+            .filter(|entry| {
+                entry.service_id == *station_service_id
+                    && entry.service_kind == PlaintextVisibleServiceKind::Station
+                    && entry.expires_at.is_none_or(|exp| exp > at)
+                    && entry
+                        .data_classes
+                        .contains(&PlaintextDataClassKind::FullTextIndex)
+                    && (!want_message
+                        || entry
+                            .data_classes
+                            .contains(&PlaintextDataClassKind::MessageContent))
+                    && (!(want_space || want_strand)
+                        || entry
+                            .data_classes
+                            .contains(&PlaintextDataClassKind::StrandContent))
+            })
+            .collect();
+        let policy_allows_snippet = search_policy
+            .as_ref()
+            .is_some_and(|p| p.data_classes.contains(&SearchDataClass::SearchSnippet));
+        let snippet_authorized = service_allowed
+            && policy_allows_snippet
+            && qualifying.iter().any(|entry| {
+                entry
+                    .data_classes
+                    .contains(&PlaintextDataClassKind::SearchSnippet)
+            });
+        let ctx = Self {
+            realm_id,
+            plaintext_visible_to_server: service_allowed && !qualifying.is_empty(),
+            server_advertises_full_text_index,
+            search_policy,
+        };
+        (ctx, snippet_authorized)
+    }
+
     /// Decide whether a query for this Realm may use server-side full-text search.
     pub fn decide_route(&self) -> SearchRouteDecision {
         decide_search_route(self)
@@ -60,6 +144,13 @@ impl SearchRoutingContext {
     /// Convenience predicate returning `true` only when server search is permitted.
     pub fn allows_server_search(&self) -> bool {
         self.decide_route() == SearchRouteDecision::AuthorizedServerSearch
+    }
+
+    /// Return whether `search_policy.data_classes` explicitly authorizes `search_snippet`.
+    pub fn policy_allows_snippet(&self) -> bool {
+        self.search_policy
+            .as_ref()
+            .is_some_and(|p| p.data_classes.contains(&SearchDataClass::SearchSnippet))
     }
 }
 
@@ -103,27 +194,44 @@ pub fn authorized_search_path(realm_id: &RealmId) -> String {
 
 /// Fail-closed search routing policy decision.
 ///
-/// Server search is permitted only when the Realm grants server plaintext
-/// visibility, the Station advertises [`AUTHORIZED_SEARCH_CAPABILITY`], and any
-/// present [`SearchPolicy`] validates and explicitly enables
-/// [`SearchProfileRef::AuthorizedPlaintext`] with [`SearchDataClass::Plaintext`].
+/// Server search is permitted only when the Realm has authorized server plaintext
+/// visibility (implicit for non-MLS Collaboration Realms, or proven via a single
+/// unexpired `plaintext_visible_services` entry for active-MLS Realms), the
+/// Station advertises [`AUTHORIZED_SEARCH_CAPABILITY`], and [`SearchPolicy`]
+/// validates and explicitly enables [`SearchProfileRef::AuthorizedPlaintext`].
 pub fn decide_search_route(context: &SearchRoutingContext) -> SearchRouteDecision {
     if !context.plaintext_visible_to_server || !context.server_advertises_full_text_index {
         return SearchRouteDecision::LocalEncryptedIndexOnly;
     }
-    if let Some(policy) = &context.search_policy {
-        if policy.validate().is_err() {
-            return SearchRouteDecision::LocalEncryptedIndexOnly;
-        }
-        let allows_profile = policy
+    let Some(policy) = &context.search_policy else {
+        return SearchRouteDecision::LocalEncryptedIndexOnly;
+    };
+    if policy.validate().is_err()
+        || !policy
             .enabled_profile_refs
-            .contains(&SearchProfileRef::AuthorizedPlaintext);
-        let allows_plaintext = policy.data_classes.contains(&SearchDataClass::Plaintext);
-        if !allows_profile || !allows_plaintext {
-            return SearchRouteDecision::LocalEncryptedIndexOnly;
-        }
+            .contains(&SearchProfileRef::AuthorizedPlaintext)
+    {
+        return SearchRouteDecision::LocalEncryptedIndexOnly;
     }
     SearchRouteDecision::AuthorizedServerSearch
+}
+
+/// Strip unauthorized snippets and drop locally known redacted targets so
+/// revoking `search_snippet` or redacting an object immediately suppresses display.
+pub fn sanitize_search_response_for_disclosure(
+    response: &mut SearchResponseBody,
+    snippet_authorized: bool,
+    redacted_targets: &BTreeSet<String>,
+) {
+    response.matches.retain(|entry| {
+        !redacted_targets.contains(&entry.object_ref)
+            && !redacted_targets.contains(entry.event_id.as_str())
+    });
+    if !snippet_authorized {
+        for entry in &mut response.matches {
+            entry.snippet = None;
+        }
+    }
 }
 
 /// Check that a single search match is anchored to `expected_realm_id` and any
@@ -339,22 +447,102 @@ mod tests {
             SearchRouteDecision::LocalEncryptedIndexOnly
         );
 
-        let authorized = SearchRoutingContext {
-            realm_id: realm,
-            plaintext_visible_to_server: true,
-            server_advertises_full_text_index: true,
-            search_policy: Some(SearchPolicy {
+        let authorized = SearchRoutingContext::for_non_mls_realm(
+            realm.clone(),
+            true,
+            Some(SearchPolicy {
                 enabled_profile_refs: vec![SearchProfileRef::AuthorizedPlaintext],
                 allowed_service_ids: Vec::new(),
-                data_classes: vec![SearchDataClass::Plaintext],
+                data_classes: Vec::new(),
                 index_retention_ms: None,
                 revocation_behavior: Some(SearchRevocationBehavior::FailClosed),
             }),
-        };
+        );
         assert_eq!(
             decide_search_route(&authorized),
             SearchRouteDecision::AuthorizedServerSearch
         );
+        assert!(!authorized.policy_allows_snippet());
+
+        let station = DidCoreId::new("ak:did_core:web:station.example").unwrap();
+        let now = Timestamp::from_millisecond(1_790_000_000_000).unwrap();
+        let split_pvs = vec![
+            PlaintextVisibleService {
+                service_id: station.clone(),
+                service_kind: PlaintextVisibleServiceKind::Station,
+                purposes: vec!["full_text_index".to_owned(), "search_snippet".to_owned()],
+                data_classes: vec![
+                    PlaintextDataClassKind::FullTextIndex,
+                    PlaintextDataClassKind::MessageContent,
+                ],
+                visibility: arkret_models_kernel::governance::plaintext_visibility::PlaintextServiceVisibility::PrivatePlaintext,
+                expires_at: None,
+            },
+            PlaintextVisibleService {
+                service_id: station.clone(),
+                service_kind: PlaintextVisibleServiceKind::Station,
+                purposes: vec!["full_text_index".to_owned()],
+                data_classes: vec![
+                    PlaintextDataClassKind::StrandContent,
+                    PlaintextDataClassKind::SearchSnippet,
+                ],
+                visibility: arkret_models_kernel::governance::plaintext_visibility::PlaintextServiceVisibility::PrivatePlaintext,
+                expires_at: None,
+            },
+        ];
+        let mls_policy = Some(SearchPolicy {
+            enabled_profile_refs: vec![SearchProfileRef::AuthorizedPlaintext],
+            allowed_service_ids: vec![station.clone()],
+            data_classes: vec![SearchDataClass::SearchSnippet],
+            index_retention_ms: None,
+            revocation_behavior: Some(SearchRevocationBehavior::FailClosed),
+        });
+        let (split_ctx, split_snippet) = SearchRoutingContext::for_active_mls_realm(
+            realm.clone(),
+            &station,
+            true,
+            mls_policy.clone(),
+            &split_pvs,
+            None,
+            now,
+        );
+        assert_eq!(
+            split_ctx.decide_route(),
+            SearchRouteDecision::LocalEncryptedIndexOnly
+        );
+        assert!(!split_snippet);
+
+        let (msg_ctx, msg_snippet) = SearchRoutingContext::for_active_mls_realm(
+            realm.clone(),
+            &station,
+            true,
+            mls_policy,
+            &split_pvs,
+            Some(&[SearchObjectKind::Message]),
+            now,
+        );
+        assert_eq!(
+            msg_ctx.decide_route(),
+            SearchRouteDecision::AuthorizedServerSearch
+        );
+        assert!(
+            !msg_snippet,
+            "search_snippet from a second non-qualifying entry must never be spliced"
+        );
+
+        let mut resp = SearchResponseBody {
+            matches: vec![
+                sample_match(&realm, sample_space_id(10).to_string()),
+                sample_match(&realm, sample_space_id(11).to_string()),
+            ],
+            next_cursor: None,
+            has_more: false,
+        };
+        let mut redacted = BTreeSet::new();
+        redacted.insert(sample_space_id(10).to_string());
+        sanitize_search_response_for_disclosure(&mut resp, false, &redacted);
+        assert_eq!(resp.matches.len(), 1);
+        assert_eq!(resp.matches[0].snippet, None);
     }
 
     #[test]
