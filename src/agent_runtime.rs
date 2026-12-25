@@ -13,7 +13,7 @@ use arkret_signatures::endpoint_auth::candidate::{
 };
 use arkret_wire::{
     AccountId, ActorId, AgentRuntimeKeyClaim, AuditReasonText, DidUrl, EndpointCapabilityCert,
-    EndpointSubject, Hash, NonEmptyString, ScopeRef,
+    EndpointSubject, EventKind, Hash, NonEmptyString, ScopeRef, StreamCommitId, StreamRef,
 };
 
 use crate::{Error, Result};
@@ -104,17 +104,56 @@ pub async fn prepare_lifecycle_change(
     clock: &impl crate::HostClock,
 ) -> Result<(EventIntent, AgentLifecycleState)> {
     let (state, lifecycle) = refresh_reviewed_control(http, reviewed).await?;
+    let expected_commit_id = current_agent_status_commit_id(http, &state, lifecycle).await?;
     lifecycle_intent(
         &state,
         lifecycle,
+        expected_commit_id,
         action,
         arkret_canonical::normalize_timestamp_canonical(clock.now()),
     )
 }
 
+async fn current_agent_status_commit_id(
+    http: &arkret_http_client::Client,
+    state: &KeyState,
+    expected_lifecycle: AgentLifecycleState,
+) -> Result<StreamCommitId> {
+    let scanned = http
+        .scan_commit_stream_to_head(
+            StreamRef::Realm {
+                realm_id: state.principal_control_realm_id.clone(),
+            },
+            None,
+            100,
+        )
+        .await?;
+    let (commit_id, committed_lifecycle) = scanned
+        .committed_events
+        .iter()
+        .rev()
+        .find_map(|row| {
+            let status = match &row.reducer_input()?.kind {
+                EventKind::RealmCreate | EventKind::AgentResume => AgentLifecycleState::Active,
+                EventKind::AgentPause => AgentLifecycleState::Paused,
+                EventKind::AgentDeactivate => AgentLifecycleState::Deactivated,
+                _ => return None,
+            };
+            Some((row.commit().commit_id.clone(), status))
+        })
+        .ok_or_else(|| rejected("Missing Agent PCR status commit"))?;
+    if committed_lifecycle != expected_lifecycle {
+        return Err(rejected(
+            "Agent lifecycle changed. Refresh and review the current status.",
+        ));
+    }
+    Ok(commit_id)
+}
+
 fn lifecycle_intent(
     state: &KeyState,
     lifecycle: AgentLifecycleState,
+    expected_commit_id: StreamCommitId,
     action: LifecycleAction,
     now: Timestamp,
 ) -> Result<(EventIntent, AgentLifecycleState)> {
@@ -132,13 +171,21 @@ fn lifecycle_intent(
                 controller,
                 scope,
                 genesis,
+                expected_commit_id,
                 Some(AuditReasonText::new("controller_paused").map_err(rejected)?),
                 now,
             ),
             Paused,
         ),
         (Paused, LifecycleAction::Resume) => (
-            arkret_event_draft::build_agent_resume_intent(agent, controller, scope, genesis, now),
+            arkret_event_draft::build_agent_resume_intent(
+                agent,
+                controller,
+                scope,
+                genesis,
+                expected_commit_id,
+                now,
+            ),
             Active,
         ),
         (Active | Paused, LifecycleAction::Deactivate(expected)) if expected == lifecycle => (
@@ -147,6 +194,7 @@ fn lifecycle_intent(
                 controller,
                 scope,
                 genesis,
+                expected_commit_id,
                 lifecycle,
                 Some(AuditReasonText::new("controller_deactivated").map_err(rejected)?),
                 now,

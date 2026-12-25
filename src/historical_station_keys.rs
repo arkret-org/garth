@@ -291,7 +291,7 @@ mod tests {
     use arkret_signatures::webvh::{
         ServiceInceptionInput, prepare_service_inception_with_did_key_seed,
     };
-    use arkret_wire::{Base64UrlString, DetachedSignatureContext, Did, DidUrl, Hash};
+    use arkret_wire::{Base64UrlString, DetachedSignatureContext, Did, DidUrl};
     use jiff::SignedDuration;
     use rand_chacha::ChaCha20Rng;
     use rand_core::SeedableRng as _;

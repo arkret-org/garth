@@ -8,7 +8,7 @@ use arkret_models_collaboration::sync_frames::account_sync::{
 use arkret_models_collaboration::sync_frames::current_states::AccountCurrentCoverage;
 use arkret_wire::{
     CommittedEventFullView, CommittedEventWithheldView, EventDisclosure, EventDisclosureStatus,
-    EventId, RealmId, ScopeRef, StrandId, StreamCommitId,
+    EventId, RealmId, ScopeRef, StrandId,
 };
 use serde_json::json;
 

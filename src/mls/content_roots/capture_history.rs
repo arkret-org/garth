@@ -2,7 +2,8 @@
 use arkret_canonical::Timestamp;
 use arkret_event_draft::EventPayloadExt;
 use arkret_models_collaboration::events_payloads::call::{
-    CallRecordingState, CallTranscriptState, CaptureOrigin, CaptureProducer,
+    CallRecordingState, CallRecordingTransitionFrom, CallTranscriptState,
+    CallTranscriptTransitionFrom, CaptureOrigin, CaptureProducer,
 };
 use arkret_models_crypto::{CallCaptureSegmentCoordinates, RecordingCaptureKind};
 use arkret_signatures::PublicKeyMaterial;
@@ -119,9 +120,9 @@ impl ContentRootVault<'_> {
                     .as_ref()
                     .and_then(|m| m.artifact.as_ref())
                     .ok_or_else(invalid)?;
-                if end.from != CallRecordingState::Recording
+                if end.from != CallRecordingTransitionFrom::Recording
                     || end.to != CallRecordingState::Stopped
-                    || result.from != CallRecordingState::Stopped
+                    || result.from != CallRecordingTransitionFrom::Stopped
                     || result.to != CallRecordingState::Ready
                     || end.recording_id != coords.recording_id
                     || result.recording_id != coords.recording_id
@@ -153,9 +154,9 @@ impl ContentRootVault<'_> {
                     .as_ref()
                     .and_then(|m| m.artifact.as_ref())
                     .ok_or_else(invalid)?;
-                if end.from != CallTranscriptState::Transcribing
+                if end.from != CallTranscriptTransitionFrom::Transcribing
                     || end.to != CallTranscriptState::Stopped
-                    || result.from != CallTranscriptState::Stopped
+                    || result.from != CallTranscriptTransitionFrom::Stopped
                     || result.to != CallTranscriptState::Ready
                     || end.recording_id != coords.recording_id
                     || result.recording_id != coords.recording_id

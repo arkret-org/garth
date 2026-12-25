@@ -645,13 +645,7 @@ async fn mnemonic_root_import_checks_original_signers_and_keeps_only_selected_hi
             created_at: envelope.created_at,
             updated_at: None,
             expires_at: envelope.expires_at,
-            retention: envelope.retention.as_ref().map(|value| {
-                serde_json::to_value(value)
-                    .unwrap()
-                    .as_object()
-                    .unwrap()
-                    .clone()
-            }),
+            retention: envelope.retention.clone(),
             ciphertext_digest: envelope.ciphertext_digest.clone(),
             encryption: arkret_models_crypto::KeyBackupSummaryEncryption {
                 recipient_method: envelope.encryption.recipient_method,

@@ -362,6 +362,7 @@ fn lifecycle_actions_require_the_reviewed_transition_and_original_controller() {
     use LifecycleAction::{Deactivate, Pause, Resume};
 
     let (controller, agent, state) = sample_key_state();
+    let expected_commit = arkret_wire::StreamCommitId::from_digest([9; 32]);
     let now = Timestamp::from_millisecond(1_760_000_000_000).unwrap();
     for (prior, action, expected) in [
         (Active, Pause, Paused),
@@ -369,7 +370,8 @@ fn lifecycle_actions_require_the_reviewed_transition_and_original_controller() {
         (Active, Deactivate(Active), Deactivated),
         (Paused, Deactivate(Paused), Deactivated),
     ] {
-        let (event, next) = lifecycle_intent(&state, prior, action, now).unwrap();
+        let (event, next) =
+            lifecycle_intent(&state, prior, expected_commit.clone(), action, now).unwrap();
         assert_eq!(next, expected);
         assert_eq!(event.actor_id(), &ActorId::account(agent.clone()));
         assert_eq!(
@@ -380,6 +382,7 @@ fn lifecycle_actions_require_the_reviewed_transition_and_original_controller() {
             event.realm_id_opt(),
             Some(&state.principal_control_realm_id)
         );
+        assert_eq!(event.payload()["expected_commit_id"], expected_commit.as_str());
         assert!(event.payload().get("transition").is_none());
         if matches!(action, Deactivate(_)) {
             assert_eq!(event.payload()["expected_status"], prior.as_wire_str());
@@ -388,11 +391,22 @@ fn lifecycle_actions_require_the_reviewed_transition_and_original_controller() {
         }
         for stale in [Active, Paused, Deactivated] {
             if stale != prior {
-                assert!(lifecycle_intent(&state, stale, action, now).is_err());
+                assert!(
+                    lifecycle_intent(&state, stale, expected_commit.clone(), action, now).is_err()
+                );
             }
         }
     }
-    assert!(lifecycle_intent(&state, Deactivated, Deactivate(Deactivated), now).is_err());
+    assert!(
+        lifecycle_intent(
+            &state,
+            Deactivated,
+            expected_commit,
+            Deactivate(Deactivated),
+            now
+        )
+        .is_err()
+    );
 }
 
 #[test]

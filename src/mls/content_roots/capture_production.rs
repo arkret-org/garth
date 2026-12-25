@@ -13,8 +13,8 @@ use arkret_crypto::call_recording::{
 use arkret_event_draft::EventPayloadExt;
 use arkret_models_collaboration::events_payloads::call::{
     CallRecordingArtifact, CallRecordingEncryptionContext, CallRecordingState,
-    CallTranscriptArtifact, CallTranscriptEncryptionContext, CallTranscriptState, CaptureOrigin,
-    CaptureProducer,
+    CallRecordingTransitionFrom, CallTranscriptArtifact, CallTranscriptEncryptionContext,
+    CallTranscriptState, CallTranscriptTransitionFrom, CaptureOrigin, CaptureProducer,
 };
 use arkret_models_crypto::RecordingCaptureKind;
 use arkret_wire::{Event, GrantId, PolicyId, SchemaId};
@@ -289,9 +289,9 @@ pub fn decrypt_authorized_recording_with_dek(
         || ready.scope_ref != start.scope_ref
         || stopped.call_id != opening.call_id
         || published.call_id != opening.call_id
-        || end.from != CallRecordingState::Recording
+        || end.from != CallRecordingTransitionFrom::Recording
         || end.to != CallRecordingState::Stopped
-        || result.from != CallRecordingState::Stopped
+        || result.from != CallRecordingTransitionFrom::Stopped
         || result.to != CallRecordingState::Ready
         || end.recording_id != opening.recording_id
         || result.recording_id != opening.recording_id
@@ -345,9 +345,9 @@ pub fn decrypt_authorized_transcript_with_dek(
         || ready.scope_ref != start.scope_ref
         || stopped.call_id != opening.call_id
         || published.call_id != opening.call_id
-        || end.from != CallTranscriptState::Transcribing
+        || end.from != CallTranscriptTransitionFrom::Transcribing
         || end.to != CallTranscriptState::Stopped
-        || result.from != CallTranscriptState::Stopped
+        || result.from != CallTranscriptTransitionFrom::Stopped
         || result.to != CallTranscriptState::Ready
         || end.recording_id != opening.recording_id
         || result.recording_id != opening.recording_id
@@ -496,7 +496,7 @@ mod tests {
                 moderation_delta: None,
                 recording_transition: Some(CallRecordingTransition {
                     recording_id: rec_id.clone(),
-                    from: CallRecordingState::Recording,
+                    from: CallRecordingTransitionFrom::Recording,
                     to: CallRecordingState::Stopped,
                     expected_commit_id: None,
                     timeout_basis: None,
@@ -517,7 +517,7 @@ mod tests {
                 moderation_delta: None,
                 recording_transition: Some(CallRecordingTransition {
                     recording_id: rec_id.clone(),
-                    from: CallRecordingState::Stopped,
+                    from: CallRecordingTransitionFrom::Stopped,
                     to: CallRecordingState::Ready,
                     expected_commit_id: Some(arkret_wire::StreamCommitId::from_digest([6u8; 32])),
                     timeout_basis: None,
@@ -624,7 +624,7 @@ mod tests {
                 recording_transition: None,
                 transcript_transition: Some(CallTranscriptTransition {
                     recording_id: tr_id.clone(),
-                    from: CallTranscriptState::Transcribing,
+                    from: CallTranscriptTransitionFrom::Transcribing,
                     to: CallTranscriptState::Stopped,
                     expected_commit_id: None,
                     timeout_basis: None,
@@ -645,7 +645,7 @@ mod tests {
                 recording_transition: None,
                 transcript_transition: Some(CallTranscriptTransition {
                     recording_id: tr_id,
-                    from: CallTranscriptState::Stopped,
+                    from: CallTranscriptTransitionFrom::Stopped,
                     to: CallTranscriptState::Ready,
                     expected_commit_id: Some(arkret_wire::StreamCommitId::from_digest([8u8; 32])),
                     timeout_basis: None,
