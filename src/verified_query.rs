@@ -6,12 +6,13 @@
 
 use std::collections::BTreeMap;
 
-use arkret_http_client::own_station_results::OwnStationStateClient;
+use arkret_http_client::own_station_results::{OwnStationSessionSnapshot, OwnStationStateClient};
 use arkret_identity::{RealmAuthorityFreshness, RealmAuthorityKeyMap, VerifiedRealmAuthority};
 use arkret_models_applet::exact_current_state::{
     AppletRegistrationExactCurrentSelector, AppletRegistrationExactCurrentSelectorKind,
-    ExactCurrentState, ExactCurrentStateReadRequestBody, ExactCurrentStateReadResponseBody,
-    ExactCurrentStateSelector,
+    CapabilityGrantExactCurrentSelector, CapabilityGrantExactCurrentSelectorKind,
+    CurrentCapabilityGrant, ExactCurrentState, ExactCurrentStateReadRequestBody,
+    ExactCurrentStateReadResponseBody, ExactCurrentStateSelector,
 };
 use arkret_models_applet::{
     AppletRegistrationPayload, RealmActorMaterial, RealmActorMaterialCurrentEntry,
@@ -26,8 +27,8 @@ use arkret_models_kernel::governance::grant_constraint::{
 use arkret_wire::{
     AccountId, ActorId, AppletId, CommitStreamHead, CommittedEventFullView, CommittedEventView,
     CurrentRevision, CurrentSelector, CurrentState, DidCoreId, EventId, EventKind, GrantId,
-    RealmAuthorityBundle, RealmAuthorityBundleRequestBody, RealmId, ScopeRef, StreamCommit,
-    StreamRef, WireResourceSelector,
+    RealmAuthorityBundle, RealmAuthorityBundleRequestBody, RealmId, RealmStateSnapshot, ScopeRef,
+    StreamCommit, StreamRef, WireResourceSelector,
 };
 use thiserror::Error;
 
@@ -151,6 +152,98 @@ pub async fn resolve_verified_realm_authority(
     let verified = arkret_identity::verify_realm_authority_bundle(&bundle, &freshness, &keys)
         .map_err(|error| VerifiedQueryError::Protocol(error.to_string()))?;
     Ok((bundle, verified, keys))
+}
+
+/// Verified own-Station snapshot head bound to its originating session.
+#[derive(Debug)]
+pub struct VerifiedSnapshotCut {
+    session: OwnStationSessionSnapshot,
+    snapshot: RealmStateSnapshot,
+}
+
+impl VerifiedSnapshotCut {
+    /// Borrow the verified snapshot value.
+    pub fn snapshot(&self) -> &RealmStateSnapshot {
+        &self.snapshot
+    }
+
+    /// Whether two verified snapshots share the exact same session,
+    /// governance generation, and visible stream heads.
+    pub fn same_session_and_cut(&self, other: &Self) -> bool {
+        self.session == other.session
+            && self.snapshot.governance_generation == other.snapshot.governance_generation
+            && self.snapshot.visible_stream_heads == other.snapshot.visible_stream_heads
+    }
+}
+
+/// Read and verify a bound snapshot head for `stream_ref`.
+pub async fn read_verified_snapshot_cut(
+    client: &OwnStationStateClient,
+    stream_ref: &StreamRef,
+) -> Result<VerifiedSnapshotCut, VerifiedQueryError> {
+    let bound = client.snapshot_head(stream_ref).await?;
+    crate::own_station_results::consume_bound_snapshot(&bound, bound.request())?;
+    let session = bound.session().clone();
+    let snapshot = bound.into_value().map_err(VerifiedQueryError::from)?;
+    Ok(VerifiedSnapshotCut { session, snapshot })
+}
+
+/// Read and verify an exact CapabilityGrant current state bracketed by two
+/// public nonce-bound Realm authority resolutions.
+///
+/// Original issuers retain their dedicated withdrawal path even after leaving
+/// a Realm, so authority bracketing uses public nonce-bound acquisition rather
+/// than a member-only snapshot fence.
+pub async fn read_verified_capability_grant_at_authority_cut(
+    http: &arkret_http_client::Client,
+    client: &OwnStationStateClient,
+    realm: &RealmId,
+    grant_id: &GrantId,
+) -> Result<CurrentCapabilityGrant, VerifiedQueryError> {
+    let (before, ..) = resolve_verified_realm_authority(http, realm).await?;
+    let request = ExactCurrentStateReadRequestBody {
+        stream_ref: StreamRef::Realm {
+            realm_id: realm.clone(),
+        },
+        selector: ExactCurrentStateSelector::CapabilityGrant(CapabilityGrantExactCurrentSelector {
+            kind: CapabilityGrantExactCurrentSelectorKind::CapabilityGrant,
+            grant_id: grant_id.clone(),
+        }),
+    };
+    let result = client
+        .exact_current_state(&request, before.current_assertion.current_generation)
+        .await?;
+    let (after, ..) = resolve_verified_realm_authority(http, realm).await?;
+    let response_ref = result.value().map_err(VerifiedQueryError::from)?;
+    response_ref
+        .validate_for_request(&request, before.current_assertion.current_generation)
+        .map_err(|error| VerifiedQueryError::Protocol(error.to_string()))?;
+    let head = &before.current_assertion.realm_stream_head;
+    if before.current_assertion.current_generation != after.current_assertion.current_generation
+        || before.current_assertion.current_service_id != after.current_assertion.current_service_id
+        || after.current_assertion.realm_stream_head != *head
+    {
+        return Err(VerifiedQueryError::CutChanged(
+            "Grant read crossed a current cut; refresh and confirm again".to_owned(),
+        ));
+    }
+    match result.into_value().map_err(VerifiedQueryError::from)? {
+        ExactCurrentStateReadResponseBody::Present {
+            current_state: ExactCurrentState::CapabilityGrant(row),
+            effective_stream_head,
+            ..
+        } => {
+            if &effective_stream_head != head {
+                return Err(VerifiedQueryError::CutChanged(
+                    "Grant result differs from current cut".to_owned(),
+                ));
+            }
+            Ok(row)
+        }
+        _ => Err(VerifiedQueryError::MissingEvidence(
+            "Exact accepted Grant current is unavailable".to_owned(),
+        )),
+    }
 }
 
 /// Verified result of an exact current-state read bracketed by two snapshots.
