@@ -120,9 +120,7 @@ async fn cleanup_save_failure_retries_from_durable_terminal_reference() {
     );
     assert_eq!(store.memory.cleared_secret_refs(), ["secure/recovery/1"]);
 
-    persist_observation(&store, &mut restored)
-        .await
-        .unwrap();
+    persist_observation(&store, &mut restored).await.unwrap();
     assert_eq!(store.memory.cleared_secret_refs(), ["secure/recovery/1"]);
     assert!(
         store
@@ -399,7 +397,10 @@ async fn memory_store_preserves_exact_pending_request_bytes() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(restored.canonical_create_request, state.canonical_create_request);
+    assert_eq!(
+        restored.canonical_create_request,
+        state.canonical_create_request
+    );
 }
 
 #[tokio::test]

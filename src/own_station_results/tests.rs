@@ -78,7 +78,6 @@ fn call_create_requires_exact_scope_stream_and_original() {
     assert!(call_create_reference(&CommittedEventView::Full(wrong_kind), &scope, &id).is_err());
 }
 
-
 fn verified_test_submission(
     request: &SelfAuthoritySubmitRequestBody,
 ) -> arkret_identity::Result<arkret_identity::VerifiedSubmission<SelfAuthoritySubmitRequestBody>> {
@@ -1386,9 +1385,12 @@ async fn assert_bounded_window_dependencies(
         let mut replica = OwnStationReplica::for_sidecar(realm_id.clone());
         let outcome: crate::Result<_> = async {
             let current = source.snapshot_head(&stream).await?;
-            crate::own_station_results::read_sidecar_history_create(&source, &current, &dependency).await?;
-            crate::history_recovery::window_pages(&source, Some(&current), &mut replica, &window).await
-        }.await;
+            crate::own_station_results::read_sidecar_history_create(&source, &current, &dependency)
+                .await?;
+            crate::history_recovery::window_pages(&source, Some(&current), &mut replica, &window)
+                .await
+        }
+        .await;
         assert_eq!(
             outcome.is_ok(),
             matches!(failure, "none" | "native"),
@@ -1813,9 +1815,10 @@ async fn verify_realm_device_history(ghost: bool) {
         arkret_wire::EventKind::MessageCreate,
         serde_json::json!({"content":{"kind":"ak.content.text","body":"Realm Device original"}}),
     );
-    event.actor_id = arkret_wire::ActorId::realm(
-        arkret_wire::RealmActorId::from_creation(event.realm_id().unwrap(), &arkret_wire::EventId::from_digest(suite,[71;32])),
-    );
+    event.actor_id = arkret_wire::ActorId::realm(arkret_wire::RealmActorId::from_creation(
+        event.realm_id().unwrap(),
+        &arkret_wire::EventId::from_digest(suite, [71; 32]),
+    ));
     let gateway = event.actor_id.clone();
     let (applet_admission, ghost_binding) = {
         let realm_id = event.realm_id().unwrap();
@@ -1838,13 +1841,17 @@ async fn verify_realm_device_history(ghost: bool) {
             arkret_wire::RealmGhostId::from_creation(realm_id.clone(), &control(75).event_id);
         let applet_id =
             arkret_wire::AppletId::new("ak:applet:019b0000-0000-7000-8000-000000000071").unwrap();
-        if ghost {event.actor_id = arkret_wire::ActorId::ghost(ghost_id.clone());
-        event.executed_by = Some(gateway.clone());}
+        if ghost {
+            event.actor_id = arkret_wire::ActorId::ghost(ghost_id.clone());
+            event.executed_by = Some(gateway.clone());
+        }
         event.applet_id = Some(applet_id.clone());
         event.authorization_ref =
             Some(arkret_wire::GrantId::from_event_id(&public(3).event_id).into());
-        if ghost {event.external_ref=Some(serde_json::from_value(serde_json::json!({"protocol":"matrix","external_instance_id":"bridge.example","external_location_id":"room"})).unwrap());
-        assert_eq!(event.ghost_gateway(), Some(&gateway));}
+        if ghost {
+            event.external_ref=Some(serde_json::from_value(serde_json::json!({"protocol":"matrix","external_instance_id":"bridge.example","external_location_id":"room"})).unwrap());
+            assert_eq!(event.ghost_gateway(), Some(&gateway));
+        }
         (
             Some(arkret_wire::AppletAdmission {
                 applet_id,
@@ -1871,7 +1878,11 @@ async fn verify_realm_device_history(ghost: bool) {
     };
     let method = arkret_wire::DidUrl::new(format!(
         "did:key:{}#{}",
-        arkret_canonical::ed25519_pubkey_to_did_key_multibase(ed25519_dalek::SigningKey::from_bytes(&[79;32]).verifying_key().as_bytes()),
+        arkret_canonical::ed25519_pubkey_to_did_key_multibase(
+            ed25519_dalek::SigningKey::from_bytes(&[79; 32])
+                .verifying_key()
+                .as_bytes()
+        ),
         crate::test_fixtures::device_id()
     ))
     .unwrap();
@@ -1931,7 +1942,9 @@ async fn verify_realm_device_history(ghost: bool) {
         let mut admission = fact.applet_admission.clone();
         match refusal {
             "missing_binding" => binding = None,
-            "wrong_instance" => binding.as_mut().unwrap().external_instance_id = "other.example".into(),
+            "wrong_instance" => {
+                binding.as_mut().unwrap().external_instance_id = "other.example".into()
+            }
             "ambiguous_gateway" => admission.as_mut().unwrap().unique_scope_gateway = false,
             "wrong_grant" => admission.as_mut().unwrap().child_grant_commit_ref = None,
             _ => {}
@@ -2042,21 +2055,23 @@ async fn bound_self_human_pcr_successors_verify_original_authorization_and_exact
             if event.kind == arkret_wire::EventKind::DeviceRevoke {
                 let fixture = arkret_schema_conformance::spec_json_artifact(
                     "fixtures/crypto-signature-fixture.json",
-                ).unwrap();
+                )
+                .unwrap();
                 let mut approval: arkret_wire::DeviceRevokeApproval = serde_json::from_value(
                     fixture["transcript_kats"]["ak.device_revoke_approval.v1"]["carrier"].clone(),
-                ).unwrap();
+                )
+                .unwrap();
                 approval.account_id = event.actor_id.as_account_id().unwrap().clone();
                 approval.station_id = approval.account_id.station_id.clone();
                 approval.revoke_event_id = event.event_id.clone();
                 approval.issued_at = event.created_at;
                 approval.expires_at = event.created_at + jiff::SignedDuration::from_secs(300);
-                approval.signature = arkret_wire::Base64UrlString::new(
-                    arkret_signatures::sign_native_ed25519(
+                approval.signature =
+                    arkret_wire::Base64UrlString::new(arkret_signatures::sign_native_ed25519(
                         &ed25519_dalek::SigningKey::from_bytes(&[45; 32]),
                         &approval.signing_bytes().unwrap(),
-                    ),
-                ).unwrap();
+                    ))
+                    .unwrap();
                 submission.device_revoke_approval = Some(Box::new(approval));
             }
             let request = SelfAuthoritySubmitRequestBody::Event(submission);
@@ -2715,8 +2730,13 @@ async fn isolated_window_restarts_at_verified_checkpoint_and_rejects_disconnecte
         let current = source.snapshot_head(&tail.stream_ref).await.unwrap();
         let mut replica = OwnStationReplica::for_stream(tail.stream_ref.clone());
         let result = crate::history_recovery::window_pages_after(
-            &source, Some(&current), &mut replica, &window, Some(&head(&checkpoint)),
-        ).await;
+            &source,
+            Some(&current),
+            &mut replica,
+            &window,
+            Some(&head(&checkpoint)),
+        )
+        .await;
         if connected {
             let pages = result.unwrap().unwrap();
             assert_eq!(pages.len(), 1);
@@ -2969,7 +2989,9 @@ async fn a_nonzero_floor_does_not_install_an_unverified_predecessor() {
         "truncated":false
     })]);
     let request = StreamScanRequestBody {
-        stream_ref: stream.clone(), direction: StreamScanDirection::After(None), limit: 1,
+        stream_ref: stream.clone(),
+        direction: StreamScanDirection::After(None),
+        limit: 1,
     };
     let mut replica = OwnStationReplica::for_stream(stream.clone());
     if let Ok(outcome) = client.scan_commit_stream(&request).await {

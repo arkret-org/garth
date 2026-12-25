@@ -2,7 +2,6 @@
 //! windows, current bootstrap and durable checkpoints retain distinct starts.
 //! The host installs returned admitted pages before advancing any local cursor.
 
-
 use arkret_http_client::own_station_results::{BoundOwnStationResponse, OwnStationStateClient};
 use arkret_wire::{CommittedEventView, RealmStateSnapshot, StreamRef, StreamScanRequestBody};
 
@@ -41,7 +40,9 @@ pub async fn window_pages_after<'a>(
         candidate.install_bound_snapshot(current)?;
     }
     let mut after = if let Some(head) = checkpoint {
-        if head.stream_ref != window.stream_ref || head.stream_position >= window.next_position.saturating_sub(1) {
+        if head.stream_ref != window.stream_ref
+            || head.stream_position >= window.next_position.saturating_sub(1)
+        {
             return Err(protocol("checkpoint does not precede this stream window"));
         }
         candidate.restore_checkpoint_head(client, head).await?;
@@ -95,7 +96,11 @@ pub async fn window_pages_after<'a>(
         }
     }
     if let Some(current) = current
-        && pages.first().and_then(|page| page.rows().ok()).and_then(|rows| rows.first()).is_some_and(|row| row.commit().stream_position == 0)
+        && pages
+            .first()
+            .and_then(|page| page.rows().ok())
+            .and_then(|rows| rows.first())
+            .is_some_and(|row| row.commit().stream_position == 0)
         && candidate.is_sidecar()
     {
         use arkret_models_collaboration::sidecar::SidecarHistorySnapshotExt as _;
@@ -117,7 +122,13 @@ pub async fn window_pages_after<'a>(
             .next_position
             .checked_sub(1)
             .ok_or_else(|| protocol("private window has no head"))?;
-        let actual = pages.last().map(OwnStationScanPage::rows).transpose()?.and_then(|rows| rows.last()).map(|row| row.commit()).ok_or_else(|| protocol("missing window tail"))?;
+        let actual = pages
+            .last()
+            .map(OwnStationScanPage::rows)
+            .transpose()?
+            .and_then(|rows| rows.last())
+            .map(|row| row.commit())
+            .ok_or_else(|| protocol("missing window tail"))?;
         if actual.stream_position < expected {
             return Err(crate::Error::StreamTailIncomplete {
                 stream_ref: window.stream_ref.clone(),

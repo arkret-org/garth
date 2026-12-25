@@ -211,7 +211,7 @@ async fn bootstrap_http_matrix_only_reads_station_on_miss() {
                 )
                 .await?;
             let mut broken = accepted.commits;
-            broken[3].authority_ref=arkret_wire::StreamCommitAuthorityRef::GenesisOrChangeEvent(
+            broken[3].authority_ref = arkret_wire::StreamCommitAuthorityRef::GenesisOrChangeEvent(
                 broken[1].event_ref.clone(),
             );
             assert!(

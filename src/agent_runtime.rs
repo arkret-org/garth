@@ -5,8 +5,7 @@ use arkret_canonical::{Timestamp, canonical_sha256};
 use arkret_event_draft::EventIntent;
 use arkret_models_collaboration::agent_operations::{AgentLifecycleState, KeyState};
 use arkret_models_collaboration::events_payloads::agent::{
-    AgentKeyAuthorizePayload, AgentKeyRevokePayload,
-    AgentKeyScope,
+    AgentKeyAuthorizePayload, AgentKeyRevokePayload, AgentKeyScope,
 };
 use arkret_signatures::endpoint_auth::candidate::{
     EndpointCapabilityCandidateProof, EndpointCapabilityProposal,

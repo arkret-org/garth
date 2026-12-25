@@ -642,8 +642,7 @@ fn prior_subject(
         .live
         .get(device)
         .ok_or_else(|| rejected("no independently retained authorization for this device"))?;
-    if state.pins.is_revoked(device)
-    {
+    if state.pins.is_revoked(device) {
         return Err(rejected("this endpoint is revoked or blocked"));
     }
     let entry = state

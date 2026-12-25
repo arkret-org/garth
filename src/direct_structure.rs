@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use arkret_models_collaboration::objects::space::Space;
 use arkret_models_collaboration::objects::strand::Strand;
-use arkret_wire::{CurrentSelector, CurrentState, StreamCommitId, RealmId, SpaceId, StrandId};
+use arkret_wire::{CurrentSelector, CurrentState, RealmId, SpaceId, StrandId, StreamCommitId};
 
 /// A verified current view supplied by the caller, never a wire object.
 #[derive(Clone, Debug, Default)]
@@ -20,7 +20,10 @@ impl DirectStructureView {
         let mut parents = BTreeMap::new();
         for entry in entries {
             let CurrentState::Value {
-                selector, value, revision, ..
+                selector,
+                value,
+                revision,
+                ..
             } = entry;
             match selector {
                 CurrentSelector::Strand { strand_id } => {
@@ -37,7 +40,8 @@ impl DirectStructureView {
                     .flatten()
                     .is_some_and(|(name, _)| name == "discussion")
                     {
-                        view.chat_revisions.insert(strand_id.clone(),revision.commit_id.clone());
+                        view.chat_revisions
+                            .insert(strand_id.clone(), revision.commit_id.clone());
                         view.chats.insert(strand_id.clone(), strand);
                     }
                 }
@@ -125,8 +129,8 @@ mod tests {
         )];
         let view = DirectStructureView::from_current(&realm, &rows).unwrap();
         assert_eq!(view.chats[&chat].topic.as_ref().unwrap().space_id, topic);
-        let CurrentState::Value { revision,.. }=&rows[0];
-        assert_eq!(view.chat_revisions[&chat],revision.commit_id);
+        let CurrentState::Value { revision, .. } = &rows[0];
+        assert_eq!(view.chat_revisions[&chat], revision.commit_id);
         let mut unclassified = value;
         unclassified.as_object_mut().unwrap().remove("topic");
         let next = DirectStructureView::from_current(

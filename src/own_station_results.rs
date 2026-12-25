@@ -582,7 +582,8 @@ pub async fn realm_display_override(
         } if effective_stream_head == head => row,
         _ => return Err(protocol("profile override crossed its read cut")),
     };
-    row.validate().map_err(|_|protocol("invalid profile override"))?;
+    row.validate()
+        .map_err(|_| protocol("invalid profile override"))?;
     Ok(row.value.display_name.clone())
 }
 

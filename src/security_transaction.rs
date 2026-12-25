@@ -30,7 +30,6 @@ pub trait SecurityTransactionTransport: MaybeSendSync {
         &'a self,
         transaction_id: &'a TransactionId,
     ) -> impl Future<Output = Result<SecurityTransaction>> + MaybeSend + 'a;
-
 }
 
 /// Exact signed local Recovery receipt retained before single submission.
@@ -318,8 +317,7 @@ async fn persist_observation<S: SecurityTransactionStore>(
                 next.staged_secret_ref = None;
             }
             if let Some(previous) = current.last_observed_resource.as_ref() {
-                if next.last_observed_resource.as_ref() != Some(previous)
-                {
+                if next.last_observed_resource.as_ref() != Some(previous) {
                     return Err(Error::Protocol("terminal observation is immutable".into()));
                 }
             }

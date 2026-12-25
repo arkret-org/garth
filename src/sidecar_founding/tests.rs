@@ -41,20 +41,36 @@ fn attach_request() -> SidecarEnsureJournalEntry {
     );
     let main_strand_event = signed(main_intent(&create_event, at).unwrap());
     let genesis = arkret_test_kit::signed_event::SignedEventFixtureBuilder::new(
-        arkret_wire::EventKind::MlsGenesis.as_str(), main_strand_event.scope_ref.clone(),
-        main_strand_event.actor_id.clone(), serde_json::json!({"epoch":0}),
-    ).with_created_at(at).sign_verifiable(&arkret_test_kit::keys::seeded_signer(
+        arkret_wire::EventKind::MlsGenesis.as_str(),
+        main_strand_event.scope_ref.clone(),
+        main_strand_event.actor_id.clone(),
+        serde_json::json!({"epoch":0}),
+    )
+    .with_created_at(at)
+    .sign_verifiable(&arkret_test_kit::keys::seeded_signer(
         arkret_wire::Did::new("did:web:alice.example").unwrap(),
-        create_event.producer_proof.as_ref().unwrap().verification_method.clone(),
-    )).unwrap().expect_verifiable();
+        create_event
+            .producer_proof
+            .as_ref()
+            .unwrap()
+            .verification_method
+            .clone(),
+    ))
+    .unwrap()
+    .expect_verifiable();
     SidecarEnsureJournalEntry {
         idempotency_key: arkret_wire::IdempotencyKey::new("sidecar-frozen-fixture").unwrap(),
 
         body: arkret_models_collaboration::sidecar_operations::SidecarEnsureHttpBody {
-            mls_genesis_submission: Some(arkret_models_collaboration::sidecar_operations::SidecarMlsGenesisSubmission {
-                event: genesis,
-                mls_group_state_material:arkret_wire::MlsGroupStateMaterial{group_info_base64url:"AQ".into(),ratchet_tree_base64url:"Ag".into()},
-            }),
+            mls_genesis_submission: Some(
+                arkret_models_collaboration::sidecar_operations::SidecarMlsGenesisSubmission {
+                    event: genesis,
+                    mls_group_state_material: arkret_wire::MlsGroupStateMaterial {
+                        group_info_base64url: "AQ".into(),
+                        ratchet_tree_base64url: "Ag".into(),
+                    },
+                },
+            ),
             create_event: Some(create_event),
             main_strand_event: Some(main_strand_event),
             ..Default::default()
@@ -86,7 +102,7 @@ fn private_founding_rejects_missing_mls_genesis_and_preserves_the_main_strand() 
         let source = RealmId::new("ak:realm:AS8XThowW7JnZc80U10gJh-_lqkA-iSQ-LAvBXj6_9O5").unwrap();
         check_frozen(&request, owner, method, &source).unwrap();
         let mut missing = request.clone();
-        missing.body.mls_genesis_submission=None;
+        missing.body.mls_genesis_submission = None;
         assert!(check_frozen(&missing, owner, method, &source).is_err());
         let main = request.body.main_strand_event.as_ref().unwrap();
         assert_eq!(

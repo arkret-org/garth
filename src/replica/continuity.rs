@@ -308,11 +308,10 @@ pub(crate) fn validate_stream_snapshot(
                         return Err(Error::Protocol("Pin home belongs to another Realm".into()));
                     }
                     if !crate::current_ingest::pin_home_visible(
-                            pin_scope,
-                            realm_id,
-                            &snapshot.current_state_entries,
-                        )
-                    {
+                        pin_scope,
+                        realm_id,
+                        &snapshot.current_state_entries,
+                    ) {
                         return Err(Error::Protocol(
                             "Pin home is absent from the current cut".into(),
                         ));

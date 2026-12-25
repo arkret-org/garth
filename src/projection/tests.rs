@@ -2,9 +2,7 @@ use arkret_canonical::DigestSuite;
 use arkret_models_collaboration::sync_frames::account_subscribe::{
     AccountSubscribeRealms, RealmDetailBaseline,
 };
-use arkret_models_collaboration::sync_frames::account_sync::{
-    RealmStreamWindow,
-};
+use arkret_models_collaboration::sync_frames::account_sync::RealmStreamWindow;
 use arkret_models_collaboration::sync_frames::current_states::AccountCurrentCoverage;
 use arkret_wire::{
     CommittedEventFullView, CommittedEventWithheldView, EventDisclosure, EventDisclosureStatus,

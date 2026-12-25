@@ -425,9 +425,16 @@ fn verified_scan_rejects_bad_late_commit_atomically_then_accepts_signed_page() {
     invalid_floor.retention_and_history_floor.stream_floors[0].oldest_position =
         snapshot_head.stream_position.checked_add(1).unwrap();
     let before = snapshot_replica.clone();
-    assert!(snapshot_replica.install_verified_snapshot_heads(
-        &invalid_floor, &invalid_floor.snapshot_id, &freshness, &keys,
-    ).is_err());
+    assert!(
+        snapshot_replica
+            .install_verified_snapshot_heads(
+                &invalid_floor,
+                &invalid_floor.snapshot_id,
+                &freshness,
+                &keys,
+            )
+            .is_err()
+    );
     assert_eq!(snapshot_replica, before);
     for forged in [
         {

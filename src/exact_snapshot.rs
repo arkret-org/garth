@@ -42,8 +42,18 @@ impl ExactSnapshotRefusal {
             return None;
         }
         match code {
-            ErrorCode::TemporarilyUnavailable if problem.diagnostic_code() == arkret_wire::ReasonCode::REALM_STATE_SNAPSHOT_UNAVAILABLE => Some(Self::Unavailable),
-            ErrorCode::CapabilityDenied if problem.diagnostic_code() == arkret_wire::ReasonCode::REALM_STATE_SNAPSHOT_AUTHORITY_UNVERIFIED => Some(Self::AuthorityUnverified),
+            ErrorCode::TemporarilyUnavailable
+                if problem.diagnostic_code()
+                    == arkret_wire::ReasonCode::REALM_STATE_SNAPSHOT_UNAVAILABLE =>
+            {
+                Some(Self::Unavailable)
+            }
+            ErrorCode::CapabilityDenied
+                if problem.diagnostic_code()
+                    == arkret_wire::ReasonCode::REALM_STATE_SNAPSHOT_AUTHORITY_UNVERIFIED =>
+            {
+                Some(Self::AuthorityUnverified)
+            }
             ErrorCode::CapabilityDenied => Some(Self::CapabilityDenied),
             _ => None,
         }
