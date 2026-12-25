@@ -6,8 +6,16 @@
 //! creates no second finality or stream model.
 
 mod connection;
+mod rail;
 mod selector;
 mod shared;
+pub use rail::{
+    ChannelBackpressureDecision, DEFAULT_CHANNEL_BYTES, DEFAULT_CHANNEL_FRAMES,
+    DEFAULT_CHANNEL_RETIREMENT_GRACE, DEFAULT_CONNECTION_BYTES, DEFAULT_CONNECTION_FRAMES,
+    DEFAULT_MAX_OPEN_CHANNELS, DEFAULT_MAX_USED_CHANNELS, RailRolloverDecision,
+    can_accept_channel_frame, classify_inbound_close, decide_rollover, operation_for_parameters,
+    selector_key, should_accept_generation,
+};
 pub use selector::{CLIENT_MAX_FRAME_BYTES, WebSocketEndpoint, WebSocketTransportSelector};
 pub mod socket;
 

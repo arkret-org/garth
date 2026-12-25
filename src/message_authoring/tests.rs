@@ -621,6 +621,17 @@ fn current_mls_read_fault_retries_exact_request() {
         failure.recovery(),
         MessageAuthoringRecovery::RetrySameRequest
     );
+    assert!(failure.may_retry_frozen_submission());
+}
+
+#[test]
+fn retry_decision_covers_every_recovery_branch() {
+    assert!(MessageAuthoringRecovery::RetrySameRequest.may_retry_frozen_submission());
+    assert!(MessageAuthoringRecovery::ReplayExactSubmission.may_retry_frozen_submission());
+    assert!(!MessageAuthoringRecovery::PrepareAgain.may_retry_frozen_submission());
+    assert!(!MessageAuthoringRecovery::RefreshGroupAndReEncrypt.may_retry_frozen_submission());
+    assert!(!MessageAuthoringRecovery::WaitForEpochCommit.may_retry_frozen_submission());
+    assert!(!MessageAuthoringRecovery::FailClosed.may_retry_frozen_submission());
 }
 
 fn problem_with_reason(code: &str, reason: &str) -> arkret_wire::Problem {

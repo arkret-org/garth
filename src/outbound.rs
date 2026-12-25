@@ -852,5 +852,12 @@ where
     }
 }
 
+pub mod scheduled_send;
+pub use scheduled_send::{
+    ScheduledDispatchStore, ScheduledDispatches, bind_scheduled_dispatch,
+    can_retire_scheduled_send_plan, current_due_scheduled_send_plan, scheduled_dispatch_item,
+    scheduled_send_plan_is_due, validate_scheduled_dispatches, verify_dispatch_matches_plan,
+};
+
 #[cfg(test)]
 mod tests;

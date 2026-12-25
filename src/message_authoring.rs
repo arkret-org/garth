@@ -316,6 +316,20 @@ pub enum MessageAuthoringFailure {
     },
 }
 
+impl MessageAuthoringRecovery {
+    /// Whether this recovery class permits replaying the exact frozen submission
+    /// bytes without re-authoring, re-encrypting, or re-signing.
+    pub fn may_retry_frozen_submission(self) -> bool {
+        match self {
+            Self::RetrySameRequest | Self::ReplayExactSubmission => true,
+            Self::PrepareAgain
+            | Self::RefreshGroupAndReEncrypt
+            | Self::WaitForEpochCommit
+            | Self::FailClosed => false,
+        }
+    }
+}
+
 impl MessageAuthoringFailure {
     pub fn recovery(&self) -> MessageAuthoringRecovery {
         match self {
@@ -336,6 +350,11 @@ impl MessageAuthoringFailure {
             | Self::DuplicateConflict { .. }
             | Self::Refused { .. } => MessageAuthoringRecovery::FailClosed,
         }
+    }
+
+    /// Single retry decision for frozen message submissions.
+    pub fn may_retry_frozen_submission(&self) -> bool {
+        self.recovery().may_retry_frozen_submission()
     }
 
     /// True while the send is still expected to succeed on its own.

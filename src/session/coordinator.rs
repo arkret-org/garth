@@ -132,6 +132,11 @@ impl SessionCoordinator {
         self.state.borrow().generation
     }
 
+    /// True when the coordinator is still at `expected_generation`.
+    pub fn is_current_generation(&self, expected_generation: u64) -> bool {
+        self.generation() == expected_generation
+    }
+
     /// Fence pending work without deleting the durable grant.
     pub fn suspend(&self) {
         self.transition(SessionTransition::Suspended, None);
@@ -141,22 +146,20 @@ impl SessionCoordinator {
         self.state.borrow().credential.as_deref().cloned()
     }
 
-    pub async fn refresh(&self) -> CurrentSessionRefresh {
-        let (refresher, refresh_generation) = {
-            let state = self.state.borrow();
-            (state.refresher.clone(), state.generation)
-        };
-        let result = refresher().await;
-        {
-            let state = self.state.borrow();
-            if state.generation != refresh_generation {
-                // A login, logout, account switch, or suspension
-                // replaced this attempt while it was awaiting I/O. Never let
-                // its late terminal result invalidate the newer session.
-                return CurrentSessionRefresh::retry_later(
-                    "session changed while refresh was in flight",
-                );
-            }
+    /// Single generation-gated refresh outcome decision entrypoint.
+    ///
+    /// A login, logout, account switch, or suspension that changed the
+    /// generation while an async refresh was in flight causes stale outcomes
+    /// (both replacement credentials and terminal errors) to be ignored.
+    pub fn apply_refresh_result(
+        &self,
+        expected_generation: u64,
+        result: CurrentSessionRefresh,
+    ) -> CurrentSessionRefresh {
+        if !self.is_current_generation(expected_generation) {
+            return CurrentSessionRefresh::retry_later(
+                "session changed while refresh was in flight",
+            );
         }
         match &result {
             CurrentSessionRefresh::Credential(credential) => {
@@ -170,6 +173,15 @@ impl SessionCoordinator {
             | CurrentSessionRefresh::RetryLater { .. } => {}
         }
         result
+    }
+
+    pub async fn refresh(&self) -> CurrentSessionRefresh {
+        let (refresher, refresh_generation) = {
+            let state = self.state.borrow();
+            (state.refresher.clone(), state.generation)
+        };
+        let result = refresher().await;
+        self.apply_refresh_result(refresh_generation, result)
     }
 
     pub fn invalidate(&self, reason: impl Into<String>) -> u64 {

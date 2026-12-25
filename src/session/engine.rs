@@ -305,6 +305,25 @@ where
         self.state_lock().0.clone()
     }
 
+    /// Current monotonic local session replacement epoch.
+    ///
+    /// Incremented on every login replacement, rotation, or clear so callers
+    /// can detect `A -> B -> A` transitions even when grant contents match.
+    pub fn epoch(&self) -> u64 {
+        self.state_lock().1
+    }
+
+    /// Capture the active grant and its local replacement epoch under one lock.
+    pub fn current_snapshot(&self) -> Option<(SessionGrantState, u64)> {
+        let live = self.state_lock();
+        live.0.clone().map(|state| (state, live.1))
+    }
+
+    /// True when the engine is still at `expected_epoch`.
+    pub fn matches_epoch(&self, expected_epoch: u64) -> bool {
+        self.state_lock().1 == expected_epoch
+    }
+
     /// Capture grant and local replacement epoch under the same lock.
     pub fn own_station_snapshot(
         &self,
@@ -380,11 +399,23 @@ where
         request: SessionGrantRequestBody,
         clock: impl crate::HostClock,
     ) -> Result<SessionHandle> {
+        let start_epoch = self.epoch();
         let outcome = self.transport.issue_session_grant(request.clone()).await?;
         let now = clock.now();
         let state = state_from_issue_outcome(&request, outcome, now)?;
         let handle = state.handle();
-        self.replace_state(Some(state));
+        {
+            let mut live = self.state_lock();
+            if live.1 != start_epoch {
+                return Err(Error::OwnStationSessionChanged);
+            }
+            if live.1 == u64::MAX {
+                live.0 = None;
+                return Err(protocol("session replacement epoch is exhausted"));
+            }
+            live.1 += 1;
+            live.0 = Some(state);
+        }
         self.observe_lifecycle(crate::run::EngineEvent::GrantInstalled);
         Ok(handle)
     }
@@ -403,18 +434,26 @@ where
         clock: impl crate::HostClock,
         store: &S,
     ) -> Result<SessionHandle> {
-        if self
-            .current_state()
-            .is_some_and(|state| state.pending_refresh.is_some())
-        {
+        let now = clock.now();
+        let (has_pending, decision, handle) = {
+            let live = self.state_lock();
+            let has_pending = live
+                .0
+                .as_ref()
+                .is_some_and(|state| state.pending_refresh.is_some());
+            let refresh_state = live.0.as_ref().map(SessionGrantState::refresh_state);
+            let decision = refresh_decision(refresh_state.as_ref(), now);
+            let handle = live.0.as_ref().map(SessionGrantState::handle);
+            (has_pending, decision, handle)
+        };
+        if has_pending {
             return self.refresh_once_with_store(options, clock, store).await;
         }
-        let now = clock.now();
-        match self.refresh_decision(now) {
-            RefreshDecision::Fresh => self.current_handle().ok_or_else(no_active_grant),
+        match decision {
+            RefreshDecision::Fresh => handle.ok_or_else(no_active_grant),
             RefreshDecision::Due => {
                 if self.within_refresh_cooldown(clock.monotonic_now()) {
-                    return self.current_handle().ok_or_else(no_active_grant);
+                    return handle.ok_or_else(no_active_grant);
                 }
                 self.refresh_once_with_store(options, clock, store).await
             }
@@ -441,12 +480,17 @@ where
         store: &S,
     ) -> Result<SessionHandle> {
         let now = clock.now();
-        if self
-            .current_state()
-            .is_some_and(|state| state.pending_refresh.is_none() && state.expires_at > now)
-            && self.within_refresh_cooldown(clock.monotonic_now())
-        {
-            return self.current_handle().ok_or_else(no_active_grant);
+        let (can_use_cooldown, handle) = {
+            let live = self.state_lock();
+            let can_use_cooldown = live
+                .0
+                .as_ref()
+                .is_some_and(|state| state.pending_refresh.is_none() && state.expires_at > now);
+            let handle = live.0.as_ref().map(SessionGrantState::handle);
+            (can_use_cooldown, handle)
+        };
+        if can_use_cooldown && self.within_refresh_cooldown(clock.monotonic_now()) {
+            return handle.ok_or_else(no_active_grant);
         }
         self.refresh_once_with_store(options, clock, store).await
     }

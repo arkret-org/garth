@@ -7,6 +7,9 @@ pub mod refresh;
 mod store;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
+mod host_contract_tests;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
 use tokio::time::timeout as test_timeout;
 
 #[cfg(all(test, target_arch = "wasm32"))]

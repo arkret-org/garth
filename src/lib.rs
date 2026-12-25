@@ -16,7 +16,9 @@ pub mod agent_participation;
 pub mod agent_runtime;
 pub mod agent_scope;
 pub mod applet_configuration;
+pub mod attachments;
 pub mod authority;
+pub mod authorized_search;
 pub mod call_capture;
 pub mod call_invitation;
 pub mod call_media_lease;
@@ -38,6 +40,7 @@ pub mod mls;
 pub mod notification_projection;
 pub mod outbound;
 pub mod own_station_results;
+pub mod portable_archive;
 pub mod presence;
 pub mod projection;
 pub mod replica;
@@ -64,6 +67,8 @@ mod station_history;
 pub mod store;
 pub mod stream_discovery;
 pub mod subscription;
+pub mod synthesis_collab;
+pub mod verified_query;
 pub mod websocket;
 
 #[cfg(test)]
@@ -122,8 +127,9 @@ pub use notification_projection::{
     NotificationRowChanges,
 };
 pub use outbound::{
-    MemoryOutboundQueueStore, OutboundEngine, OutboundEngineOutcome, OutboundQueueStore, SendQueue,
-    SendQueueItem, SendQueueSnapshot, SendQueueStatus,
+    MemoryOutboundQueueStore, OutboundEngine, OutboundEngineOutcome, OutboundQueueStore,
+    ScheduledDispatchStore, ScheduledDispatches, SendQueue, SendQueueItem, SendQueueSnapshot,
+    SendQueueStatus,
 };
 pub use projection::{
     AccountUpdateContext, ClientEvent, ClientProjector, CommittedDelta, DecodedInbound,
@@ -191,11 +197,17 @@ pub use store::{
 pub use stream_discovery::discover_realm_streams;
 pub use subscription::{
     AccountBatchProjector, AccountSubscribeTransport, AccountSubscription, SubscriptionControl,
-    SubscriptionStopReason,
+    SubscriptionStopReason, VerifiedBatchOutcome, VerifiedBatchPlan, commit_verified_batch_atomic,
+    plan_verified_batch,
 };
 pub use websocket::{
-    AuthProofRequest, BoxSocketFuture, ChannelFrame, PumpOutcome, SharedCell,
+    AuthProofRequest, BoxSocketFuture, ChannelBackpressureDecision, ChannelFrame,
+    DEFAULT_CHANNEL_BYTES, DEFAULT_CHANNEL_FRAMES, DEFAULT_CHANNEL_RETIREMENT_GRACE,
+    DEFAULT_CONNECTION_BYTES, DEFAULT_CONNECTION_FRAMES, DEFAULT_MAX_OPEN_CHANNELS,
+    DEFAULT_MAX_USED_CHANNELS, PumpOutcome, RailRolloverDecision, SharedCell,
     WebSocketChannelState, WebSocketConnection, WebSocketConnector, WebSocketInbound,
-    WebSocketPacer, WebSocketSocket, connect_websocket, select_websocket_binding,
-    validate_websocket_transport, websocket_operations_reachable,
+    WebSocketPacer, WebSocketSocket, can_accept_channel_frame, classify_inbound_close,
+    connect_websocket, decide_rollover, operation_for_parameters, select_websocket_binding,
+    selector_key, should_accept_generation, validate_websocket_transport,
+    websocket_operations_reachable,
 };

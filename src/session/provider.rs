@@ -9,7 +9,7 @@ use super::{
 };
 use crate::{Error, HostClock, Result, TransportProvider};
 
-type TransportCache<T> = Arc<Mutex<Option<(SessionGrantState, T)>>>;
+type TransportCache<T> = Arc<Mutex<Option<(u64, SessionGrantState, T)>>>;
 
 pub trait AuthenticatedTransportFactory: Clone + crate::MaybeSendSync + 'static {
     type Transport: Clone + crate::MaybeSend;
@@ -105,7 +105,7 @@ where
     factory: F,
     refresh_options: SessionRefreshOptions,
     state_store: S,
-    persisted_state: Arc<Mutex<Option<SessionGrantState>>>,
+    persisted_state: Arc<Mutex<Option<(u64, SessionGrantState)>>>,
     cached: TransportCache<F::Transport>,
     clock: E,
 }
@@ -121,7 +121,11 @@ where
         refresh_options: SessionRefreshOptions,
     ) -> Self {
         Self {
-            persisted_state: Arc::new(Mutex::new(session.current_state())),
+            persisted_state: Arc::new(Mutex::new(
+                session
+                    .current_snapshot()
+                    .map(|(state, epoch)| (epoch, state)),
+            )),
             session,
             factory,
             refresh_options,
@@ -153,15 +157,15 @@ where
             cached: Arc::new(Mutex::new(None)),
             clock: crate::SystemClock,
         };
-        let state = provider
+        let (state, epoch) = provider
             .session
-            .current_state()
+            .current_snapshot()
             .ok_or_else(|| Error::Protocol("no initial session grant".into()))?;
         provider.state_store.save(&state).await?;
         *provider
             .persisted_state
             .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(state);
+            .unwrap_or_else(PoisonError::into_inner) = Some((epoch, state));
         Ok(provider)
     }
 
@@ -177,12 +181,15 @@ where
             Some(state) => SessionEngine::with_state(transport, state),
             None => SessionEngine::new(transport),
         };
+        let initial_epoch = session.epoch();
         Ok(Self {
             session,
             factory,
             refresh_options,
             state_store,
-            persisted_state: Arc::new(Mutex::new(persisted_state)),
+            persisted_state: Arc::new(Mutex::new(
+                persisted_state.map(|state| (initial_epoch, state)),
+            )),
             cached: Arc::new(Mutex::new(None)),
             clock: crate::SystemClock,
         })
@@ -248,11 +255,11 @@ where
     /// callers must first establish the provider through `provide`, and treat
     /// `None` as a signal to use an asynchronous provider-aware path.
     pub fn cached_transport(&self) -> Option<F::Transport> {
-        let current_state = self.session.current_state();
+        let (current_state, current_epoch) = self.session.current_snapshot()?;
         self.cache_lock()
             .as_ref()
-            .filter(|(state, _)| Some(state) == current_state.as_ref())
-            .map(|(_, transport)| transport.clone())
+            .filter(|(epoch, state, _)| *epoch == current_epoch && state == &current_state)
+            .map(|(_, _, transport)| transport.clone())
     }
 
     /// Clear the live grant, its durable representation, and any client built
@@ -271,10 +278,9 @@ where
     }
 
     pub async fn refresh_after_unauthorized(&self) -> Result<bool> {
-        let Some(previous_state) = self.session.current_state() else {
+        let Some((previous_state, previous_epoch)) = self.session.current_snapshot() else {
             return Ok(false);
         };
-        let previous_session_grant_id = Some(previous_state.grant_ref.clone());
         let refresh_options = self.options_for(&previous_state)?;
         self.session
             .refresh_after_unauthorized_with_store(
@@ -283,11 +289,19 @@ where
                 &self.state_store,
             )
             .await?;
-        let refreshed_grant_id = self
+        let (current_state, current_epoch) = self
             .session
-            .current_state()
-            .map(|state| state.grant_ref.clone());
-        if refreshed_grant_id == previous_session_grant_id {
+            .current_snapshot()
+            .ok_or(Error::OwnStationSessionChanged)?;
+        if current_state.account_id != previous_state.account_id
+            || current_state.device_id != previous_state.device_id
+        {
+            return Err(Error::OwnStationSessionChanged);
+        }
+        if current_state.grant_ref == previous_state.grant_ref {
+            if current_epoch != previous_epoch {
+                return Err(Error::OwnStationSessionChanged);
+            }
             // Another runner may already have rotated the shared session while
             // this request was still in flight with the previous transport.
             // The SessionEngine cooldown then legitimately returns the current
@@ -298,7 +312,11 @@ where
             self.clear_cached_transport();
             return Ok(true);
         }
-        self.persist_current_state().await?;
+        self.persist_state_if_needed(current_epoch, &current_state)
+            .await?;
+        if self.session.current_snapshot() != Some((current_state, current_epoch)) {
+            return Err(Error::OwnStationSessionChanged);
+        }
         self.clear_cached_transport();
         Ok(true)
     }
@@ -312,9 +330,9 @@ where
     /// An overlapping refresh fails locally; its unconfirmed predecessor must
     /// never satisfy this stronger requirement.
     pub async fn refresh_for_sensitive_action(&self) -> Result<F::Transport> {
-        let previous_state = self
+        let (previous_state, _previous_epoch) = self
             .session
-            .current_state()
+            .current_snapshot()
             .ok_or_else(|| Error::Protocol("no active session grant".to_owned()))?;
         let refresh_options = self.options_for(&previous_state)?;
         let refreshed = self
@@ -325,28 +343,30 @@ where
                 &self.state_store,
             )
             .await?;
-        let state = self
+        let (state, epoch) = self
             .session
-            .current_state()
+            .current_snapshot()
             .ok_or(Error::OwnStationSessionChanged)?;
-        if state.pending_refresh.is_some()
+        if state.account_id != previous_state.account_id
+            || state.device_id != previous_state.device_id
+            || state.pending_refresh.is_some()
             || state.handle() != refreshed
             || state.expires_at <= self.clock.now()
         {
             return Err(Error::OwnStationSessionChanged);
         }
-        self.persist_state_if_needed(&state).await?;
-        if self.session.current_state().as_ref() != Some(&state) {
+        self.persist_state_if_needed(epoch, &state).await?;
+        if self.session.current_snapshot() != Some((state.clone(), epoch)) {
             return Err(Error::OwnStationSessionChanged);
         }
         let transport = self.factory.build(&state)?;
-        if self.session.current_state().as_ref() != Some(&state)
+        if self.session.current_snapshot() != Some((state.clone(), epoch))
             || state.expires_at <= self.clock.now()
         {
             return Err(Error::OwnStationSessionChanged);
         }
         self.clear_cached_transport();
-        *self.cache_lock() = Some((state, transport.clone()));
+        *self.cache_lock() = Some((epoch, state, transport.clone()));
         Ok(transport)
     }
 
@@ -361,48 +381,56 @@ where
     }
 
     async fn provide_authenticated(&self) -> Result<F::Transport> {
-        let current = self
+        let (initial_state, _initial_epoch) = self
             .session
-            .current_state()
+            .current_snapshot()
             .ok_or_else(|| Error::Protocol("no active session grant".to_owned()))?;
-        let refresh_options = self.options_for(&current)?;
+        let refresh_options = self.options_for(&initial_state)?;
         self.session
             .refresh_if_due_with_store(refresh_options, self.clock.clone(), &self.state_store)
             .await?;
-        let state = self
+        let (state, epoch) = self
             .session
-            .current_state()
+            .current_snapshot()
             .ok_or_else(|| Error::Protocol("no active session grant".to_owned()))?;
-        self.persist_state_if_needed(&state).await?;
-        if let Some((cached_state, transport)) = self.cache_lock().as_ref()
+        if state.account_id != initial_state.account_id
+            || state.device_id != initial_state.device_id
+        {
+            return Err(Error::OwnStationSessionChanged);
+        }
+        self.persist_state_if_needed(epoch, &state).await?;
+        if self.session.current_snapshot() != Some((state.clone(), epoch)) {
+            return Err(Error::OwnStationSessionChanged);
+        }
+        if let Some((cached_epoch, cached_state, transport)) = self.cache_lock().as_ref()
+            && *cached_epoch == epoch
             && cached_state == &state
         {
             return Ok(transport.clone());
         }
         let transport = self.factory.build(&state)?;
-        *self.cache_lock() = Some((state.clone(), transport.clone()));
+        if self.session.current_snapshot() != Some((state.clone(), epoch)) {
+            return Err(Error::OwnStationSessionChanged);
+        }
+        *self.cache_lock() = Some((epoch, state.clone(), transport.clone()));
         Ok(transport)
     }
 
-    fn cache_lock(&self) -> std::sync::MutexGuard<'_, Option<(SessionGrantState, F::Transport)>> {
+    fn cache_lock(
+        &self,
+    ) -> std::sync::MutexGuard<'_, Option<(u64, SessionGrantState, F::Transport)>> {
         self.cached.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    async fn persist_current_state(&self) -> Result<()> {
-        let state = self
-            .session
-            .current_state()
-            .ok_or_else(|| Error::Protocol("no active session grant".to_owned()))?;
-        self.persist_state_if_needed(&state).await
-    }
-
-    async fn persist_state_if_needed(&self, state: &SessionGrantState) -> Result<()> {
+    async fn persist_state_if_needed(&self, epoch: u64, state: &SessionGrantState) -> Result<()> {
         if self
             .persisted_state
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .as_ref()
-            == Some(state)
+            .is_some_and(|(persisted_epoch, persisted_state)| {
+                *persisted_epoch == epoch && persisted_state == state
+            })
         {
             return Ok(());
         }
@@ -416,12 +444,15 @@ where
                 return Err(Error::OwnStationSessionChanged);
             }
         }
+        if !self.session.matches_epoch(epoch) {
+            return Err(Error::OwnStationSessionChanged);
+        }
         // The engine has already installed a successor through atomic CAS.
         // Verification must never repair a changed durable slot by blind write.
         *self
             .persisted_state
             .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(state.clone());
+            .unwrap_or_else(PoisonError::into_inner) = Some((epoch, state.clone()));
         Ok(())
     }
 }

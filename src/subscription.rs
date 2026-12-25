@@ -5,14 +5,123 @@ use std::future::Future;
 use std::time::Duration;
 
 use arkret_models_collaboration::sync_frames::account_subscribe::{
-    AccountStreamInterrupt, AccountSubscribeBatch, AccountSubscribeParameters,
-    AccountSubscribeReadAction,
+    AccountStreamInterrupt, AccountSubscribeBatch, AccountSubscribeFrameKind,
+    AccountSubscribeParameters, AccountSubscribeReadAction,
 };
-use arkret_wire::{ActorId, DeviceId, DidCoreId};
+use arkret_wire::{ActorId, DeviceId, DidCoreId, StreamRef};
 
 use crate::{
-    AccountCursorCheckpoint, CursorScope, CursorStore, Executor, MaybeSend, MaybeSendSync, Result,
+    AccountCursorCheckpoint, CursorScope, CursorStore, Error, Executor, MaybeSend, MaybeSendSync,
+    Result,
 };
+
+/// Result classification for one verified account batch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VerifiedBatchOutcome {
+    /// Batch carried no frames; checkpoint advances without fabricating a delta.
+    EmptyCheckpoint,
+    /// Batch carried one or more verified frames committed with the checkpoint.
+    Applied,
+    /// Batch demanded a baseline resync; caller must not write the pre-batch
+    /// checkpoint back over cleared state.
+    ResyncRequired,
+}
+
+/// Pre-validated commit plan for one account batch.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VerifiedBatchPlan {
+    pub outcome: VerifiedBatchOutcome,
+    pub persist_checkpoint: bool,
+    pub advance_cursor: Option<String>,
+    pub invalidate_sidecar: bool,
+    pub last_private_frame_index: Option<usize>,
+}
+
+/// Validates private-stream isolation and computes the atomic checkpoint plan
+/// for a verified account batch before any state or cursor write occurs.
+pub fn plan_verified_batch(
+    batch: &AccountSubscribeBatch,
+    next_checkpoint: Option<&AccountCursorCheckpoint>,
+    allowed_private_stream: Option<&StreamRef>,
+) -> Result<VerifiedBatchPlan> {
+    let mut has_resync = false;
+    let mut last_private_frame_index = None;
+    for (index, frame) in batch.frames.iter().enumerate() {
+        if frame.kind == AccountSubscribeFrameKind::ResyncRequired {
+            has_resync = true;
+            last_private_frame_index = Some(index);
+        }
+        let mut saw_private = false;
+        for (entry_index, entry) in frame.sidecar_windows.iter().flatten().enumerate() {
+            if entry_index != 0 || allowed_private_stream != Some(&entry.window.stream_ref) {
+                return Err(Error::Protocol(
+                    "unexpected private stream in account window".to_owned(),
+                ));
+            }
+            saw_private = true;
+        }
+        if saw_private {
+            last_private_frame_index = Some(index);
+        }
+    }
+    if has_resync {
+        return Ok(VerifiedBatchPlan {
+            outcome: VerifiedBatchOutcome::ResyncRequired,
+            persist_checkpoint: false,
+            advance_cursor: None,
+            invalidate_sidecar: true,
+            last_private_frame_index,
+        });
+    }
+    let outcome = if batch.frames.is_empty() {
+        VerifiedBatchOutcome::EmptyCheckpoint
+    } else {
+        VerifiedBatchOutcome::Applied
+    };
+    Ok(VerifiedBatchPlan {
+        outcome,
+        persist_checkpoint: next_checkpoint.is_some(),
+        advance_cursor: Some(batch.cursor.clone()),
+        invalidate_sidecar: last_private_frame_index.is_some(),
+        last_private_frame_index,
+    })
+}
+
+/// Runs one verified account batch under strict plan-before-write ordering:
+/// invalid private streams fail closed before projection, `ResyncRequired`
+/// never rewrites a stale checkpoint, and empty checkpoints advance without
+/// fabricating product deltas.
+pub async fn commit_verified_batch_atomic<C, F, Fut>(
+    scope: CursorScope,
+    batch: &AccountSubscribeBatch,
+    next_checkpoint: Option<AccountCursorCheckpoint>,
+    allowed_private_stream: Option<&StreamRef>,
+    cursors: &C,
+    project: F,
+) -> Result<VerifiedBatchOutcome>
+where
+    C: CursorStore,
+    F: FnOnce(&VerifiedBatchPlan, Option<(CursorScope, AccountCursorCheckpoint)>) -> Fut,
+    Fut: Future<Output = Result<()>>,
+{
+    let plan = plan_verified_batch(batch, next_checkpoint.as_ref(), allowed_private_stream)?;
+    match plan.outcome {
+        VerifiedBatchOutcome::ResyncRequired => {
+            project(&plan, None).await?;
+        }
+        VerifiedBatchOutcome::EmptyCheckpoint => {
+            project(&plan, None).await?;
+            if let Some(checkpoint) = next_checkpoint {
+                cursors.save_account_checkpoint(scope, checkpoint).await?;
+            }
+        }
+        VerifiedBatchOutcome::Applied => {
+            let commit_checkpoint = next_checkpoint.map(|checkpoint| (scope, checkpoint));
+            project(&plan, commit_checkpoint).await?;
+        }
+    }
+    Ok(plan.outcome)
+}
 
 pub trait AccountSubscribeTransport: MaybeSendSync {
     fn subscribe<'a>(
@@ -934,6 +1043,115 @@ mod tests {
                 .await
                 .is_err()
         );
+        assert_eq!(
+            store.load(scope()).await.unwrap().as_deref(),
+            Some("ak:cursor:b2xk")
+        );
+    }
+
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+    #[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
+    async fn plan_verified_batch_resync_and_empty_checkpoint_contracts() {
+        let checkpoint = AccountCursorCheckpoint {
+            cursor: "ak:cursor:bmV4dA".to_owned(),
+            station_cas: Default::default(),
+        };
+        let empty = AccountSubscribeBatch {
+            frames: Vec::new(),
+            cursor: checkpoint.cursor.clone(),
+            reconnect_after_ms: None,
+        };
+        let empty_plan = plan_verified_batch(&empty, Some(&checkpoint), None).unwrap();
+        assert_eq!(empty_plan.outcome, VerifiedBatchOutcome::EmptyCheckpoint);
+        assert!(empty_plan.persist_checkpoint);
+        assert_eq!(
+            empty_plan.advance_cursor.as_deref(),
+            Some("ak:cursor:bmV4dA")
+        );
+        assert!(!empty_plan.invalidate_sidecar);
+        assert_eq!(empty_plan.last_private_frame_index, None);
+
+        let resync_frame: arkret_models_collaboration::sync_frames::account_subscribe::AccountSubscribeFrame =
+            serde_json::from_value(serde_json::json!({
+                "kind": "resync_required",
+                "reason": "baseline_reset"
+            }))
+            .unwrap();
+        let resync = AccountSubscribeBatch {
+            frames: vec![resync_frame],
+            cursor: checkpoint.cursor.clone(),
+            reconnect_after_ms: None,
+        };
+        let resync_plan = plan_verified_batch(&resync, Some(&checkpoint), None).unwrap();
+        assert_eq!(resync_plan.outcome, VerifiedBatchOutcome::ResyncRequired);
+        assert!(!resync_plan.persist_checkpoint);
+        assert_eq!(resync_plan.advance_cursor, None);
+        assert!(resync_plan.invalidate_sidecar);
+        assert_eq!(resync_plan.last_private_frame_index, Some(0));
+    }
+
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+    #[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
+    async fn commit_verified_batch_atomic_preserves_cursor_on_resync_and_failure() {
+        let store = crate::MemoryStore::new();
+        let old_checkpoint = AccountCursorCheckpoint {
+            cursor: "ak:cursor:b2xk".to_owned(),
+            station_cas: Default::default(),
+        };
+        let next_checkpoint = AccountCursorCheckpoint {
+            cursor: "ak:cursor:bmV4dA".to_owned(),
+            station_cas: Default::default(),
+        };
+        store
+            .save_account_checkpoint(scope(), old_checkpoint.clone())
+            .await
+            .unwrap();
+
+        let empty = AccountSubscribeBatch {
+            frames: Vec::new(),
+            cursor: next_checkpoint.cursor.clone(),
+            reconnect_after_ms: None,
+        };
+        let failed = commit_verified_batch_atomic(
+            scope(),
+            &empty,
+            Some(next_checkpoint.clone()),
+            None,
+            &store,
+            |_plan, _checkpoint| async { Err(Error::Protocol("inject failure".to_owned())) },
+        )
+        .await;
+        assert!(failed.is_err());
+        assert_eq!(
+            store.load(scope()).await.unwrap().as_deref(),
+            Some("ak:cursor:b2xk")
+        );
+
+        let resync_frame: arkret_models_collaboration::sync_frames::account_subscribe::AccountSubscribeFrame =
+            serde_json::from_value(serde_json::json!({
+                "kind": "resync_required",
+                "reason": "baseline_reset"
+            }))
+            .unwrap();
+        let resync = AccountSubscribeBatch {
+            frames: vec![resync_frame],
+            cursor: next_checkpoint.cursor.clone(),
+            reconnect_after_ms: None,
+        };
+        let outcome = commit_verified_batch_atomic(
+            scope(),
+            &resync,
+            Some(next_checkpoint),
+            None,
+            &store,
+            |_plan, checkpoint| async move {
+                assert!(checkpoint.is_none());
+                Ok(())
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome, VerifiedBatchOutcome::ResyncRequired);
         assert_eq!(
             store.load(scope()).await.unwrap().as_deref(),
             Some("ak:cursor:b2xk")
