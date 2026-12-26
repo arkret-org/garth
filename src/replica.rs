@@ -98,7 +98,7 @@ impl RealmReplica {
     ) -> Result<()> {
         request.validate()?;
         if request.realm_id != self.realm_id
-            || bundle.realm_id != self.realm_id
+            || bundle.current_assertion.realm_id != self.realm_id
             || freshness.expected_nonce != request.nonce
         {
             return Err(Error::Protocol(

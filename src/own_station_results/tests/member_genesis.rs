@@ -204,7 +204,6 @@ pub(crate) fn native_client(
     )
     .unwrap();
     let bundle = arkret_wire::RealmAuthorityBundle {
-        realm_id: original.event.realm_id().unwrap(),
         genesis_event: original.event.clone(),
         genesis_commit: original.commit.clone(),
         producer_signer_fact: None,

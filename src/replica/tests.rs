@@ -206,7 +206,6 @@ fn verified_scan_rejects_bad_late_commit_atomically_then_accepts_signed_page() {
     )
     .unwrap();
     let bundle = RealmAuthorityBundle {
-        realm_id: realm_id.clone(),
         genesis_event: genesis.clone(),
         genesis_commit: genesis_commit.clone(),
         producer_signer_fact: None,

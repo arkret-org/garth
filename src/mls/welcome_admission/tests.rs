@@ -196,9 +196,7 @@ fn claim_record() -> KeyPackageClaimRecord {
         claim_id: "ak:keypackage_claim:0196419b-0000-7000-8000-000000000050".to_owned(),
         keypackage_ref: arkret_canonical::sha256_digest(KEYPACKAGE),
         actor_id: recipient(),
-        principal_id: Some(DidCoreId::new("ak:did_core:web:bob.example").unwrap()),
         device_id: Some(device_id()),
-        agent_id: None,
         agent_verification_method: None,
         keypackage: arkret_canonical::base64url_encode(KEYPACKAGE),
         capabilities: vec!["ak.content.v1".to_owned()],
@@ -443,7 +441,6 @@ fn realm_recipient_requires_verified_governance_and_preserves_original_claim_des
     welcome.recipient_actor_id = actor.clone();
     let mut record = claim_record();
     record.actor_id = actor.clone();
-    record.principal_id = None;
     let mut claims = outcome(vec![record]);
     claims.claim_receipt.claim_authority_ref = Some(
         arkret_wire::StreamCommitAuthorityRef::GenesisOrChangeEvent(authorization()),
@@ -596,7 +593,6 @@ fn verified_governance() -> (
     )
     .unwrap();
     let bundle = RealmAuthorityBundle {
-        realm_id: realm,
         genesis_event: genesis.clone(),
         genesis_commit: commit,
         producer_signer_fact: None,
@@ -644,7 +640,6 @@ fn realm_recipient_binds_claim_to_verified_governance_and_exact_tenure() {
     welcome.recipient_actor_id = actor.clone();
     let mut record = claim_record();
     record.actor_id = actor.clone();
-    record.principal_id = None;
     let mut claims = outcome(vec![record]);
     claims.claims[0].claim_attestation.mls_group_id = mls_group_id_for_realm(&realm).unwrap();
     claims.claim_receipt.claim_authority_ref = Some(

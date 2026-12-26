@@ -1073,8 +1073,7 @@ mod tests {
 
         let resync_frame: arkret_models_collaboration::sync_frames::account_subscribe::AccountSubscribeFrame =
             serde_json::from_value(serde_json::json!({
-                "kind": "resync_required",
-                "reason": "baseline_reset"
+                "kind": "resync_required"
             }))
             .unwrap();
         let resync = AccountSubscribeBatch {
@@ -1129,8 +1128,7 @@ mod tests {
 
         let resync_frame: arkret_models_collaboration::sync_frames::account_subscribe::AccountSubscribeFrame =
             serde_json::from_value(serde_json::json!({
-                "kind": "resync_required",
-                "reason": "baseline_reset"
+                "kind": "resync_required"
             }))
             .unwrap();
         let resync = AccountSubscribeBatch {

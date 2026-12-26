@@ -179,7 +179,7 @@ pub fn build_successor_realm_draft(
     let scope = archive
         .scopes
         .iter()
-        .find(|scope| &scope.authority_bundle.realm_id == predecessor_realm_id)
+        .find(|scope| &scope.authority_bundle.current_assertion.realm_id == predecessor_realm_id)
         .ok_or_else(|| {
             PortableArchiveError::PredecessorScopeNotFound(predecessor_realm_id.clone())
         })?;
@@ -210,7 +210,7 @@ fn predecessor_ref_for_scope(scope: &ExportedScope) -> HistoricalPredecessorRef 
         .as_ref()
         .map(|snapshot| snapshot.snapshot_id.clone());
     HistoricalPredecessorRef {
-        predecessor_realm_id: scope.authority_bundle.realm_id.clone(),
+        predecessor_realm_id: scope.authority_bundle.current_assertion.realm_id.clone(),
         frozen_at_commit_id,
         predecessor_snapshot_id,
     }
@@ -230,8 +230,8 @@ mod tests {
     }
 
     fn sample_account_id() -> AccountId {
-        let principal = DidCoreId::new("did:web:alice.example").unwrap();
-        let station = DidCoreId::new("did:web:station.example").unwrap();
+        let principal = DidCoreId::new("ak:did_core:web:alice.example").unwrap();
+        let station = DidCoreId::new("ak:did_core:web:station.example").unwrap();
         AccountId::new(principal, station)
     }
 
@@ -252,10 +252,20 @@ mod tests {
 
     #[test]
     fn build_archive_rejects_empty_local_view_and_traversal_blob() {
+        assert!(matches!(
+            make_local_decrypted_view(
+                None,
+                sample_event_id(),
+                StreamCommitId::from_digest([0x05; 32]),
+                None,
+                None,
+            ),
+            Err(PortableArchiveError::InvalidLocalView(_))
+        ));
         let account_id = sample_account_id();
         let now = Timestamp::now();
         let bad_blob = ExportedBlob {
-            blob_ref: BlobRef::new(format!("sha256:{}", "a".repeat(64))).unwrap(),
+            blob_ref: BlobRef::from_bytes(b"archive blob"),
             size_bytes: 12,
             archive_path: "../escape.bin".to_owned(),
         };

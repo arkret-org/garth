@@ -435,7 +435,6 @@ mod tests {
         };
         let nonce = Base64UrlString::new("AAAAAAAAAAAAAAAAAAAAAA").unwrap();
         RealmAuthorityBundle {
-            realm_id: crate::test_fixtures::realm_id(),
             genesis_event,
             genesis_commit,
             producer_signer_fact: None,

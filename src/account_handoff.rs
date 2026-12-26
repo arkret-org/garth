@@ -644,14 +644,11 @@ pub fn identity_creation_register_request(
     .map_err(|error| protocol(error.to_string()))?;
     let request = AccountRegisterRequestBody {
         published_identity: None,
-        principal_id: validated.principal_id,
-        did: validated.did.clone(),
         display_name,
         proof: None,
         identity_creation: Some(IdentityCreationRegistration {
             identity_creation_lease_handle: lease.identity_creation_lease_handle.clone(),
             lease_fence: lease.fence,
-            did: validated.did.clone(),
             principal_registration_anchor: principal_registration_anchor.clone(),
             registration_did_evidence_draft,
             control_proof,
@@ -678,8 +675,6 @@ pub fn validate_identity_creation_outcome(
     let receipt = &outcome.binding_receipt;
     receipt.validate_shape()?;
     if receipt.account_subject != registration.control_proof.account_subject
-        || receipt.principal_id != request.principal_id
-        || receipt.did != request.did
         || receipt.identity_creation_lease_handle.as_str()
             != registration.identity_creation_lease_handle.as_str()
         || receipt.lease_fence != registration.lease_fence

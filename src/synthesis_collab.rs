@@ -292,13 +292,6 @@ mod tests {
         StrandId::new(arkret_identifiers::encode_event_token("ak:strand:", bytes)).unwrap()
     }
 
-    fn sample_device_id(seed: u8) -> DeviceId {
-        let mut bytes = [0u8; 33];
-        bytes[0] = 0x01;
-        bytes[1] = seed;
-        DeviceId::new(arkret_identifiers::encode_event_token("ak:device:", bytes)).unwrap()
-    }
-
     fn cursor_frame(
         strand_id: &StrandId,
         base: Option<StreamCommitId>,
@@ -333,7 +326,7 @@ mod tests {
     fn tracks_peer_cursors_and_buffers_updates_until_threshold() {
         let realm = sample_realm_id();
         let strand = sample_strand_id(1);
-        let peer = sample_device_id(2);
+        let peer = crate::test_fixtures::device_id();
         let base = Some(StreamCommitId::from_digest([0xaa; 32]));
         let mut session = SynthesisCollabSession::new(realm, strand.clone(), base.clone(), 2)
             .expect("valid session");
@@ -381,7 +374,7 @@ mod tests {
     fn stale_base_forces_reanchor_before_checkpoint_draft() {
         let realm = sample_realm_id();
         let strand = sample_strand_id(1);
-        let peer = sample_device_id(2);
+        let peer = crate::test_fixtures::device_id();
         let base_v1 = Some(StreamCommitId::from_digest([0x11; 32]));
         let base_v2 = Some(StreamCommitId::from_digest([0x22; 32]));
         let mut session = SynthesisCollabSession::new(realm, strand.clone(), base_v1.clone(), 4)

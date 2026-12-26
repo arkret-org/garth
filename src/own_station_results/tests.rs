@@ -3649,7 +3649,6 @@ fn high_sensitivity_events_enforce_g_signed_stream_commit_and_reject_stale_autho
     )
     .unwrap();
     let bundle = RealmAuthorityBundle {
-        realm_id,
         genesis_event,
         genesis_commit,
         producer_signer_fact: None,

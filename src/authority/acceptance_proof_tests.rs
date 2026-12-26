@@ -158,7 +158,6 @@ fn receipts_require_signed_authority_and_exact_frozen_events() {
     )
     .unwrap();
     let bundle = RealmAuthorityBundle {
-        realm_id: realm_id.clone(),
         genesis_event: genesis.clone(),
         genesis_commit: genesis_commit.clone(),
         producer_signer_fact: None,
