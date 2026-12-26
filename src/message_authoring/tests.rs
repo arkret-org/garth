@@ -192,7 +192,14 @@ fn restored_local_intent_keeps_the_exact_sign_and_queue_boundary() {
 #[test]
 fn registered_failures_keep_permission_revision_precondition_and_epoch_distinct() {
     for (code, recovery) in [
-        ("cas_conflict", MessageAuthoringRecovery::PrepareAgain),
+        (
+            "commit_revision_mismatch",
+            MessageAuthoringRecovery::PrepareAgain,
+        ),
+        (
+            "policy_revision_rollback",
+            MessageAuthoringRecovery::PrepareAgain,
+        ),
         ("device_revoked", MessageAuthoringRecovery::FailClosed),
         ("failed_precondition", MessageAuthoringRecovery::FailClosed),
         (
@@ -207,7 +214,7 @@ fn registered_failures_keep_permission_revision_precondition_and_epoch_distinct(
         });
         assert_eq!(failure.recovery(), recovery);
         match code {
-            "cas_conflict" => assert!(matches!(
+            "commit_revision_mismatch" | "policy_revision_rollback" => assert!(matches!(
                 failure,
                 MessageAuthoringFailure::RevisionConflict { .. }
             )),
@@ -228,7 +235,7 @@ fn registered_failures_keep_permission_revision_precondition_and_epoch_distinct(
 }
 
 #[test]
-fn domain_failed_precondition_requires_explicit_exact_revision_context() {
+fn domain_revision_conflict_requires_its_registered_reason_and_consistent_readback() {
     use arkret_wire::{CurrentRevision, CurrentSelector, CurrentState, StreamCommitId, StreamRef};
     let selector = CurrentSelector::DeviceGeneration;
     let stream = StreamRef::Realm {
@@ -253,7 +260,7 @@ fn domain_failed_precondition_requires_explicit_exact_revision_context() {
     let error = Error::Api {
         status: 409,
         error: Box::new(arkret_wire::Problem::new(
-            "failed_precondition",
+            "commit_revision_mismatch",
             409,
             "precondition failed",
         )),
@@ -282,6 +289,18 @@ fn domain_failed_precondition_requires_explicit_exact_revision_context() {
     ));
     assert_eq!(
         classify_message_authoring_error(&error).recovery(),
+        MessageAuthoringRecovery::PrepareAgain
+    );
+    let unrelated = Error::Api {
+        status: 409,
+        error: Box::new(arkret_wire::Problem::from_code(
+            "failed_precondition",
+            "commit_revision_mismatch",
+        )),
+        retry_after: None,
+    };
+    assert_eq!(
+        classify_message_authoring_error_with_revision(&unrelated, &stale).recovery(),
         MessageAuthoringRecovery::FailClosed
     );
     let epoch_pending = Error::Api {
@@ -465,7 +484,7 @@ fn an_uncovered_checkpoint_problem_pauses_for_the_repair_commit() {
 #[test]
 fn send_gate_identity_comes_from_registered_codes_not_detail_text() {
     let wording = arkret_wire::Problem::new(
-        "conflict",
+        "failed_precondition",
         409,
         "epoch_mismatch: epoch_update_required mls_governance_binding_stale",
     );
@@ -492,6 +511,36 @@ fn send_gate_identity_comes_from_registered_codes_not_detail_text() {
         .recovery(),
         MessageAuthoringRecovery::FailClosed
     );
+}
+
+#[test]
+fn shared_admission_never_retries_private_conflicts_or_misprojected_reasons() {
+    use arkret_wire::{Problem, ReasonCode, RecoveryClass};
+    for reason in [
+        ReasonCode::COMMIT_REVISION_MISMATCH,
+        ReasonCode::POLICY_REVISION_ROLLBACK,
+    ] {
+        let rejection = classify_authority_rejection(reason);
+        assert_eq!(rejection.recovery(), MessageAuthoringRecovery::PrepareAgain);
+        assert!(!rejection.may_retry_frozen_submission());
+    }
+    let mut wrong_class = Problem::from_code(ReasonCode::COMMIT_REVISION_MISMATCH, "fixture");
+    wrong_class.recovery_class = RecoveryClass::IsolateScopeDegrade;
+    for problem in [
+        Problem::from_code("cas_conflict", "fixture"),
+        problem_with_reason("cas_conflict", ReasonCode::EPOCH_MISMATCH),
+        problem_with_reason("cas_conflict", ReasonCode::COMMIT_REVISION_MISMATCH),
+        Problem::from_code(ReasonCode::STATE_MISMATCH, "fixture"),
+        Problem::from_code(ReasonCode::CONTACT_LINEAGE_CONFLICT, "fixture"),
+        wrong_class,
+    ] {
+        let failure = classify_message_authoring_error(&Error::Api {
+            status: 409,
+            error: Box::new(problem),
+            retry_after: None,
+        });
+        assert_eq!(failure.recovery(), MessageAuthoringRecovery::FailClosed);
+    }
 }
 
 #[test]
@@ -635,9 +684,6 @@ fn retry_decision_covers_every_recovery_branch() {
 }
 
 fn problem_with_reason(code: &str, reason: &str) -> arkret_wire::Problem {
-    let mut problem = arkret_wire::Problem::new(code, 409, "stale binding");
-    problem
-        .extensions
-        .insert("reason_code".to_owned(), json!(reason));
-    problem
+    arkret_wire::Problem::new(code, 409, "stale binding")
+        .with_extension("reason_code", json!(reason))
 }

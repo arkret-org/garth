@@ -287,7 +287,7 @@ pub enum MessageAuthoringFailure {
     PlaintextRefused {
         detail: String,
     },
-    /// Top-level `epoch_mismatch`: the frozen MLS epoch / group state differs
+    /// `failed_precondition` / `epoch_mismatch`: the frozen MLS epoch / group state differs
     /// from the ready current group, so the group has to be refreshed and the
     /// body encrypted again into a new request.
     EncryptionContextChanged {
@@ -442,7 +442,7 @@ impl std::fmt::Display for MessageAuthoringFailure {
 /// (`mls_governance_binding_stale`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MlsSendRefusal {
-    /// Top-level `epoch_mismatch` (HTTP 409): the frozen epoch or
+    /// `failed_precondition` / `epoch_mismatch` (HTTP 409): the frozen epoch or
     /// `group_state_ref` differs from the ready current group. Refresh the
     /// group, then encrypt a new request.
     EpochMismatch,
@@ -455,14 +455,9 @@ pub enum MlsSendRefusal {
 impl MlsSendRefusal {
     /// Classify one problem document by its typed registered identity.
     pub fn from_problem(problem: &arkret_wire::Problem) -> Option<Self> {
-        match (problem.error_code()?, problem_reason_code(problem)?) {
-            (arkret_wire::ErrorCode::CasConflict, arkret_wire::ReasonCode::EpochMismatch) => {
-                Some(Self::EpochMismatch)
-            }
-            (
-                arkret_wire::ErrorCode::FailedPrecondition,
-                arkret_wire::ReasonCode::EpochUpdateRequired,
-            ) => Some(Self::EpochUpdateRequired),
+        match admission_precondition_reason(problem)? {
+            arkret_wire::ReasonCode::EpochMismatch => Some(Self::EpochMismatch),
+            arkret_wire::ReasonCode::EpochUpdateRequired => Some(Self::EpochUpdateRequired),
             _ => None,
         }
     }
@@ -482,6 +477,19 @@ impl MlsSendRefusal {
             Self::EpochUpdateRequired => MessageAuthoringFailure::EpochCommitPending { detail },
         }
     }
+}
+
+/// Resolve a registered precondition only when its complete projection agrees.
+pub fn admission_precondition_reason(
+    problem: &arkret_wire::Problem,
+) -> Option<arkret_wire::ReasonCode> {
+    let reason = problem_reason_code(problem)?;
+    let (code, status, recovery) = arkret_wire::error_codes::problem_projection(reason.as_str())?;
+    (code == arkret_wire::ErrorCode::FailedPrecondition
+        && problem.error_code() == Some(code)
+        && problem.status == status
+        && problem.recovery_class == recovery)
+        .then_some(reason)
 }
 
 /// The typed `reason_code` extension of a problem document, if present.
@@ -533,19 +541,18 @@ impl DomainRevisionContext {
     }
 }
 
-/// A failed_precondition can name either a CAS mismatch or another gate. Only
-/// an explicit operation context with a different exact current revision can
-/// select re-prepare; ordinary MessageCreate has no such context.
+/// An unchanged readback cannot confirm a claimed revision conflict.
+/// A changed readback alone never reclassifies a terminal precondition.
 pub fn classify_message_authoring_error_with_revision(
     error: &Error,
     context: &DomainRevisionContext,
 ) -> MessageAuthoringFailure {
     if let Error::Api { error: problem, .. } = error
-        && problem.error_code() == Some(arkret_wire::ErrorCode::FailedPrecondition)
-        && !problem.extensions.contains_key("reason_code")
-        && context.revision_changed()
+        && admission_precondition_reason(problem)
+            == Some(arkret_wire::ReasonCode::CommitRevisionMismatch)
+        && !context.revision_changed()
     {
-        return MessageAuthoringFailure::RevisionConflict {
+        return MessageAuthoringFailure::PreconditionFailed {
             detail: problem.detail.clone(),
         };
     }
@@ -558,14 +565,29 @@ pub fn classify_message_authoring_error_with_revision(
 /// because a submission that left the device may still have been committed.
 /// Nothing here widens an error into a retry the contract does not allow.
 pub fn classify_message_authoring_error(error: &Error) -> MessageAuthoringFailure {
-    let Error::Api { error, .. } = error else {
+    let Error::Api { status, error, .. } = error else {
         return MessageAuthoringFailure::SubmissionOutcomeUnknown {
             detail: error.to_string(),
         };
     };
     let detail = error.detail.clone();
+    if *status != error.status {
+        return MessageAuthoringFailure::Refused {
+            code: error.code().to_owned(),
+            detail,
+        };
+    }
     if let Some(refusal) = MlsSendRefusal::from_problem(error) {
         return refusal.failure(detail);
+    }
+    if matches!(
+        admission_precondition_reason(error),
+        Some(
+            arkret_wire::ReasonCode::CommitRevisionMismatch
+                | arkret_wire::ReasonCode::PolicyRevisionRollback
+        )
+    ) {
+        return MessageAuthoringFailure::RevisionConflict { detail };
     }
     let reason = problem_reason_code(error)
         .unwrap_or_else(|| arkret_wire::ReasonCode::from_wire(error.code()));
@@ -587,6 +609,13 @@ pub fn classify_authority_rejection(reason_code: &str) -> MessageAuthoringFailur
     let detail = reason_code.to_owned();
     if let Some(refusal) = MlsSendRefusal::from_rejection_reason(reason_code) {
         return refusal.failure(detail);
+    }
+    if matches!(
+        reason_code,
+        arkret_wire::ReasonCode::COMMIT_REVISION_MISMATCH
+            | arkret_wire::ReasonCode::POLICY_REVISION_ROLLBACK
+    ) {
+        return MessageAuthoringFailure::RevisionConflict { detail };
     }
     let reason_failure = classify_reason(
         arkret_wire::ReasonCode::from_wire(reason_code),
@@ -615,7 +644,6 @@ fn classify_registered_error(
             Some(MessageAuthoringFailure::DependencyUnavailable { detail })
         }
         ErrorCode::DuplicateConflict => Some(MessageAuthoringFailure::DuplicateConflict { detail }),
-        ErrorCode::CasConflict => Some(MessageAuthoringFailure::RevisionConflict { detail }),
         ErrorCode::FailedPrecondition => {
             Some(MessageAuthoringFailure::PreconditionFailed { detail })
         }

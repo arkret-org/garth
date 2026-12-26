@@ -373,7 +373,7 @@ pub fn runtime_subject(
 fn build_direct_authorize_payload(
     verified: &VerifiedAgentKeyClaim,
     key_state: &KeyState,
-    key_id: NonEmptyString,
+    key_id: arkret_wire::AgentKeyId,
     certificate: EndpointCapabilityCert,
     now: Timestamp,
 ) -> Result<AgentKeyAuthorizePayload> {
@@ -416,6 +416,7 @@ fn build_direct_authorize_payload(
         endpoint_capability_certificate: Some(certificate),
         agent_id: key_state.agent_id.clone(),
         key_id,
+        runtime_installation_id: verified.claim.runtime_installation_id.clone(),
         public_key,
         accountable_principal_id: key_state.controller_account_id.principal_id.clone(),
         agent_key_scope: verified.scope.clone(),
@@ -431,7 +432,7 @@ fn build_direct_authorize_payload(
 /// Build a schema-valid `ak.agent.key.revoke` payload for an active runtime key.
 fn build_direct_revoke_payload(
     key_state: &KeyState,
-    key_id: NonEmptyString,
+    key_id: arkret_wire::AgentKeyId,
     revoked_at: Timestamp,
 ) -> Result<AgentKeyRevokePayload> {
     if !key_state
@@ -591,6 +592,7 @@ fn bind_reconfirmation<'a>(
         && prior.endpoint_subject == subject
         && state.active_authorizations.iter().any(|a| {
             a.key_id == payload.key_id
+                && a.runtime_installation_id == payload.runtime_installation_id
                 && a.verification_method == payload.public_key.verification_method
                 && &a.authorized_event_ref == event_id
         }))
@@ -783,7 +785,7 @@ impl ReviewedRuntimeKey {
         let payload = build_direct_authorize_payload(
             &self.verified,
             state,
-            NonEmptyString::new(key_id.as_str()).map_err(rejected)?,
+            key_id.clone(),
             certificate,
             now,
         )?;
@@ -793,7 +795,7 @@ impl ReviewedRuntimeKey {
 
 pub fn revoke_runtime_key(
     state: &KeyState,
-    key_id: NonEmptyString,
+    key_id: arkret_wire::AgentKeyId,
     now: Timestamp,
 ) -> Result<EventIntent> {
     let payload = build_direct_revoke_payload(state, key_id, now)?;

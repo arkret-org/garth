@@ -745,10 +745,10 @@ mod tests {
         let transport = ScriptedTransport::new(Vec::new());
         transport.responses.lock().unwrap().extend([
             Err(Error::Api {
-                status: 410,
+                status: 409,
                 error: Box::new(arkret_wire::Problem::new(
                     "cursor_expired",
-                    410,
+                    409,
                     "cursor has expired",
                 )),
                 retry_after: None,

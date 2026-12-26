@@ -26,7 +26,8 @@ fn sample_key_state() -> (AccountId, AccountId, KeyState) {
             constraints: Default::default(),
         },
         active_authorizations: vec![AgentKeyAuthorizationState {
-            key_id: NonEmptyString::new("agent-key-old").unwrap(),
+            key_id: arkret_wire::AgentKeyId::new("agent-key-old").unwrap(),
+            runtime_installation_id: None,
             verification_method: DidUrl::new(
                 "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK#agent-key-old",
             )
@@ -48,7 +49,7 @@ fn sample_key_state() -> (AccountId, AccountId, KeyState) {
 fn issued_fixture() -> (
     KeyState,
     ReviewedRuntimeKey,
-    NonEmptyString,
+    arkret_wire::AgentKeyId,
     EndpointCapabilityCert,
     Timestamp,
 ) {
@@ -57,11 +58,17 @@ fn issued_fixture() -> (
         .ok()
         .unwrap();
     let signing = SigningKey::from_bytes(&[7u8; 32]);
-    let claim = arkret_signatures::agent::build_agent_runtime_key_claim(
+    let claim = arkret_signatures::agent::build_agent_runtime_key_claim_with_installation(
         &signing,
         agent_account,
         controller.clone(),
         key_state.principal_control_realm_id.clone(),
+        Some(
+            arkret_wire::RuntimeInstallationId::new(
+                "ak:runtime_installation:01964137-1000-7000-8000-000000000011",
+            )
+            .unwrap(),
+        ),
         now - SignedDuration::from_secs(10),
         now + SignedDuration::from_secs(290),
     )
@@ -74,7 +81,7 @@ fn issued_fixture() -> (
             .unwrap();
     assert_eq!(verified.replaces_keys, vec!["agent-key-old"]);
 
-    let key_id = NonEmptyString::new("agent-key-new").unwrap();
+    let key_id = arkret_wire::AgentKeyId::new("agent-key-new").unwrap();
     use arkret_signatures::endpoint_auth::sign_endpoint_input;
     let proposal = EndpointCapabilityProposal {
         account_id: controller,
@@ -103,7 +110,7 @@ fn issued_fixture() -> (
         agent_account_id: claim.agent_account_id.clone(),
         controller_account_id: claim.controller_account_id.clone(),
         principal_control_realm_id: claim.principal_control_realm_id.clone(),
-        key_id: arkret_wire::AgentKeyId::new(key_id.as_str().to_owned()).unwrap(),
+        key_id: key_id.clone(),
         controller_device_generation: proposal.device_generation,
         proposed_key_scope: verified.scope.clone(),
     };
@@ -147,6 +154,7 @@ fn renewal_is_bound_to_the_accepted_scope_and_exact_authorization() {
     let event_id = EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [7; 32]);
     state.active_authorizations = vec![AgentKeyAuthorizationState {
         key_id: key_id.clone(),
+        runtime_installation_id: payload.runtime_installation_id.clone(),
         verification_method: payload.public_key.verification_method.clone(),
         authorized_event_ref: event_id.clone(),
         expires_at: payload.expires_at,
@@ -160,6 +168,14 @@ fn renewal_is_bound_to_the_accepted_scope_and_exact_authorization() {
     assert!(prepare_reconfirmation(&state, key_id.as_str()).is_err());
     let stale = EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [6; 32]);
     assert!(bind_reconfirmation(&state, key_id.as_str(), payload.clone(), &stale).is_err());
+    assert!(payload.runtime_installation_id.is_some());
+    assert_eq!(
+        payload.runtime_installation_id,
+        verified.claim().runtime_installation_id
+    );
+    let mut removed = payload.clone();
+    removed.runtime_installation_id = None;
+    assert!(bind_reconfirmation(&state, key_id.as_str(), removed, &event_id).is_err());
     let mut widened = payload.clone();
     widened.agent_key_scope = state.requested_scope.clone();
     assert!(bind_reconfirmation(&state, key_id.as_str(), widened, &event_id).is_err());
@@ -421,7 +437,7 @@ fn direct_revoke_payload_validates_cleanly() {
     assert!(
         revoke_runtime_key(
             &key_state,
-            NonEmptyString::new("agent-key-other").unwrap(),
+            arkret_wire::AgentKeyId::new("agent-key-other").unwrap(),
             now
         )
         .is_err()
@@ -429,14 +445,14 @@ fn direct_revoke_payload_validates_cleanly() {
     assert!(
         revoke_runtime_key(
             &key_state,
-            NonEmptyString::new("agent-key-old").unwrap(),
+            arkret_wire::AgentKeyId::new("agent-key-old").unwrap(),
             now
         )
         .is_ok()
     );
     let payload = build_direct_revoke_payload(
         &key_state,
-        NonEmptyString::new("agent-key-old").unwrap(),
+        arkret_wire::AgentKeyId::new("agent-key-old").unwrap(),
         now,
     )
     .unwrap();
@@ -512,7 +528,7 @@ fn sidecar_runtime_key_enforces_90d_cap_and_single_realm_lock_at_issuance_and_us
     let verified =
         verify_enrollment_claim(claim.clone(), &key_state, &controller, locked_scope, now).unwrap();
 
-    let key_id = NonEmptyString::new("agent-sidecar-key").unwrap();
+    let key_id = arkret_wire::AgentKeyId::new("agent-sidecar-key").unwrap();
     let mut over_90d = EndpointCapabilityProposal {
         account_id: controller.clone(),
         device_generation: 1,
@@ -603,6 +619,7 @@ fn sidecar_runtime_key_enforces_90d_cap_and_single_realm_lock_at_issuance_and_us
     let mut usage_state = key_state;
     usage_state.active_authorizations = vec![AgentKeyAuthorizationState {
         key_id: key_id.clone(),
+        runtime_installation_id: None,
         verification_method: verification_method.clone(),
         authorized_event_ref: authorized_event.event_id.clone(),
         expires_at: Some(proposal.expires_at),

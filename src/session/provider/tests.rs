@@ -143,7 +143,7 @@ impl AuthenticatedTransportFactory for TokenFactory {
             request.agent_session_refresh_proof.request_canonical_digest =
                 arkret_models_kernel::session_grant_bodies::agent_session_refresh_request_digest(
                     &state.session_grant,
-                    &request.principal_id,
+                    &request.agent_account_id,
                     &request.agent_key_authorization_ref,
                     &state.audience_id,
                     &request.agent_session_refresh_proof.verification_method,
@@ -313,10 +313,10 @@ fn refresh_options() -> SessionRefreshOptions {
     SessionRefreshOptions {
         request: Some(SessionGrantRefreshRequestBody::Agent(
             AgentSessionGrantRefreshRequestBody {
-                principal_id: DidCoreId::new(
+                agent_account_id: arkret_wire::AccountId::new(DidCoreId::new(
                     "ak:did_core:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG",
                 )
-                .unwrap(),
+                .unwrap(), audience),
                 agent_key_authorization_ref: arkret_wire::EventId::from_digest(
                     arkret_canonical::DigestSuite::Sha256,
                     [2; 32],

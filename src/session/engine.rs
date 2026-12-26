@@ -87,7 +87,7 @@ impl PartialEq for PendingSessionGrantRefresh {
                     SessionGrantRefreshRequestBody::Agent(a),
                     SessionGrantRefreshRequestBody::Agent(b),
                 ) => {
-                    a.principal_id == b.principal_id
+                    a.agent_account_id == b.agent_account_id
                         && a.agent_key_authorization_ref == b.agent_key_authorization_ref
                         && a.agent_session_refresh_proof == b.agent_session_refresh_proof
                 }
@@ -717,9 +717,7 @@ fn refresh_request(
             request.audience_id.as_ref()
         }
         SessionGrantRefreshRequestBody::Agent(request) => {
-            if current.device_id.is_some()
-                || request.principal_id != current.account_id.principal_id
-            {
+            if current.device_id.is_some() || request.agent_account_id != current.account_id {
                 return Err(protocol("session refresh Agent holder changed"));
             }
             Some(&request.agent_session_refresh_proof.audience_id)
@@ -777,9 +775,11 @@ fn state_from_issue_outcome(
             Some(&request.device_id),
             &request.audience_id,
         ),
-        SessionGrantRequestBody::Agent(request) => {
-            (&request.principal_id, None, &request.proof.audience_id)
-        }
+        SessionGrantRequestBody::Agent(request) => (
+            &request.agent_account_id.principal_id,
+            None,
+            &request.proof.audience_id,
+        ),
     };
     if &outcome.account_id.principal_id != principal_id {
         return Err(protocol("issued session grant principal changed"));
@@ -805,6 +805,9 @@ fn state_from_issue_outcome(
             }
         }
         SessionGrantRequestBody::Agent(request) => {
+            if request.agent_account_id != outcome.account_id {
+                return Err(protocol("issued Agent account differs from signed request"));
+            }
             // The signed Agent proof binds the holder thumbprint. Per-attempt
             // transport DPoP is checked independently by the issuer.
             if dpop_jkt != request.proof.holder_jkt {
@@ -895,9 +898,7 @@ fn state_from_refresh_outcome(
             request.audience_id.as_ref()
         }
         SessionGrantRefreshRequestBody::Agent(request) => {
-            if current.device_id.is_some()
-                || request.principal_id != current.account_id.principal_id
-            {
+            if current.device_id.is_some() || request.agent_account_id != current.account_id {
                 return Err(protocol(
                     "refreshed session grant Agent holder mismatched request",
                 ));

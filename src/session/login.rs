@@ -9,7 +9,7 @@ use crate::Result;
 
 #[derive(Clone, Debug)]
 pub struct AgentKeyProofLogin {
-    pub principal_id: DidCoreId,
+    pub agent_account_id: arkret_wire::AccountId,
     pub requested_scope: Vec<String>,
     pub agent_key_authorization_ref: EventId,
     pub agent_scope_request: RequestedAgentSessionGrantScope,
@@ -25,7 +25,7 @@ pub struct AgentKeyProofLogin {
 impl AgentKeyProofLogin {
     pub fn into_session_grant_request(self) -> Result<SessionGrantRequestBody> {
         Ok(agent_key_proof_session_grant_request(
-            self.principal_id,
+            self.agent_account_id,
             self.requested_scope,
             self.agent_key_authorization_ref,
             self.agent_scope_request,
@@ -74,7 +74,10 @@ mod tests {
     #[test]
     fn agent_key_proof_login_builds_bound_request() {
         let request = LoginKind::AgentKeyProof(AgentKeyProofLogin {
-            principal_id: principal_id(),
+            agent_account_id: arkret_wire::AccountId::new(
+                principal_id(),
+                DidCoreId::new("ak:did_core:webvh:z6mkfixture:service.example").unwrap(),
+            ),
             requested_scope: vec!["ak.self.committed_event.stream.subscribe.v1".to_owned()],
             agent_key_authorization_ref: agent_key_authorization_ref(),
             agent_scope_request: RequestedAgentSessionGrantScope {

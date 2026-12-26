@@ -154,11 +154,24 @@ impl Error {
     }
 
     pub fn is_invalid_cursor(&self) -> bool {
-        let Self::Api { error, .. } = self else {
+        let Self::Api { status, error, .. } = self else {
             return false;
         };
-        error.error_code() == Some(arkret_wire::ErrorCode::StreamResyncRequired)
-            || error.diagnostic_code() == arkret_wire::ReasonCode::CURSOR_INVALID
+        if *status != error.status
+            || error.error_code() != Some(arkret_wire::ErrorCode::StreamResyncRequired)
+            || error.recovery_class != arkret_wire::RecoveryClass::ResyncStateAndRebase
+        {
+            return false;
+        }
+        // Missing dependencies require bounded backfill, never a cursor reset.
+        match error.extensions.get("reason_code") {
+            None => *status == 409,
+            Some(reason) => matches!(
+                (*status, reason.as_str()),
+                (400, Some("cursor_integrity_invalid"))
+                    | (409, Some("cursor_expired" | "stream_dropped"))
+            ),
+        }
     }
 }
 
@@ -216,24 +229,39 @@ mod tests {
             ("param_invalid", Some("filter_invalid"), false),
             ("param_invalid", Some("invalid_cursor"), false),
             ("invalid_cursor", None, false),
-            ("cursor_invalid", None, true),
+            ("cursor_invalid", None, false),
             ("cursor_integrity_invalid", None, true),
             ("cursor_expired", None, true),
             ("stream_resync_required", None, true),
+            ("dependency_missing", None, false),
         ] {
             for message in ["invalid committed stream cursor", "筛选条件无效"] {
-                let mut error = Problem::new(code, 400, message);
+                let status = match code {
+                    "stream_resync_required" | "cursor_expired" | "dependency_missing" => 409,
+                    _ => 400,
+                };
+                let mut error = Problem::new(code, status, message);
                 if let Some(reason) = reason {
                     error.extensions.insert("reason_code".into(), reason.into());
                 }
                 let failure = Error::Api {
-                    status: 400,
+                    status,
                     error: Box::new(error),
                     retry_after: None,
                 };
                 assert_eq!(failure.is_invalid_cursor(), expected);
             }
         }
+        let mut mismatch = Problem::new("cursor_integrity_invalid", 400, "wrong recovery class");
+        mismatch.recovery_class = arkret_wire::RecoveryClass::FailTerminalNoRetry;
+        assert!(
+            !Error::Api {
+                status: 400,
+                error: Box::new(mismatch),
+                retry_after: None
+            }
+            .is_invalid_cursor()
+        );
         let revoked = Error::Api {
             status: 403,
             error: Box::new(Problem::new(

@@ -196,12 +196,12 @@ fn claim_record() -> KeyPackageClaimRecord {
         claim_id: "ak:keypackage_claim:0196419b-0000-7000-8000-000000000050".to_owned(),
         keypackage_ref: arkret_canonical::sha256_digest(KEYPACKAGE),
         actor_id: recipient(),
-        device_id: Some(device_id()),
-        agent_verification_method: None,
+        endpoint: EndpointId::Device {
+            device_id: device_id(),
+        },
         keypackage: arkret_canonical::base64url_encode(KEYPACKAGE),
         capabilities: vec!["ak.content.v1".to_owned()],
-        device_authorize_event_id: Some(authorization()),
-        agent_key_authorize_event_id: None,
+        authorization_event_id: authorization(),
         expires_at: at(40),
         revocation_status: None,
         last_resort: None,
@@ -459,12 +459,13 @@ fn realm_recipient_requires_verified_governance_and_preserves_original_claim_des
         )
         .is_err()
     );
-    let recipient = RecipientMlsDurableSigner::RealmDevice {
-        recipient_actor_id: actor.clone(),
-        recipient_device_id: device_id(),
-        device_verification_method: DidUrl::new("did:webvh:zRecipient:host.example#device")
-            .unwrap(),
-    };
+    let recipient = (
+        actor.clone(),
+        arkret_wire::EndpointId::Device {
+            device_id: device_id(),
+        },
+        DidUrl::new("did:webvh:zRecipient:host.example#device").unwrap(),
+    );
     let inputs = std::cell::RefCell::new(Vec::new());
     let command = signed_welcome_consume(
         &welcome,
@@ -509,14 +510,9 @@ fn consume_rejects_another_device_before_signing() {
     let commit = accepted_commit(KEYPACKAGE);
     let welcome = recipient_welcome(&commit);
     let mut recipient = device_signer();
-    if let RecipientMlsDurableSigner::Device {
-        recipient_device_id,
-        ..
-    } = &mut recipient
-    {
-        *recipient_device_id =
-            DeviceId::new("ak:device:0196419b-0000-7000-8000-000000000099").unwrap();
-    }
+    recipient.1 = EndpointId::Device {
+        device_id: DeviceId::new("ak:device:0196419b-0000-7000-8000-000000000099").unwrap(),
+    };
     let inputs = std::cell::RefCell::new(Vec::new());
     assert!(
         signed_welcome_consume(
@@ -680,12 +676,14 @@ fn realm_recipient_binds_claim_to_verified_governance_and_exact_tenure() {
     );
 }
 
-fn device_signer() -> RecipientMlsDurableSigner {
-    RecipientMlsDurableSigner::Device {
-        recipient_account_id: recipient().as_account_id().cloned().unwrap(),
-        recipient_device_id: device_id(),
-        device_verification_method: DidUrl::new("did:web:bob.example#device").unwrap(),
-    }
+fn device_signer() -> (ActorId, EndpointId, DidUrl) {
+    (
+        arkret_wire::ActorId::account(recipient().as_account_id().cloned().unwrap()),
+        arkret_wire::EndpointId::Device {
+            device_id: device_id(),
+        },
+        DidUrl::new("did:web:bob.example#device").unwrap(),
+    )
 }
 
 /// Signs with one fixed Ed25519 key and records every signed input.

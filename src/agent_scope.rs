@@ -510,6 +510,7 @@ mod tests {
                 "ak.self.keys.keypackage_claim.read.resolve.v1",
                 "ak.self.keys.keypackage_disposal.read.resolve.v1",
                 "ak.self.keys.keypackages.command.consume.v1",
+                "ak.self.keys.keypackages.command.revoke.v1",
                 "ak.self.keys.keypackages.command.upload.v1",
                 "ak.self.agent.resource.get.v1",
                 "ak.self.direct_conversation.read.resolve.v1",

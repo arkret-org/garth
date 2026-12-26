@@ -303,6 +303,26 @@ pub enum AppletFailure {
     Other,
 }
 impl AppletFailure {
+    pub fn from_problem(
+        status: u16,
+        problem: &arkret_wire::Problem,
+        hint: arkret_wire::RetryHint,
+    ) -> Self {
+        if status != problem.status {
+            return Self::Other;
+        }
+        if matches!(
+            crate::admission_precondition_reason(problem),
+            Some(
+                arkret_wire::ReasonCode::AppletInstallPlanMismatch
+                    | arkret_wire::ReasonCode::CommitRevisionMismatch
+            )
+        ) {
+            return Self::Conflict;
+        }
+        Self::classify(Some(status), hint)
+    }
+
     pub fn classify(status: Option<u16>, hint: arkret_wire::RetryHint) -> Self {
         match status {
             Some(401 | 403) => Self::Permission,
@@ -310,7 +330,6 @@ impl AppletFailure {
                 arkret_wire::RetryHint::FloorMs(ms) => ms.div_ceil(1000).max(1),
                 arkret_wire::RetryHint::Absent | arkret_wire::RetryHint::MalformedOrOverflow => 5,
             }),
-            Some(409 | 412) => Self::Conflict,
             Some(400 | 422) => Self::Validation,
             _ => Self::Other,
         }
@@ -584,8 +603,8 @@ mod tests {
         for (status, expected) in [
             (401, Permission),
             (403, Permission),
-            (409, Conflict),
-            (412, Conflict),
+            (409, Other),
+            (412, Other),
             (422, Validation),
             (429, RateLimited(2)),
             (500, Other),
@@ -598,6 +617,22 @@ mod tests {
         for hint in [RetryHint::Absent, RetryHint::MalformedOrOverflow] {
             assert_eq!(AppletFailure::classify(Some(429), hint), RateLimited(5));
         }
+        let mismatch =
+            arkret_wire::Problem::from_code("applet_install_plan_mismatch", "plan changed");
+        assert_eq!(
+            AppletFailure::from_problem(409, &mismatch, RetryHint::Absent),
+            Conflict
+        );
+        assert_eq!(
+            AppletFailure::from_problem(412, &mismatch, RetryHint::Absent),
+            Other
+        );
+        let terminal =
+            arkret_wire::Problem::from_code("failed_precondition", "applet_install_plan_mismatch");
+        assert_eq!(
+            AppletFailure::from_problem(409, &terminal, RetryHint::Absent),
+            Other
+        );
         let mut window = RetryWindow::default();
         window.observe(10, RateLimited(5));
         window.observe(20, RateLimited(1));

@@ -226,7 +226,7 @@ fn fixture_agent_refresh_options(secret: &SessionGrantSecret) -> SessionRefreshO
         request_canonical_digest:
             arkret_models_kernel::session_grant_bodies::agent_session_refresh_request_digest(
                 secret,
-                &fixture_principal(),
+                &arkret_wire::AccountId::new(fixture_principal(), fixture_audience()),
                 &auth_ref,
                 &fixture_audience(),
                 &verification_method,
@@ -242,7 +242,10 @@ fn fixture_agent_refresh_options(secret: &SessionGrantSecret) -> SessionRefreshO
     SessionRefreshOptions {
         request: Some(SessionGrantRefreshRequestBody::Agent(
             AgentSessionGrantRefreshRequestBody {
-                principal_id: fixture_principal(),
+                agent_account_id: arkret_wire::AccountId::new(
+                    fixture_principal(),
+                    fixture_audience(),
+                ),
                 agent_key_authorization_ref: auth_ref,
                 agent_session_refresh_proof: proof,
             },
@@ -275,7 +278,7 @@ async fn late_login_response_cannot_resurrect_logged_out_session() {
     let engine = SessionEngine::new(transport.clone());
     let clock = ManualClock::new(fixture_now());
     let request = super::login::LoginKind::AgentKeyProof(super::AgentKeyProofLogin {
-        principal_id: fixture_principal(),
+        agent_account_id: arkret_wire::AccountId::new(fixture_principal(), fixture_audience()),
         requested_scope: vec!["ak.self.committed_event.stream.subscribe.v1".to_owned()],
         agent_key_authorization_ref: arkret_wire::EventId::from_digest(
             arkret_canonical::DigestSuite::Sha256,

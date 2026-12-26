@@ -147,7 +147,8 @@ impl SignalReceiver {
         }
 
         let agent_key_digest = envelope
-            .sender_device_id
+            .sender_endpoint
+            .device_id()
             .is_none()
             .then(|| public_key.raw_ed25519_digest())
             .transpose()

@@ -175,7 +175,7 @@ fn session_dpop_jkt() -> String {
 
 fn agent_login() -> LoginKind {
     LoginKind::AgentKeyProof(AgentKeyProofLogin {
-        principal_id: principal_id(),
+        agent_account_id: arkret_wire::AccountId::new(principal_id(), audience()),
         requested_scope: vec!["ak.self.committed_event.stream.subscribe.v1".to_owned()],
         agent_key_authorization_ref: agent_key_authorization_ref(),
         agent_scope_request: RequestedAgentSessionGrantScope {
@@ -313,7 +313,7 @@ fn refresh_options_for(session_grant: &SessionGrantSecret) -> SessionRefreshOpti
         request_canonical_digest:
             arkret_models_kernel::session_grant_bodies::agent_session_refresh_request_digest(
                 session_grant,
-                &principal_id(),
+                &arkret_wire::AccountId::new(principal_id(), audience()),
                 &agent_key_authorization_ref(),
                 &audience(),
                 &DidUrl::new(
@@ -335,7 +335,7 @@ fn refresh_options_for(session_grant: &SessionGrantSecret) -> SessionRefreshOpti
     SessionRefreshOptions {
         request: Some(SessionGrantRefreshRequestBody::Agent(
             AgentSessionGrantRefreshRequestBody {
-                principal_id: principal_id(),
+                agent_account_id: arkret_wire::AccountId::new(principal_id(), audience()),
                 agent_key_authorization_ref: agent_key_authorization_ref(),
                 agent_session_refresh_proof: proof,
             },
@@ -874,7 +874,7 @@ async fn refresh_sends_old_grant_and_replaces_state() {
     let SessionGrantRefreshRequestBody::Agent(request) = &requests[0] else {
         panic!("test authors the Agent refresh branch");
     };
-    assert_eq!(request.principal_id, active_state().account_id.principal_id);
+    assert_eq!(request.agent_account_id, active_state().account_id);
     assert_eq!(request.agent_session_refresh_proof.audience_id, audience());
     let state = engine.current_state().unwrap();
     assert_eq!(state.grant_ref, grant_ref(2));

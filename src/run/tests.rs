@@ -739,8 +739,8 @@ async fn an_expired_cursor_resets_and_resumes_from_catchup() {
         runner.control(),
         vec![
             Err(Error::Api {
-                status: 400,
-                error: Box::new(Problem::new("cursor_expired", 400, "cursor expired")),
+                status: 409,
+                error: Box::new(Problem::new("cursor_expired", 409, "cursor expired")),
                 retry_after: None,
             }),
             batch("ak:cursor:ZnJlc2g"),

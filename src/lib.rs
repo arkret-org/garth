@@ -113,8 +113,9 @@ pub use message_authoring::{
     DomainRevisionContext, FrozenMessageRequest, FrozenMessageSubmission, MessageAuthoringContent,
     MessageAuthoringFailure, MessageAuthoringIntent, MessageAuthoringRecovery,
     MessageAuthoringSession, MessageEncryptionContext, MessageSubmissionState, MlsSendRefusal,
-    author_message, classify_authority_rejection, classify_message_authoring_error,
-    classify_message_authoring_error_with_revision, queue_authored_message,
+    admission_precondition_reason, author_message, classify_authority_rejection,
+    classify_message_authoring_error, classify_message_authoring_error_with_revision,
+    queue_authored_message,
 };
 pub use mls::{
     InstalledMlsEpoch, LocalMlsEndpoint, MlsKeyPackageInventoryStore, MlsRuntimeError,

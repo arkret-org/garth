@@ -10,7 +10,7 @@
 use arkret_canonical::Timestamp;
 use arkret_models_crypto::{
     KeyOperationSignature, KeyPackageClaimRecord, KeyPackagesClaimResponseBody, MlsCommitPayload,
-    RecipientMlsDurableReceipt, RecipientMlsDurableSigner,
+    RecipientMlsDurableReceipt,
 };
 use arkret_wire::{
     ActorId, Base64UrlString, DeviceId, DidCoreId, DidUrl, DomainSeparationId, EndpointId, EventId,
@@ -192,24 +192,14 @@ pub fn verify_welcome_claim<'a>(
             "the winning Add was first admitted after the claim window closed",
         ));
     }
-    let (endpoint_matches, authorization) = match &welcome.recipient_endpoint {
-        EndpointId::Device { device_id } => (
-            record.device_id.as_ref() == Some(device_id)
-                && record.agent_verification_method.is_none(),
-            record.device_authorize_event_id.as_ref(),
-        ),
-        EndpointId::AgentRuntime {
-            verification_method,
-        } => (
-            record.agent_verification_method.as_ref() == Some(verification_method)
-                && record.device_id.is_none(),
-            record.agent_key_authorize_event_id.as_ref(),
-        ),
-    };
-    if record.actor_id != welcome.recipient_actor_id || !endpoint_matches {
+    if record.actor_id != welcome.recipient_actor_id
+        || record.endpoint != welcome.recipient_endpoint
+    {
         return Err(refused("the claim record names another endpoint"));
     }
-    if authorization != Some(endpoint_authorization) {
+    if &record.authorization_event_id != endpoint_authorization
+        || record.claim_attestation.authorization_event_ref != record.authorization_event_id
+    {
         return Err(refused(
             "the claim record does not bind the endpoint's current authorization",
         ));
@@ -273,7 +263,7 @@ pub fn verify_welcome_claim<'a>(
 pub fn signed_welcome_consume(
     welcome: &MlsWelcomeDelivery,
     outcome: &KeyPackagesClaimResponseBody,
-    recipient: RecipientMlsDurableSigner,
+    recipient: (ActorId, EndpointId, DidUrl),
     local_station: &DidCoreId,
     joined_epoch: u64,
     durable_at: Timestamp,
@@ -293,68 +283,19 @@ pub fn signed_welcome_consume(
             "durable receipt must preserve the original claim destination",
         ));
     }
-    let signer_matches = match (
-        &recipient,
-        &welcome.recipient_actor_id,
-        &welcome.recipient_endpoint,
-    ) {
-        (
-            RecipientMlsDurableSigner::Device {
-                recipient_account_id,
-                recipient_device_id,
-                ..
-            },
-            ActorId::Account { account_id },
-            EndpointId::Device { device_id },
-        ) => recipient_account_id == account_id && recipient_device_id == device_id,
-        (
-            RecipientMlsDurableSigner::RealmDevice {
-                recipient_actor_id,
-                recipient_device_id,
-                ..
-            },
-            ActorId::Realm { .. },
-            EndpointId::Device { device_id },
-        ) => recipient_actor_id == &welcome.recipient_actor_id && recipient_device_id == device_id,
-        (
-            RecipientMlsDurableSigner::Agent {
-                recipient_agent_id,
-                recipient_agent_verification_method,
-                agent_key_authorize_event_id,
-            },
-            ActorId::Account { account_id },
-            EndpointId::AgentRuntime {
-                verification_method,
-            },
-        ) => {
-            recipient_agent_id == &account_id.principal_id
-                && recipient_agent_verification_method == verification_method
-                && record.agent_key_authorize_event_id.as_ref()
-                    == Some(agent_key_authorize_event_id)
-        }
-        _ => false,
-    };
-    if !signer_matches || record.actor_id != welcome.recipient_actor_id {
+    let (recipient_actor_id, recipient_endpoint, method) = recipient;
+    if recipient_actor_id != welcome.recipient_actor_id
+        || record.actor_id != recipient_actor_id
+        || recipient_endpoint != welcome.recipient_endpoint
+        || record.endpoint != recipient_endpoint
+        || record.authorization_event_id != record.claim_attestation.authorization_event_ref
+        || matches!(&recipient_endpoint, EndpointId::AgentRuntime {verification_method} if verification_method != &method)
+    {
         return Err(refused(
             "durable signer differs from the claimed Welcome endpoint",
         ));
     }
-    let method = match &recipient {
-        RecipientMlsDurableSigner::Device {
-            device_verification_method,
-            ..
-        }
-        | RecipientMlsDurableSigner::RealmDevice {
-            device_verification_method,
-            ..
-        } => device_verification_method,
-        RecipientMlsDurableSigner::Agent {
-            recipient_agent_verification_method,
-            ..
-        } => recipient_agent_verification_method,
-    }
-    .as_str()
-    .to_owned();
+    let method = method.to_string();
     let mut receipt = RecipientMlsDurableReceipt {
         claim_id: welcome.keypackage_claim_ref.clone(),
         domain: NonEmptyString::new(
@@ -363,7 +304,9 @@ pub fn signed_welcome_consume(
         .map_err(refused)?,
         claim_request_token: outcome.claim_receipt.claim_request_token.clone(),
         keypackage_ref: NonEmptyString::new(record.keypackage_ref.clone()).map_err(refused)?,
-        recipient,
+        recipient_actor_id,
+        recipient_endpoint,
+        authorization_event_id: record.authorization_event_id.clone(),
         recipient_id: local_station.clone(),
         effective_scope: welcome.effective_scope.clone(),
         mls_epoch: joined_epoch,
