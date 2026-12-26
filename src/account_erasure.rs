@@ -23,7 +23,7 @@ use crate::{Error, Result};
 
 /// The signed originals are immutable while the holder relies on this verdict.
 /// A pending response can contain valid receipts without proving convergence.
-#[derive(Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct VerifiedErasureStatus(AccountErasureEvidence);
 
 impl VerifiedErasureStatus {
