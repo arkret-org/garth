@@ -16,9 +16,6 @@ use arkret_models_collaboration::synthesis_collab_signal::{
 use arkret_wire::{DeviceId, EventKind, Patch, RealmId, StrandId, StreamCommitId};
 use thiserror::Error;
 
-/// Default number of buffered incremental updates before requesting a checkpoint flush.
-pub const DEFAULT_CHECKPOINT_THRESHOLD_UPDATES: usize = 16;
-
 /// Immutable coordination key identifying a Synthesis realtime session window.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SynthesisCollabSessionKey {

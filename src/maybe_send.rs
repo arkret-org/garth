@@ -2,7 +2,7 @@
 //!
 //! Garth's boxed session and socket futures already drop `Send` on `wasm32`.
 //! Host-facing traits need the same treatment so a browser client can implement
-//! them with `!Send` values (Dioxus signals, JS-interop futures) instead of the
+//! them with `!Send` values (JS-interop futures) instead of the
 //! trait forcing a `Send + Sync` bound that is only meaningful on native.
 //!
 //! On native, [`MaybeSend`] / [`MaybeSendSync`] are blanket-implemented for

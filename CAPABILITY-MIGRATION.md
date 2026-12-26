@@ -61,7 +61,7 @@ convergence is checked at real production callers:
 
 | Shared engine | Inkson host boundary |
 |---|---|
-| `event_authoring::EventAuthoringSession`, `event_submission`, `OutboundEngine` | `event_submit` supplies the signer, product authorization and durable queue adapter; `app::runtime_adapter` captures Dioxus context. |
+| `event_authoring::EventAuthoringSession`, `event_submission`, `OutboundEngine` | `event_submit` supplies the signer, product authorization and durable queue adapter; `app::runtime_adapter` captures the host runtime context. |
 | `mls::checkpoint`, `mls::checkpoint_port`, `mls::accepted_artifact` | SDK provider restore and device-secret access remain in the host; accepted transition and Welcome installation enter the shared staged durability engine. |
 | `current_ingest`, `history_recovery`, `OwnStationReplica`, `ClientProjector` | Local current/history transactions, view wakeups and session cancellation remain host adapters. |
 | `historical_agent_keys` | The host supplies accepted candidates and an account/session-fenced cache; shared resolution never substitutes current keys. |
