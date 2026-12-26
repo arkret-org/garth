@@ -762,10 +762,17 @@ async fn a_transport_fault_requeues_the_same_item_with_a_delay() {
     let engine = engine();
     engine.enqueue(submission(3)).await.unwrap();
     let authority = AuthorityClient::new(ScriptedTransport::new(Scripted::Transport));
+    let mut transport_fault = false;
     let outcome = engine
-        .submit_next(&authority, &ClientRequestOptions::default(), verify_fixture)
+        .submit_next_checked_observed(
+            &authority,
+            &ClientRequestOptions::default(),
+            verify_fixture,
+            |error| transport_fault = matches!(error, Error::Http(_)),
+        )
         .await
         .unwrap();
+    assert!(transport_fault);
     let OutboundEngineOutcome::Retry { item, delay } = outcome else {
         panic!("a transport fault must stay retryable");
     };

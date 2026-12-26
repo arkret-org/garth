@@ -313,10 +313,13 @@ fn refresh_options() -> SessionRefreshOptions {
     SessionRefreshOptions {
         request: Some(SessionGrantRefreshRequestBody::Agent(
             AgentSessionGrantRefreshRequestBody {
-                agent_account_id: arkret_wire::AccountId::new(DidCoreId::new(
-                    "ak:did_core:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG",
-                )
-                .unwrap(), audience),
+                agent_account_id: arkret_wire::AccountId::new(
+                    DidCoreId::new(
+                        "ak:did_core:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG",
+                    )
+                    .unwrap(),
+                    audience,
+                ),
                 agent_key_authorization_ref: arkret_wire::EventId::from_digest(
                     arkret_canonical::DigestSuite::Sha256,
                     [2; 32],

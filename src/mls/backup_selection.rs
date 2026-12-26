@@ -18,14 +18,17 @@ pub fn active_series_id(active_series: &BackupActiveSeriesState) -> Option<&Back
     active_series.secret_storage.series_id()
 }
 
-/// Every summary that belongs to the Station's active series.
+/// Every secret-storage summary that belongs to the Station's active series.
 pub fn summaries_in_active_series(list: &KeysBackupsPage) -> Vec<&KeyBackupSummary> {
     let Some(series_id) = active_series_id(&list.active_series) else {
         return Vec::new();
     };
     list.backups
         .iter()
-        .filter(|summary| &summary.series_id == series_id)
+        .filter(|summary| {
+            summary.backup_kind == arkret_models_crypto::BackupKind::SecretStorage
+                && &summary.series_id == series_id
+        })
         .collect()
 }
 
@@ -50,13 +53,9 @@ pub fn select_active_series_tail_for_recipient_method(
     list: &KeysBackupsPage,
     recipient_method: KeyBackupRecipientMethod,
 ) -> Option<&KeyBackupSummary> {
-    let series_id = active_series_id(&list.active_series)?;
-    list.backups
-        .iter()
-        .filter(|summary| {
-            &summary.series_id == series_id
-                && summary.encryption.recipient_method == recipient_method
-        })
+    summaries_in_active_series(list)
+        .into_iter()
+        .filter(|summary| summary.encryption.recipient_method == recipient_method)
         .max_by(|left, right| {
             left.series_sequence
                 .cmp(&right.series_sequence)
@@ -76,10 +75,10 @@ pub fn carries_item_kind(
         .any(|content| content.item_kind == item_kind)
 }
 
-/// True when the account already has the passphrase-free fresh-device recovery
-/// envelope, so a client can stop prompting for a recovery passphrase.
+/// True when the active secret-storage series already has the passphrase-free
+/// fresh-device recovery envelope, so a client can stop prompting for a recovery passphrase.
 pub fn recovery_public_key_backup_present(list: &KeysBackupsPage) -> bool {
-    list.backups.iter().any(|summary| {
+    summaries_in_active_series(list).into_iter().any(|summary| {
         summary.encryption.recipient_method == KeyBackupRecipientMethod::RecoveryPublicKey
     })
 }
@@ -238,5 +237,25 @@ mod tests {
         assert!(recovery_setup_prompt_required(Some(false)));
         assert!(!recovery_setup_prompt_required(Some(true)));
         assert!(!recovery_setup_prompt_required(None));
+    }
+
+    #[test]
+    fn content_epoch_root_deposits_never_masquerade_as_active_secret_storage() {
+        let mut deposit = summary(0, series("0"), KeyBackupRecipientMethod::RecoveryPublicKey);
+        deposit.backup_kind = BackupKind::ContentEpochRootDeposit;
+        let page = list(
+            BackupActiveSeriesPointer::Active {
+                current_commit_id: arkret_wire::StreamCommitId::from_digest([12; 32]),
+                active_series_id: series("0"),
+                series_pointer_revision: 1,
+                series_tail_mutation_revision: 0,
+                retained_superseded_series_ids: vec![],
+                superseded_retention_revision: 0,
+            },
+            vec![deposit],
+        );
+        assert!(summaries_in_active_series(&page).is_empty());
+        assert!(select_active_series_tail(&page).is_none());
+        assert!(!recovery_public_key_backup_present(&page));
     }
 }

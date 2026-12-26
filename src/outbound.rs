@@ -623,6 +623,29 @@ where
             >,
         >,
     {
+        self.submit_next_checked_observed(authority, options, gate, |_| {})
+            .await
+    }
+
+    /// Observe the typed submission error before it is rendered for durable
+    /// storage. Local gate failures and signed authority outcomes do not fire it.
+    pub async fn submit_next_checked_observed<T, G, F>(
+        &self,
+        authority: &AuthorityClient<T>,
+        options: &ClientRequestOptions,
+        gate: G,
+        observe_failure: impl FnOnce(&Error),
+    ) -> Result<OutboundEngineOutcome>
+    where
+        T: AuthorityTransport,
+        G: FnOnce(SelfAuthoritySubmitRequestBody) -> F,
+        F: Future<
+            Output = std::result::Result<
+                arkret_identity::VerifiedSubmission<SelfAuthoritySubmitRequestBody>,
+                String,
+            >,
+        >,
+    {
         let now = self.clock.now();
         let readback = self.readback_on_uncertainty;
         let Some(claimed) = self
@@ -749,6 +772,7 @@ where
                 })
             }
             Err(error) => {
+                observe_failure(&error);
                 let message = error.to_string();
                 // The queue outlives a single HTTP retry budget.
                 if matches!(
