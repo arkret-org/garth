@@ -240,7 +240,17 @@ pub(crate) fn observed_client_for_account(
                 assert!(count > 0);
                 request_bytes.extend_from_slice(&buffer[..count]);
             }
-            assert!(headers.contains("authorization: bearer test-grant"));
+            let native_log = body.get("__native_webvh");
+            if let Some(history) = native_log {
+                let scid = history["did"].as_str().unwrap().split(':').nth(2).unwrap();
+                assert!(
+                    headers.starts_with(&format!("get /u/{scid}/did.jsonl ").to_ascii_lowercase())
+                );
+                assert!(!headers.contains("authorization:"));
+                assert!(!headers.contains("dpop:"));
+            } else {
+                assert!(headers.contains("authorization: bearer test-grant"));
+            }
             server_observed
                 .lock()
                 .unwrap()
@@ -578,7 +588,16 @@ pub(crate) fn observed_client_for_account(
             if withdraw {
                 server_active.store(false, std::sync::atomic::Ordering::SeqCst);
             }
-            let bytes = serde_json::to_vec(&body).unwrap();
+            let bytes = if let Some(log) = body.get("__native_webvh") {
+                let mut bytes = Vec::new();
+                for entry in log["entries"].as_array().unwrap() {
+                    serde_json::to_writer(&mut bytes, entry).unwrap();
+                    bytes.push(b'\n');
+                }
+                bytes
+            } else {
+                serde_json::to_vec(&body).unwrap()
+            };
             let header = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n",
                 bytes.len()

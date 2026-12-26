@@ -15,7 +15,6 @@ fn anchor_with_policy(
     let endpoint = url::Url::parse("https://registration.example/").unwrap();
     let inception = arkret_signatures::webvh::prepare_principal_inception(
         &arkret_signatures::webvh::PrincipalInceptionInput {
-            provider_endpoint: &endpoint,
             principal_endpoint: &endpoint,
             local_id: "lease-fixture",
             also_known_as: &[],
@@ -29,7 +28,7 @@ fn anchor_with_policy(
     )
     .unwrap();
     PrincipalRegistrationAnchor::WebvhRegistration {
-        registration_did_operation: Box::new(inception.submit_body),
+        registration_did_operation: Box::new(inception.webvh_operation),
         log_entries: vec![serde_json::from_value(inception.log_entry.clone()).unwrap()],
         witness_records: Vec::new(),
         normalized_did_document: serde_json::from_value::<arkret_wire::W3cDidDocument>(

@@ -4,7 +4,6 @@
 use arkret_http_client::own_station_results::{BoundOwnStationResponse, OwnStationStateClient};
 use arkret_models_identity::{
     CurrentPrincipalResponseBody, PrincipalRegistrationAnchor, ResolutionCommitment,
-    ResolutionMethodHistoryEvidence,
 };
 use arkret_wire::{
     AccountId, CommittedEventFullView, CommittedEventRef, CommittedEventView, EventId,
@@ -334,60 +333,7 @@ async fn registration_anchor(
     target: &ResolutionCommitment,
 ) -> Result<PrincipalRegistrationAnchor> {
     let http = source.http_client()?;
-    let document = http
-        .identity_document(target.did.as_str(), Some(&target.version_id))
-        .await?;
+    let anchor = http.hosted_registration_anchor(target).await?;
     source.check_session()?;
-    let (history, witnesses) = match document.method_evidence {
-        Some(ResolutionMethodHistoryEvidence::WebvhLog {
-            log_entries,
-            witness_records,
-            ..
-        }) => (log_entries, witness_records),
-        Some(_) => {
-            return Err(protocol(
-                "PCR registration evidence is not native did:webvh history",
-            ));
-        }
-        None => {
-            // The log operation is an independent registered source of raw
-            // native entries. Missing required witness proofs still fail in
-            // the native verifier; a registry receipt cannot substitute.
-            let mut cursor = None;
-            let mut seen = std::collections::BTreeSet::new();
-            let mut entries = Vec::new();
-            loop {
-                let page = http
-                    .identity_log(target.did.as_str(), cursor.as_deref(), Some(200))
-                    .await?;
-                source.check_session()?;
-                if page.did != target.did
-                    || page.method != arkret_models_identity::DidMethodUri::Webvh
-                    || page.native_history != Some(true)
-                {
-                    return Err(protocol(
-                        "PCR registration log belongs to another DID or method",
-                    ));
-                }
-                let found = page.entries.iter().any(|entry| {
-                    entry.get("versionId").and_then(serde_json::Value::as_str)
-                        == Some(target.version_id.as_str())
-                });
-                entries.extend(page.entries);
-                if found || !page.has_more {
-                    break;
-                }
-                let next = page.next_cursor.ok_or_else(|| {
-                    protocol("PCR registration log is truncated without a cursor")
-                })?;
-                if !seen.insert(next.clone()) {
-                    return Err(protocol("PCR registration log repeats a continuation"));
-                }
-                cursor = Some(next);
-            }
-            (entries, Vec::new())
-        }
-    };
-    arkret_identity::recover_principal_registration_anchor(target, &history, &witnesses)
-        .map_err(|error| protocol(&error.to_string()))
+    Ok(anchor)
 }

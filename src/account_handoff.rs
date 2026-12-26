@@ -452,7 +452,7 @@ pub fn reconcile_identity_creation(
     use IdentityCreationCommandKind::{ConfirmAbandonment, SubmitRegistration};
     use IdentityCreationGoal::{AbandonProvisionalIdentity, CompleteIdentity};
     use IdentityCreationLeaseState::{
-        AccountBound, Active, Completed, DidPublished, DidValidated, PcrAccepted, Reserved,
+        AccountBound, Active, Completed, DidPublished, PcrAccepted, Reserved,
     };
     use IdentityCreationLocalArtifactKind::{
         FreshAccountHandoff, PreparedRegistrationRequest, RegistrationCheckpoint,
@@ -477,12 +477,12 @@ pub fn reconcile_identity_creation(
                 IdentityCreationNextStep::Collect(RegistrationCheckpoint)
             } else {
                 match lease.state {
-                    DidPublished | DidValidated | PcrAccepted | AccountBound
+                    DidPublished | PcrAccepted | AccountBound
                         if !keep_set.contains(&PreparedRegistrationRequest) =>
                     {
                         IdentityCreationNextStep::Collect(PreparedRegistrationRequest)
                     }
-                    Active | Reserved | DidPublished | DidValidated | PcrAccepted
+                    Active | Reserved | DidPublished | PcrAccepted
                     | AccountBound => IdentityCreationNextStep::Execute(SubmitRegistration),
                     Completed => unreachable!("completed state was handled before artifacts"),
                 }
@@ -643,10 +643,8 @@ pub fn identity_creation_register_request(
     )
     .map_err(|error| protocol(error.to_string()))?;
     let request = AccountRegisterRequestBody {
-        published_identity: None,
         display_name,
-        proof: None,
-        identity_creation: Some(IdentityCreationRegistration {
+        identity_creation: IdentityCreationRegistration {
             identity_creation_lease_handle: lease.identity_creation_lease_handle.clone(),
             lease_fence: lease.fence,
             principal_registration_anchor: principal_registration_anchor.clone(),
@@ -654,7 +652,7 @@ pub fn identity_creation_register_request(
             control_proof,
             pcr_genesis_unit: creation_events,
             initial_session,
-        }),
+        },
         policy_evidence: None,
     };
     request.validate()?;
@@ -668,10 +666,7 @@ pub fn validate_identity_creation_outcome(
     request: &AccountRegisterRequestBody,
 ) -> Result<()> {
     outcome.validate_against_request(request)?;
-    let registration = request
-        .identity_creation
-        .as_ref()
-        .ok_or_else(|| protocol("identity-creation outcome requires identity_creation request"))?;
+    let registration = &request.identity_creation;
     let receipt = &outcome.binding_receipt;
     receipt.validate_shape()?;
     if receipt.account_subject != registration.control_proof.account_subject

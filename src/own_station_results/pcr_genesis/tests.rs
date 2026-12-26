@@ -93,8 +93,7 @@ pub(super) fn setup(
         json!(f.current_principal()),
         json!(CommittedEventView::Full(pair[0].clone())),
         scan(pair, pair),
-        json!(f.document),
-        json!(f.log),
+        json!({"__native_webvh": f.log}),
     ]
 }
 
@@ -402,7 +401,7 @@ async fn registered_human_pcr_history_verifies_originals_without_old_private_sta
         server.join().unwrap();
         assert_eq!(
             requests.lock().unwrap().len(),
-            5 + 1 + usize::from(needs_scan) + usize::from(needs_key),
+            4 + 1 + usize::from(needs_scan) + usize::from(needs_key),
             "{refusal}"
         );
     }
@@ -421,9 +420,10 @@ async fn pcr_history_context_requires_its_real_registration_and_current_account(
         let mut bodies = setup(&f, &pair);
         match refusal {
             "native_log" => {
-                bodies[4]["entries"][0]["state"]["id"] = json!("did:webvh:zOther:other.example")
+                bodies[3]["__native_webvh"]["entries"][0]["state"]["id"] =
+                    json!("did:webvh:zOther:other.example")
             }
-            "truncated_log" => bodies[4]["entries"] = json!([]),
+            "truncated_log" => bodies[3]["__native_webvh"]["entries"] = json!([]),
             "current_account" => {
                 bodies[0]["resolution_projection"]["did"] = json!("did:web:other.example");
                 bodies.truncate(1);

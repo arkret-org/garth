@@ -660,6 +660,7 @@ async fn mnemonic_root_import_checks_original_signers_and_keeps_only_selected_hi
         let challenge_epoch =
             arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now())
                 - jiff::SignedDuration::from_secs(2);
+        let before_challenge = bodies.len();
         if download_case && refusal != "request_flush_failure" {
             let mut challenge = arkret_models_crypto::KeysBackupsUnlockChallenge {
                 challenge_token: arkret_wire::Base64UrlString::new(
@@ -847,16 +848,16 @@ async fn mnemonic_root_import_checks_original_signers_and_keeps_only_selected_hi
                         .is_empty()
                 );
                 server.join().unwrap();
-                let expected = if refusal == "request_flush_failure" {
-                    17
-                } else {
-                    18
-                };
+                let observed = requests.lock().unwrap();
+                let challenge_expected = refusal != "request_flush_failure";
                 assert_eq!(
-                    requests.lock().unwrap().len(),
-                    expected,
+                    observed.len(),
+                    before_challenge + usize::from(challenge_expected),
                     "{refusal}: no unlock may precede durable proof"
                 );
+                if challenge_expected {
+                    assert!(observed[before_challenge].ends_with("/unlock-challenges http/1.1"));
+                }
                 continue;
             }
             if refusal != "expired_response" {
