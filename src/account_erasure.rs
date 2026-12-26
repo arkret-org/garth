@@ -13,7 +13,8 @@ use arkret_models_identity::{
     AuthenticatedServiceResolution, ErasureApplication,
 };
 use arkret_models_kernel::governance::erasure::{
-    AccountErasureStatusResponseBody, ErasureAttemptOutcome, ErasureReceipt, ErasureState,
+    AccountErasureEvidence, AccountErasureEvidenceAssembler, AccountErasureStatusResponseBody,
+    ErasureAttemptOutcome, ErasureReceipt, ErasureState,
 };
 use arkret_wire::{DidCoreId, DidUrl};
 
@@ -23,10 +24,10 @@ use crate::{Error, Result};
 /// The signed originals are immutable while the holder relies on this verdict.
 /// A pending response can contain valid receipts without proving convergence.
 #[derive(Debug)]
-pub struct VerifiedErasureStatus(AccountErasureStatusResponseBody);
+pub struct VerifiedErasureStatus(AccountErasureEvidence);
 
 impl VerifiedErasureStatus {
-    pub fn status(&self) -> &AccountErasureStatusResponseBody {
+    pub fn status(&self) -> &AccountErasureEvidence {
         &self.0
     }
 
@@ -70,13 +71,31 @@ fn verify_signature(
     Ok(&service == expected_station && resolution.service_kind == "station")
 }
 
-/// Verify the entire saved response offline. An unsealed pending response
+/// Verify the original pages in delivery order offline. An unsealed pending response
 /// cannot prove physical completion, even when O and H are the same Station.
 /// This function never requests a current DID document or omitted receipts.
 pub fn verify_account_erasure_status(
     account_authority_id: &DidCoreId,
     application: &ErasureApplication,
-    status: AccountErasureStatusResponseBody,
+    pages: impl IntoIterator<Item = AccountErasureStatusResponseBody>,
+    histories: &BTreeMap<DidCoreId, AuthenticatedServiceResolution>,
+) -> Result<VerifiedErasureStatus> {
+    let mut assembler = AccountErasureEvidenceAssembler::default();
+    for page in pages {
+        assembler.push(page)?;
+    }
+    verify_evidence(
+        account_authority_id,
+        application,
+        assembler.finish()?,
+        histories,
+    )
+}
+
+fn verify_evidence(
+    account_authority_id: &DidCoreId,
+    application: &ErasureApplication,
+    status: AccountErasureEvidence,
     histories: &BTreeMap<DidCoreId, AuthenticatedServiceResolution>,
 ) -> Result<VerifiedErasureStatus> {
     if &status.application != application {
@@ -88,8 +107,7 @@ pub fn verify_account_erasure_status(
     if status.erasure_state == ErasureState::Completed && !complete {
         return Err(protocol("completed erasure lacks full signed coverage"));
     }
-    if let Some(snapshot) = &status.affected_peer_snapshot {
-        let manifest = &snapshot.manifest;
+    if let Some(manifest) = &status.affected_peer_manifest {
         let proof = &manifest.proof;
         if !verify_signature(
             histories,
@@ -131,35 +149,75 @@ pub fn verify_account_erasure_status(
     Ok(VerifiedErasureStatus(status))
 }
 
-/// Read with the original holder's DPoP key and scoped read grant. The SDK
-/// selects at most one signed recovery on explicit read-token expiry. Leave
-/// missing applications unresolved and never issue another create.
+fn restart_cut(failure: &Error) -> bool {
+    use arkret_wire::ReasonCode;
+
+    let Error::Api { status, error, .. } = failure else {
+        return false;
+    };
+    failure.is_invalid_cursor()
+        && error.validate().is_ok()
+        && matches!(
+            (*status, error.diagnostic_code()),
+            (409, ReasonCode::CURSOR_EXPIRED) | (400, ReasonCode::CURSOR_INTEGRITY_INVALID)
+        )
+}
+
+/// Read a single frozen cut with the original holder's DPoP key. Each GET
+/// can recover a scoped token once, retaining its cursor. A rejected cut
+/// discards all prior pages and permits one fresh read from the beginning.
+/// Further rejection is surfaced without looping or creating a new request.
 pub async fn read_account_erasure_status<F, Fut>(
     client: &arkret_http_client::Client,
     account_authority_id: &DidCoreId,
     accepted: &mut AccountRequestErasureResponseBody,
     histories: &BTreeMap<DidCoreId, AuthenticatedServiceResolution>,
-    sign_recovery: F,
+    mut sign_recovery: F,
 ) -> Result<VerifiedErasureStatus>
 where
-    F: FnOnce(ErasureApplication) -> Fut,
+    F: FnMut(ErasureApplication) -> Fut,
     Fut: Future<Output = arkret_http_client::Result<AccountErasureRecoverRequestBody>>,
 {
-    let status = client
-        .account_erasure_status_with_recovery(accepted, |application| async move {
-            let proof = sign_recovery(application).await?;
+    let mut sign = |application| {
+        let signed = sign_recovery(application);
+        async move {
+            let proof = signed.await?;
             if &proof.target_service_id != account_authority_id {
                 return Err(arkret_http_client::Error::Protocol(
                     "erasure recovery targets a different Account Authority".to_owned(),
                 ));
             }
             Ok(proof)
-        })
-        .await?;
-    verify_account_erasure_status(
+        }
+    };
+    let mut restarted = false;
+    let mut cursor = None;
+    let mut assembler = AccountErasureEvidenceAssembler::default();
+    loop {
+        let result = client
+            .account_erasure_status_page_with_recovery(accepted, cursor.as_ref(), &mut sign)
+            .await
+            .map_err(Error::from);
+        let page = match result {
+            Ok(page) => page,
+            Err(error) if cursor.is_some() && !restarted && restart_cut(&error) => {
+                restarted = true;
+                cursor = None;
+                assembler = AccountErasureEvidenceAssembler::default();
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
+        cursor = page.next_cursor.clone();
+        assembler.push(page)?;
+        if cursor.is_none() {
+            break;
+        }
+    }
+    verify_evidence(
         account_authority_id,
         &accepted.application,
-        status,
+        assembler.finish()?,
         histories,
     )
 }

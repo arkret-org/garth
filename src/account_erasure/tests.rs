@@ -2,8 +2,8 @@ use arkret_canonical::{base64url_encode, canonical_sha256};
 use arkret_models_kernel::events_payloads::event_wire::ErasureTrigger;
 use arkret_models_kernel::governance::erasure::{
     AccountErasureAffectedPeerEntry, AccountErasureAffectedPeerManifest,
-    AccountErasureAffectedPeerManifestProof, AccountErasureAffectedPeerSnapshot, ErasedClass,
-    ErasureReceiptProof, ErasureScope, ErasureStorageBoundary, ErasureSubject, ErasureSubjectKind,
+    AccountErasureAffectedPeerManifestProof, ErasedClass, ErasureReceiptProof, ErasureScope,
+    ErasureStorageBoundary, ErasureSubject, ErasureSubjectKind,
 };
 use arkret_wire::{AccountId, Hash};
 use ed25519_dalek::{Signer, SigningKey};
@@ -12,6 +12,7 @@ use super::*;
 use crate::test_fixtures::at;
 use crate::test_fixtures::station::{PreparedStation, webvh_station};
 
+const CONTINUATION: &str = "ak:cursor:b3RoZXI";
 const RECORD: &str = "ak:account_status_record:Ae6YFfDokA1FLUx_l-MhAbSvTvoys2ZpRPmqFwrWjd9g";
 const HOME: u8 = 41;
 const ORIGIN: u8 = 42;
@@ -120,7 +121,6 @@ impl Fixture {
             account_id: application.account_id.clone(),
             status_sequence: 2,
             total_peer_count: peers.len() as u64,
-            page_count: 1,
             peers_digest: Hash::new(canonical_sha256(&peers).unwrap()).unwrap(),
             issued_at: at(10),
             proof: AccountErasureAffectedPeerManifestProof {
@@ -135,8 +135,13 @@ impl Fixture {
         let status = AccountErasureStatusResponseBody {
             application: application.clone(),
             erasure_state: ErasureState::Completed,
-            affected_peer_snapshot: Some(AccountErasureAffectedPeerSnapshot { manifest, peers }),
+            affected_peer_manifest: Some(manifest),
+            peers,
+            total_receipt_count: receipts.len() as u64,
+            receipts_digest: Hash::new(canonical_sha256(&receipts).unwrap()).unwrap(),
             receipts,
+            next_cursor: None,
+            has_more: false,
         };
         Self {
             application,
@@ -146,13 +151,33 @@ impl Fixture {
         }
     }
 
+    fn single_page(&self) -> AccountErasureStatusResponseBody {
+        let mut page = self.status.clone();
+        page.total_receipt_count = page.receipts.len() as u64;
+        page.receipts_digest = Hash::new(canonical_sha256(&page.receipts).unwrap()).unwrap();
+        page
+    }
+
     fn verify(&self) -> Result<VerifiedErasureStatus> {
-        verify_account_erasure_status(
-            &self.authority,
-            &self.application,
-            self.status.clone(),
-            &self.history,
-        )
+        self.verify_pages([self.single_page()])
+    }
+
+    fn verify_pages(
+        &self,
+        pages: impl IntoIterator<Item = AccountErasureStatusResponseBody>,
+    ) -> Result<VerifiedErasureStatus> {
+        verify_account_erasure_status(&self.authority, &self.application, pages, &self.history)
+    }
+
+    fn split(&self) -> [AccountErasureStatusResponseBody; 2] {
+        let mut first = self.single_page();
+        let mut last = first.clone();
+        assert!(!first.peers.is_empty());
+        first.receipts.clear();
+        first.has_more = true;
+        first.next_cursor = Some(arkret_wire::Cursor::new(CONTINUATION).unwrap());
+        last.peers.clear();
+        [first, last]
     }
 }
 
@@ -160,14 +185,12 @@ impl Fixture {
 fn distinct_issuers_and_the_empty_peer_proof_are_independently_required() {
     let mut f = Fixture::new(false, Some(vec![]));
     assert!(f.verify().unwrap().is_complete());
-    let snapshot = f.status.affected_peer_snapshot.as_mut().unwrap();
-    snapshot.peers[0].mandatory_storage_boundaries = vec![ErasureStorageBoundary::BlobStore];
+    f.status.peers[0].mandatory_storage_boundaries = vec![ErasureStorageBoundary::BlobStore];
     assert!(f.verify().is_err(), "changed peer table");
-    let snapshot = f.status.affected_peer_snapshot.as_mut().unwrap();
-    snapshot.manifest.peers_digest = Hash::new(canonical_sha256(&snapshot.peers).unwrap()).unwrap();
-    snapshot.manifest.proof.payload_digest = snapshot.manifest.payload_digest().unwrap();
-    snapshot.manifest.proof.signature =
-        signature(&snapshot.manifest.canonical_proof_input().unwrap(), HOME);
+    let manifest = f.status.affected_peer_manifest.as_mut().unwrap();
+    manifest.peers_digest = Hash::new(canonical_sha256(&f.status.peers).unwrap()).unwrap();
+    manifest.proof.payload_digest = manifest.payload_digest().unwrap();
+    manifest.proof.signature = signature(&manifest.canonical_proof_input().unwrap(), HOME);
     assert!(
         f.verify().is_err(),
         "signed lower bound contradicts empty proof"
@@ -187,7 +210,7 @@ fn coincident_authority_and_home_still_need_one_manifest_and_one_winner() {
     f.status.receipts.push(f.status.receipts[0].clone());
     assert!(f.verify().is_err());
     f.status.receipts.pop();
-    f.status.affected_peer_snapshot = None;
+    f.status.affected_peer_manifest = None;
     assert!(f.verify().is_err());
     f.status.erasure_state = ErasureState::ErasurePending;
     assert!(!f.verify().unwrap().is_complete());
@@ -199,12 +222,13 @@ fn original_application_authority_and_historical_home_signature_are_pinned() {
     assert!(f.verify().unwrap().is_complete());
     let home = f.application.account_id.station_id.clone();
     assert!(
-        verify_account_erasure_status(&home, &f.application, f.status.clone(), &f.history).is_err()
+        verify_account_erasure_status(&home, &f.application, [f.status.clone()], &f.history)
+            .is_err()
     );
     let mut changed = f.application.clone();
     changed.retention_expires_at = at(56);
     assert!(
-        verify_account_erasure_status(&f.authority, &changed, f.status.clone(), &f.history)
+        verify_account_erasure_status(&f.authority, &changed, [f.status.clone()], &f.history)
             .is_err()
     );
     let retained = f.history.remove(&home).unwrap();
@@ -216,10 +240,10 @@ fn original_application_authority_and_historical_home_signature_are_pinned() {
         .iter()
         .find(|r| r.issuer_id == f.authority)
         .unwrap();
-    let manifest = &mut f.status.affected_peer_snapshot.as_mut().unwrap().manifest;
+    let manifest = f.status.affected_peer_manifest.as_mut().unwrap();
     manifest.proof.signature = signature(&manifest.canonical_proof_input().unwrap(), ORIGIN);
     assert!(f.verify().is_err(), "forged home signature");
-    let manifest = &mut f.status.affected_peer_snapshot.as_mut().unwrap().manifest;
+    let manifest = f.status.affected_peer_manifest.as_mut().unwrap();
     manifest.proof.verification_method = origin.proofs[0].verification_method.clone();
     assert!(f.verify().is_err(), "valid signature by the wrong Station");
 }
@@ -319,70 +343,95 @@ fn signing_time_and_inline_evidence_cannot_be_inferred_from_a_valid_signature() 
     );
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-#[tokio::test]
-async fn holder_read_uses_scoped_dpop_and_refuses_a_forged_completion() {
-    use std::io::{BufRead, BufReader, Write};
-    use std::net::TcpListener;
+#[test]
+fn only_a_complete_ordered_cut_can_prove_completion() {
+    let f = Fixture::new(false, Some(vec![ErasureStorageBoundary::BlobStore]));
+    let [first, last] = f.split();
+    assert!(
+        f.verify_pages([first.clone(), last.clone()])
+            .unwrap()
+            .is_complete()
+    );
+    assert!(f.verify_pages([first.clone()]).is_err());
+    assert!(f.verify_pages([last.clone()]).is_err());
+    assert!(f.verify_pages([last.clone(), first.clone()]).is_err());
+    assert!(
+        f.verify_pages([first.clone(), first.clone(), last.clone()])
+            .is_err()
+    );
+    let mut pending = last.clone();
+    pending.erasure_state = ErasureState::ErasurePending;
+    assert!(
+        f.verify_pages([first.clone(), pending]).is_err(),
+        "mixed cut"
+    );
+    let mut different_total = last.clone();
+    different_total.total_receipt_count += 1;
+    assert!(f.verify_pages([first.clone(), different_total]).is_err());
 
-    use arkret_http_client::{Auth, Client};
-
-    let mut f = Fixture::new(true, None);
-    let token = "T".repeat(43);
-    let mut accepted: AccountRequestErasureResponseBody = serde_json::from_value(serde_json::json!({
-        "application":f.application,
-        "read_grant":{"erasure_status_token":token,"expires_at":arkret_canonical::format_timestamp_canonical(at(44))}
-    })).unwrap();
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let endpoint = url::Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
-    let client = Client::builder(endpoint)
-        .allow_insecure_localhost()
-        .auth(Auth::Dpop(crate::session::dpop::access_token_auth(
-            "unrelated-session",
-            SigningKey::from_bytes(&[99; 32]),
-        )))
-        .build()
+    // An individually authentic receipt from a different cut cannot be spliced in.
+    let mut replacement = last.clone();
+    let home = replacement
+        .receipts
+        .iter_mut()
+        .find(|r| r.issuer_id == f.application.account_id.station_id)
         .unwrap();
-    let valid = serde_json::to_string(&f.status).unwrap();
-    f.status.receipts[0].proofs[0].signature = signature(b"forged", HOME);
-    let forged = serde_json::to_string(&f.status).unwrap();
-    let server = std::thread::spawn(move || {
-        for body in [valid, forged] {
-            let (mut stream, _) = listener.accept().unwrap();
-            let headers: Vec<_> = BufReader::new(&stream)
-                .lines()
-                .map(|line| line.unwrap())
-                .take_while(|line| !line.is_empty())
-                .collect();
-            assert!(headers[0].starts_with("GET /_arkret/gate/account/erasure-requests/"));
-            assert!(
-                headers
-                    .iter()
-                    .any(|h| h.eq_ignore_ascii_case(&format!("authorization: DPoP {token}")))
-            );
-            assert!(
-                headers
-                    .iter()
-                    .any(|h| h.to_ascii_lowercase().starts_with("dpop: "))
-            );
-            assert!(!headers.iter().any(|h| h.contains("unrelated-session")));
-            write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
-        }
-    });
-    for valid in [true, false] {
-        let result = read_account_erasure_status(
-            &client,
-            &f.authority,
-            &mut accepted,
-            &f.history,
-            |_| async { panic!("a successful read must not recover a token") },
-        )
-        .await;
-        if valid {
-            assert!(result.unwrap().is_complete());
-        } else {
-            assert!(result.is_err());
-        }
-    }
-    server.join().unwrap();
+    home.completed_at = at(20);
+    sign_winner(home, HOME);
+    assert!(
+        f.verify_pages([first.clone(), replacement.clone()])
+            .is_err()
+    );
+    replacement.receipts_digest =
+        Hash::new(canonical_sha256(&replacement.receipts).unwrap()).unwrap();
+    assert!(f.verify_pages([first.clone(), replacement]).is_err());
+
+    let mut prefix = last.clone();
+    let mut suffix = last;
+    suffix.receipts = prefix.receipts.split_off(1);
+    prefix.next_cursor = first.next_cursor.clone();
+    prefix.has_more = true;
+    assert!(
+        f.verify_pages([first.clone(), prefix.clone(), suffix.clone()])
+            .is_err(),
+        "cycle"
+    );
+    prefix.next_cursor = Some(arkret_wire::Cursor::new("ak:cursor:dGhpcmQ").unwrap());
+    assert!(
+        f.verify_pages([first, prefix, suffix])
+            .unwrap()
+            .is_complete()
+    );
 }
+
+#[test]
+fn eight_mib_limits_each_page_without_truncating_the_signed_cut() {
+    use arkret_models_kernel::governance::erasure::{
+        ERASURE_STATUS_MAX_PAGE_BYTES, evidence_digest,
+    };
+
+    let f = Fixture::new(false, None);
+    let mut page = f.single_page();
+    for receipt in &mut page.receipts {
+        let seed = if receipt.issuer_id == f.authority {
+            ORIGIN
+        } else {
+            HOME
+        };
+        receipt.scope.as_mut().unwrap().service_scope =
+            Some("x".repeat(ERASURE_STATUS_MAX_PAGE_BYTES / 2));
+        sign_winner(receipt, seed);
+    }
+    page.receipts_digest = evidence_digest(&page.receipts).unwrap();
+    assert!(page.validate_shape().is_err(), "one oversized page");
+    let mut tail = page.clone();
+    tail.receipts = page.receipts.split_off(1);
+    page.next_cursor = Some(arkret_wire::Cursor::new(CONTINUATION).unwrap());
+    page.has_more = true;
+    let status = f.verify_pages([page, tail]).unwrap();
+    assert!(status.is_complete());
+    assert_eq!(status.status().receipts.len(), 2);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+mod http;
