@@ -8,6 +8,7 @@
 
 mod error;
 
+pub mod account_erasure;
 pub mod account_handoff;
 pub mod account_sync;
 pub mod actor_profile_directory;

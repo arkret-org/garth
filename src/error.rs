@@ -1,5 +1,6 @@
 use arkret_models_collaboration::sync_frames::account_subscribe::AccountStreamInterrupt;
 use arkret_wire::Problem;
+use arkret_wire::websocket_binding::WebSocketChannelErrorCode as ChannelCode;
 use thiserror::Error;
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -21,6 +22,8 @@ pub enum Error {
     Url(#[from] url::ParseError),
     #[error("insecure service URL is not allowed by default: {0}")]
     InsecureUrl(String),
+    #[error("WebSocket channel refused: {0:?}")]
+    WebSocketChannel(arkret_wire::WebSocketTransportError<ChannelCode>),
     #[error("HTTP request failed: {0}")]
     Http(String),
     #[error("Arkret API returned {status}: {error}")]
@@ -81,6 +84,10 @@ impl Error {
             Self::Api { error, .. } | Self::SessionRefreshProofRejected(error) => {
                 error.error_code()
             }
+            Self::WebSocketChannel(error) => match error.code {
+                ChannelCode::Base(code) => Some(code),
+                _ => None,
+            },
             Self::Wire(error) => error.error_code(),
             Self::Client(error) => error.error_code(),
             _ => None,
@@ -94,6 +101,9 @@ impl Error {
                 .get("reason_code")
                 .and_then(serde_json::Value::as_str)
                 .map(arkret_wire::ReasonCode::from_wire),
+            Self::WebSocketChannel(error) if !matches!(error.code, ChannelCode::Base(_)) => {
+                Some(arkret_wire::ReasonCode::from_wire(error.code.as_str()))
+            }
             Self::Wire(error) => error.reason_code(),
             Self::Client(error) => error.reason_code(),
             _ => None,
@@ -111,6 +121,11 @@ impl Error {
                 retry_after.as_ref(),
                 Some(error),
             ),
+            Self::WebSocketChannel(error) => error
+                .retry_after_ms
+                .map_or(arkret_http_client::RetryHint::Absent, |ms| {
+                    arkret_http_client::RetryHint::FloorMs(u64::from(ms))
+                }),
             _ => arkret_http_client::RetryHint::Absent,
         }
     }
@@ -154,6 +169,14 @@ impl Error {
     }
 
     pub fn is_invalid_cursor(&self) -> bool {
+        if let Self::WebSocketChannel(error) = self {
+            return matches!(
+                error.code,
+                ChannelCode::CursorExpired
+                    | ChannelCode::CursorIntegrityInvalid
+                    | ChannelCode::Base(arkret_wire::ErrorCode::StreamResyncRequired)
+            );
+        }
         let Self::Api { status, error, .. } = self else {
             return false;
         };

@@ -722,8 +722,40 @@ async fn an_unrecoverable_authorization_failure_stops_the_loop() {
         .await
         .unwrap();
     assert_eq!(reason, RunStopReason::Unauthorized);
-    assert_eq!(provider.recovered.load(Ordering::SeqCst), 1);
-    assert!(provider.events().contains(&RunEvent::Refreshing));
+    assert_eq!(provider.recovered.load(Ordering::SeqCst), 0);
+    assert!(!provider.events().contains(&RunEvent::Refreshing));
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
+async fn account_dpop_rotation_is_bounded_and_does_not_handle_signature_windows() {
+    for (code, calls) in [
+        ("auth_expired", 1),
+        ("signature_window_invalid", 0),
+        ("http_signature_invalid", 0),
+    ] {
+        let runner = AccountRunner::new(ImmediateExecutor, MemoryStore::new());
+        let rejected = || {
+            Err(Error::Api {
+                status: 401,
+                error: Box::new(Problem::from_code(code, "denied")),
+                retry_after: None,
+            })
+        };
+        let mut provider = Provider::new(runner.control(), vec![rejected(), rejected()]);
+        provider.recovers = true;
+        let reason = runner
+            .run(
+                &provider,
+                &Projector::default(),
+                scope(),
+                RunOptions::default(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(reason, RunStopReason::Unauthorized);
+        assert_eq!(provider.recovered.load(Ordering::SeqCst), calls);
+    }
 }
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]

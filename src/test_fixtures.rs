@@ -2,6 +2,7 @@
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod native_tls;
+pub(crate) mod station;
 
 use arkret_canonical::{DigestSuite, Timestamp};
 use arkret_wire::{

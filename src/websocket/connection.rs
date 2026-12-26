@@ -24,7 +24,7 @@ use crate::{Error, Result};
 pub enum ChannelFrame {
     Data(WebSocketDataPayload),
     Control(WebSocketChannelControlPayload),
-    Failed(WebSocketTransportError),
+    Failed(WebSocketTransportError<arkret_wire::websocket_binding::WebSocketChannelErrorCode>),
     Closed,
 }
 
@@ -234,7 +234,7 @@ impl WebSocketChannelState {
                     self.push(
                         &channel_key,
                         ChannelFrame::Failed(WebSocketTransportError::new(
-                            arkret_wire::ErrorCode::SchemaViolation,
+                            arkret_wire::ErrorCode::SchemaViolation.into(),
                             "payload does not match the channel operation",
                         )),
                     );
@@ -272,6 +272,11 @@ impl WebSocketChannelState {
             WebSocketServerFrame::ChannelError {
                 channel_key, error, ..
             } => {
+                if error.code
+                    == arkret_wire::websocket_binding::WebSocketChannelErrorCode::ChannelKeyReused
+                {
+                    return Dispatch::Continue;
+                }
                 self.push(&channel_key, ChannelFrame::Failed(error));
                 self.push_closed(&channel_key);
             }

@@ -19,6 +19,7 @@ use arkret_models_collaboration::sync_frames::account_subscribe::{
 };
 use arkret_retry::RetrySchedule;
 
+use crate::session::refresh::{AuthorizationRecovery, RequestAuthentication};
 use crate::{
     AccountCursorCheckpoint, AccountSubscribeTransport, ClientProjector, CursorScope, CursorStore,
     Error, Executor, MaybeSend, Result, account_batch_to_client_events,
@@ -223,6 +224,17 @@ pub fn classify_error(error: &Error) -> RunErrorClass {
             RunErrorClass::RetryableTransport
         }
         Error::RetryBudgetExhausted { .. } => RunErrorClass::RetryBudgetExhausted,
+        Error::WebSocketChannel(_) => match error.error_code() {
+            Some(arkret_wire::ErrorCode::RateLimited) => RunErrorClass::RateLimited,
+            Some(arkret_wire::ErrorCode::Unauthenticated | arkret_wire::ErrorCode::AuthExpired) => {
+                RunErrorClass::Unauthorized
+            }
+            Some(
+                arkret_wire::ErrorCode::TemporarilyUnavailable
+                | arkret_wire::ErrorCode::InternalError,
+            ) => RunErrorClass::RetryableTransport,
+            _ => RunErrorClass::ProtocolViolation,
+        },
         Error::Api { .. }
             if error.retry_hint() == arkret_http_client::RetryHint::MalformedOrOverflow =>
         {
@@ -232,16 +244,15 @@ pub fn classify_error(error: &Error) -> RunErrorClass {
         Error::Api { status: 401, .. } | Error::SessionRefreshProofRejected(_) => {
             RunErrorClass::Unauthorized
         }
-        Error::Api { error, .. }
-            if matches!(
-                error.diagnostic_code(),
-                "grant_already_consumed"
-                    | "session_logged_out"
-                    | "auth_expired"
-                    | "unauthenticated"
-                    | "audience_mismatch"
-            ) =>
+        Error::Api { .. }
+            if error.authorization_recovery(RequestAuthentication::DpopSession, false)
+                == AuthorizationRecovery::Reauthenticate =>
         {
+            RunErrorClass::Unauthorized
+        }
+        Error::Api {
+            status: 400, error, ..
+        } if error.status == 400 && error.diagnostic_code() == "audience_mismatch" => {
             RunErrorClass::Unauthorized
         }
         Error::Api { status, .. } if *status == 408 || *status >= 500 => {
@@ -482,6 +493,7 @@ where
             .await
             .map_err(store_failure)?;
         let mut pending: Option<AccountSubscribeParameters> = None;
+        let mut auth_retried = false;
         let mut installed_filter = None;
         let mut retries = 0;
         let mut reset_pending = false;
@@ -563,6 +575,7 @@ where
                             installed_filter = Some(request.filter.clone());
                             catchup = batch.reconnect_after_ms.is_some();
                             pending = None;
+                            auth_retried = false;
                             provider.observe(RunEvent::Checkpointed);
                             if progress {
                                 retries = 0;
@@ -610,6 +623,7 @@ where
                     installed_filter = None;
                     reset_pending = true;
                     pending = None;
+                    auth_retried = false;
                     provider.observe(RunEvent::CursorReset);
                     hint = delay;
                     None
@@ -624,6 +638,23 @@ where
                     if managed.is_some()
                         && classify_error(&error) == RunErrorClass::Unauthorized =>
                 {
+                    // Account subscriptions use DPoP. Signature-window failures
+                    // never imply that a session grant may be rotated.
+                    let can_refresh = !auth_retried
+                        && match &error {
+                            Error::AccountStreamInterrupt(AccountStreamInterrupt::Unauthorized)
+                            | Error::WebSocketChannel(_) => true,
+                            _ => {
+                                error.authorization_recovery(
+                                    RequestAuthentication::DpopSession,
+                                    auth_retried,
+                                ) == AuthorizationRecovery::RotateGrant
+                            }
+                        };
+                    if !can_refresh {
+                        return Ok(stop(provider, RunStopReason::Unauthorized));
+                    }
+                    auth_retried = true;
                     provider.observe(RunEvent::Refreshing);
                     if provider
                         .recover_unauthorized()

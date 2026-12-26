@@ -1268,3 +1268,26 @@ async fn refresh_if_due_honors_success_cooldown() {
     );
     assert_eq!(transport.refresh_requests().len(), 2);
 }
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
+async fn expired_predecessor_refusal_retires_the_chain_without_a_refresh_loop() {
+    let mut expired = arkret_wire::Problem::from_code("auth_expired", "predecessor expired");
+    expired.recovery_class = arkret_wire::RecoveryClass::ReauthenticateOrRecover;
+    let transport = MockSessionTransport::with_refresh_responses(vec![Err(Error::Api {
+        status: 401,
+        error: Box::new(expired),
+        retry_after: None,
+    })]);
+    let engine = SessionEngine::with_state(transport.clone(), active_state());
+    for _ in 0..2 {
+        assert!(
+            engine
+                .refresh_once(refresh_options(), FixedClock(now()))
+                .await
+                .is_err()
+        );
+        assert!(engine.current_state().is_none());
+    }
+    assert_eq!(transport.refresh_requests().len(), 1);
+}

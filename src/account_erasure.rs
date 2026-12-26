@@ -1,0 +1,168 @@
+//! Account erasure status for the original holder.
+//!
+//! Trust the previously authenticated Account Authority and the holder's saved
+//! application. Do not learn either from the status being verified. Retained
+//! histories must come from the holder's authenticated service bindings.
+
+use std::collections::BTreeMap;
+use std::future::Future;
+
+use arkret_canonical::Timestamp;
+use arkret_models_identity::{
+    AccountErasureRecoverRequestBody, AccountRequestErasureResponseBody,
+    AuthenticatedServiceResolution, ErasureApplication,
+};
+use arkret_models_kernel::governance::erasure::{
+    AccountErasureStatusResponseBody, ErasureAttemptOutcome, ErasureReceipt, ErasureState,
+};
+use arkret_wire::{DidCoreId, DidUrl};
+
+use crate::historical_station_keys::authenticated_service_assertion_key;
+use crate::{Error, Result};
+
+/// The signed originals are immutable while the holder relies on this verdict.
+/// A pending response can contain valid receipts without proving convergence.
+#[derive(Debug)]
+pub struct VerifiedErasureStatus(AccountErasureStatusResponseBody);
+
+impl VerifiedErasureStatus {
+    pub fn status(&self) -> &AccountErasureStatusResponseBody {
+        &self.0
+    }
+
+    /// Every required issuer signed its winning results and all actual
+    /// storage boundaries report completion. This does not prove destruction
+    /// of copies outside the declared storage boundaries.
+    pub fn is_complete(&self) -> bool {
+        self.0.erasure_state == ErasureState::Completed
+    }
+
+    /// Show the issuer, boundary and legal hold reference as a blocked outcome.
+    /// These winners are not instructions to retry an erase command.
+    pub fn legal_holds(&self) -> impl Iterator<Item = &ErasureReceipt> {
+        self.0
+            .receipts
+            .iter()
+            .filter(|receipt| receipt.outcome == ErasureAttemptOutcome::BlockedByLegalHold)
+    }
+}
+
+fn protocol(error: impl std::fmt::Display) -> Error {
+    Error::Protocol(error.to_string())
+}
+
+fn verify_signature(
+    histories: &BTreeMap<DidCoreId, AuthenticatedServiceResolution>,
+    method: &DidUrl,
+    at: Timestamp,
+    transcript: &[u8],
+    signature: &str,
+    expected_station: &DidCoreId,
+) -> Result<bool> {
+    let controller = arkret_identity::verification_method_did(method.as_str()).map_err(protocol)?;
+    let service = arkret_wire::project_did_to_core_id(&controller).map_err(protocol)?;
+    let resolution = histories
+        .get(&service)
+        .ok_or_else(|| protocol("missing historical erasure signer evidence"))?;
+    let key = authenticated_service_assertion_key(resolution, method, at)?;
+    arkret_signatures::proof::verify_ed25519_raw_transcript_signature(transcript, signature, &key)
+        .map_err(protocol)?;
+    Ok(&service == expected_station && resolution.service_kind == "station")
+}
+
+/// Verify the entire saved response offline. An unsealed pending response
+/// cannot prove physical completion, even when O and H are the same Station.
+/// This function never requests a current DID document or omitted receipts.
+pub fn verify_account_erasure_status(
+    account_authority_id: &DidCoreId,
+    application: &ErasureApplication,
+    status: AccountErasureStatusResponseBody,
+    histories: &BTreeMap<DidCoreId, AuthenticatedServiceResolution>,
+) -> Result<VerifiedErasureStatus> {
+    if &status.application != application {
+        return Err(protocol(
+            "erasure status belongs to a different application",
+        ));
+    }
+    let complete = status.validate_coverage(account_authority_id)?;
+    if status.erasure_state == ErasureState::Completed && !complete {
+        return Err(protocol("completed erasure lacks full signed coverage"));
+    }
+    if let Some(snapshot) = &status.affected_peer_snapshot {
+        let manifest = &snapshot.manifest;
+        let proof = &manifest.proof;
+        if !verify_signature(
+            histories,
+            &proof.verification_method,
+            manifest.issued_at,
+            &manifest.canonical_proof_input()?,
+            &proof.signature,
+            &application.account_id.station_id,
+        )? {
+            return Err(protocol(
+                "erasure snapshot was not signed by the home Station",
+            ));
+        }
+    }
+    for receipt in &status.receipts {
+        if receipt.verification_linkage.is_some() {
+            return Err(protocol(
+                "erasure linkage requires independently verified originals",
+            ));
+        }
+        let transcript = receipt.canonical_proof_input()?;
+        let mut issuer_signed = false;
+        for proof in &receipt.proofs {
+            issuer_signed |= verify_signature(
+                histories,
+                &proof.verification_method,
+                receipt.issued_at.unwrap_or(receipt.completed_at),
+                &transcript,
+                &proof.signature,
+                &receipt.issuer_id,
+            )?;
+        }
+        if !issuer_signed {
+            return Err(protocol(
+                "erasure receipt lacks an authorized issuer signature",
+            ));
+        }
+    }
+    Ok(VerifiedErasureStatus(status))
+}
+
+/// Read with the original holder's DPoP key and scoped read grant. The SDK
+/// selects at most one signed recovery on explicit read-token expiry. Leave
+/// missing applications unresolved and never issue another create.
+pub async fn read_account_erasure_status<F, Fut>(
+    client: &arkret_http_client::Client,
+    account_authority_id: &DidCoreId,
+    accepted: &mut AccountRequestErasureResponseBody,
+    histories: &BTreeMap<DidCoreId, AuthenticatedServiceResolution>,
+    sign_recovery: F,
+) -> Result<VerifiedErasureStatus>
+where
+    F: FnOnce(ErasureApplication) -> Fut,
+    Fut: Future<Output = arkret_http_client::Result<AccountErasureRecoverRequestBody>>,
+{
+    let status = client
+        .account_erasure_status_with_recovery(accepted, |application| async move {
+            let proof = sign_recovery(application).await?;
+            if &proof.target_service_id != account_authority_id {
+                return Err(arkret_http_client::Error::Protocol(
+                    "erasure recovery targets a different Account Authority".to_owned(),
+                ));
+            }
+            Ok(proof)
+        })
+        .await?;
+    verify_account_erasure_status(
+        account_authority_id,
+        &accepted.application,
+        status,
+        histories,
+    )
+}
+
+#[cfg(test)]
+mod tests;

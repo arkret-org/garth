@@ -643,6 +643,17 @@ where
                 self.gate_lock().rejected_proof = Some((current_epoch, error.clone()));
                 return Err(Error::SessionRefreshProofRejected(error));
             }
+            Err(error)
+                if error.authorization_recovery(
+                    super::refresh::RequestAuthentication::DpopSession,
+                    true,
+                ) == super::refresh::AuthorizationRecovery::Reauthenticate =>
+            {
+                // The issuer rejected this chain definitively. Never dispatch
+                // the saved intent again in this context or retire a new login.
+                self.retire_refresh_context(&current, current_epoch);
+                return Err(error);
+            }
             result => result?,
         };
         let now = clock.now();
