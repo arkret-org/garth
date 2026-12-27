@@ -17,11 +17,29 @@ pub async fn consume_bound_submission(
         ));
     }
     let accepted = crate::authority::accepted_items(response.request(), response.value()?)?;
+    // The forwarding response and the five-slot replica are independent.
+    // Only a remote Direct founding may race the first historical-key read.
+    let mut replication = match (request, accepted.first()) {
+        (SelfAuthoritySubmitRequestBody::DirectConversationFounding(_), Some(first))
+            if crate::historical_station_keys::station_id_for_signature(
+                &first.commit.signature,
+            )? != client.session()?.account_id().station_id =>
+        {
+            Some(arkret_retry::RetrySchedule::arkret_default())
+        }
+        _ => None,
+    };
     for original in accepted {
         // Only this real response/frozen single-Event acceptance establishes
         // the self source. Scan and disclosed Full callers retain Ordinary.
         let source = bound_self_submission_source(client, request, &original)?;
-        verify_row_from_source(client, &CommittedEventView::Full(original), source).await?;
+        verify_submission_original(
+            client,
+            &CommittedEventView::Full(original),
+            source,
+            replication.as_mut(),
+        )
+        .await?;
         response.value()?;
     }
     client.check_session()?;

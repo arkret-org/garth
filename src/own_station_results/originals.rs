@@ -534,10 +534,37 @@ pub async fn verify_pairing_original(
     Ok(())
 }
 
+async fn wait_for_replica(delay: std::time::Duration) -> bool {
+    #[cfg(all(feature = "wasm", target_arch = "wasm32"))]
+    {
+        crate::Executor::sleep(&crate::WasmExecutor, delay).await;
+        return true;
+    }
+    #[cfg(all(feature = "native", not(target_arch = "wasm32")))]
+    if tokio::runtime::Handle::try_current().is_ok() {
+        crate::Executor::sleep(&crate::NativeExecutor, delay).await;
+        return true;
+    }
+    #[cfg(not(all(feature = "wasm", target_arch = "wasm32")))]
+    {
+        let _ = delay;
+        false
+    }
+}
+
 pub(super) async fn verify_row_from_source(
     client: &impl HistoricalSignerReadSource,
     row: &CommittedEventView,
     source: OriginalSource,
+) -> Result<Option<arkret_signatures::PublicKeyMaterial>> {
+    verify_submission_original(client, row, source, None).await
+}
+
+pub(super) async fn verify_submission_original(
+    client: &impl HistoricalSignerReadSource,
+    row: &CommittedEventView,
+    source: OriginalSource,
+    mut replication: Option<&mut arkret_retry::RetrySchedule>,
 ) -> Result<Option<arkret_signatures::PublicKeyMaterial>> {
     let Some(original) = prepare_original(row, source)? else {
         return Ok(None);
@@ -552,15 +579,35 @@ pub(super) async fn verify_row_from_source(
             "Human PCR original belongs to another actual producer",
         ));
     }
-    let request = historical_signer_request(
+    let mut request = historical_signer_request(
         client,
         original.full.commit.stream_ref.clone(),
         vec![original.selector.clone()],
     )?;
-    let outcome = client.read_historical_signers(&request).await?;
-    outcome
-        .validate_for_request(&request)
-        .map_err(|error| protocol(&error.to_string()))?;
+    let outcome = loop {
+        client.check_read_source()?;
+        let result = client.read_historical_signers(&request).await?;
+        result
+            .validate_for_request(&request)
+            .map_err(|error| protocol(&error.to_string()))?;
+        let Some(schedule) = replication.as_deref_mut() else {
+            break result;
+        };
+        if schedule.exhausted()
+            || !matches!(
+                result.resolutions.as_slice(),
+                [SignerKeyResolution::Unavailable { .. }]
+            )
+        {
+            break result;
+        }
+        // Share one budget across the unit. Never replay the submission,
+        // change the recipient or substitute a current key.
+        if !wait_for_replica(schedule.next_delay()).await {
+            break result;
+        }
+        request.request_id = request_id();
+    };
     let resolution = outcome
         .resolutions
         .first()

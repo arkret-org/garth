@@ -123,7 +123,7 @@ impl StationHistoryCache {
         {
             return Err(protocol("wrong founding account, Station or slot count"));
         }
-        self.verify_founding_slots(http, station, &unit.events, commits)
+        self.verify_founding_slots(http, station, station, &unit.events, commits)
             .await
     }
 
@@ -148,6 +148,7 @@ impl StationHistoryCache {
         }
         self.verify_founding_slots(
             http,
+            &account.station_id,
             &genesis.object.governance_station_id,
             &unit.events,
             commits,
@@ -158,6 +159,7 @@ impl StationHistoryCache {
     async fn verify_founding_slots(
         &self,
         http: &Client,
+        home: &DidCoreId,
         station: &DidCoreId,
         events: &[arkret_wire::EventAdmissionSubmission],
         commits: &[StreamCommit],
@@ -175,7 +177,22 @@ impl StationHistoryCache {
             }
         }
         self.verify_with_refresh(station, commits, || async {
-            Ok(http.open_service_resolution(station).await?)
+            if station == home {
+                return Ok(http.open_service_resolution(station).await?);
+            }
+            // The home service only publishes its own resolution. For a remote
+            // Direct authority, use its Commit controller as a discovery hint
+            // after checking every slot against the frozen governance Station.
+            let first = commits
+                .first()
+                .ok_or_else(|| protocol("missing founding Commit"))?;
+            let did = arkret_identity::verification_method_did(
+                first.signature.verification_method.as_str(),
+            )
+            .map_err(protocol)?;
+            Ok(http
+                .resolve_service_from_did(&did, arkret_wire::ServiceKind::Station)
+                .await?)
         })
         .await
     }
