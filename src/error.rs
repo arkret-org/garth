@@ -61,6 +61,10 @@ pub enum Error {
         operation: arkret_wire::ServiceOperationId,
         retry_after_ms: u64,
     },
+    /// Local holder verification failed. This is a response-body reason,
+    /// never a transport status attributed to the issuer.
+    #[error("erasure_receipt_proof_invalid: {0}")]
+    ErasureReceiptProofInvalid(String),
     #[error("protocol error: {0}")]
     Protocol(String),
     /// Local context retirement leaves an in-flight write's outcome unknown.
@@ -103,6 +107,9 @@ impl Error {
                 .map(arkret_wire::ReasonCode::from_wire),
             Self::WebSocketChannel(error) if !matches!(error.code, ChannelCode::Base(_)) => {
                 Some(arkret_wire::ReasonCode::from_wire(error.code.as_str()))
+            }
+            Self::ErasureReceiptProofInvalid(_) => {
+                Some(arkret_wire::ReasonCode::ErasureReceiptProofInvalid)
             }
             Self::Wire(error) => error.reason_code(),
             Self::Client(error) => error.reason_code(),

@@ -293,6 +293,34 @@ pub fn retain(
     Ok(next)
 }
 
+/// An explicit receipt recovery submits the frozen signed request under a
+/// fresh key. A Station must check the installation is still live and the
+/// caller still authorized. Transport retries retain the selected key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InstallDispatch {
+    Confirm,
+    RecoverReceipt,
+}
+
+impl InstallDispatch {
+    pub fn idempotency_key(self, plan_digest: &arkret_wire::Hash) -> String {
+        match self {
+            Self::Confirm => plan_digest.to_string(),
+            Self::RecoverReceipt => arkret_wire::new_prefixed_uuid7("").to_string(),
+        }
+    }
+}
+
+/// Compare the complete signed body. The plan digest alone does not pin
+/// producer proofs, grant order or registration CAS coordinates.
+pub fn same_install_originals(
+    saved: &arkret_models_applet::AppletInstallRequestBody,
+    proposed: &arkret_models_applet::AppletInstallRequestBody,
+) -> Result<bool> {
+    Ok(arkret_canonical::canonical_json_bytes(saved)?
+        == arkret_canonical::canonical_json_bytes(proposed)?)
+}
+
 /// Manual attempts only. A malformed delay never schedules an automatic replay.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AppletFailure {
@@ -595,6 +623,97 @@ mod tests {
         let accepted = serde_json::to_vec(&rows).unwrap();
         retain(&mut rows, &record, response).unwrap();
         assert_eq!(serde_json::to_vec(&rows).unwrap(), accepted);
+    }
+
+    #[test]
+    fn install_replay_and_cas_matrix_uses_only_explicit_recovery() {
+        use AppletFailure::{Conflict, Other, Permission};
+        let corpus: serde_json::Value = serde_json::from_str(include_str!(
+            "../../arkret/spec/v1/artifacts/fixtures/managed-governance-fixture.json"
+        ))
+        .unwrap();
+        let case = corpus["acceptance_cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["case_id"] == "install_replay_and_cas_matrix")
+            .unwrap();
+        let steps: Vec<_> = case["input"]["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|step| step.get("idempotency_key").is_some())
+            .collect();
+        let expected = case["expected"].as_array().unwrap();
+        assert_eq!((steps.len(), expected.len()), (8, 8));
+        let first = steps[0];
+        let plan = arkret_wire::Hash::new(format!("sha256:{}", "11".repeat(32))).unwrap();
+        let first_key = InstallDispatch::Confirm.idempotency_key(&plan);
+        let mut recovery_key = None;
+        for (index, (step, result)) in steps.iter().zip(expected).enumerate() {
+            let status = result["status"].as_u64().unwrap() as u16;
+            let same_body = [
+                "caller",
+                "originals_id",
+                "body_tag",
+                "plan_digest",
+                "expected_commit_id",
+            ]
+            .iter()
+            .all(|field| step[*field] == first[*field]);
+            let same_key = step["idempotency_key"] == first["idempotency_key"];
+            if status == 200 {
+                assert!(same_body && step["authorized"] == true);
+                assert_eq!(result["revision"], expected[0]["revision"]);
+                assert_eq!(result["grants"], expected[0]["grants"]);
+                let mode = if same_key {
+                    InstallDispatch::Confirm
+                } else {
+                    InstallDispatch::RecoverReceipt
+                };
+                let key = mode.idempotency_key(&plan);
+                assert_eq!(key == first_key, same_key);
+                if !same_key {
+                    recovery_key = Some(key);
+                }
+                continue;
+            }
+            let reason = result["reason_code"]
+                .as_str()
+                .unwrap_or_else(|| result["error_code"].as_str().unwrap());
+            let problem = arkret_wire::Problem::from_code(reason, "installation rejected");
+            assert_eq!(problem.code(), result["error_code"].as_str().unwrap());
+            let expected_failure = match index {
+                2 => {
+                    assert!(same_key && !same_body);
+                    Other
+                }
+                4 | 5 => {
+                    assert!(!same_key && !same_body);
+                    Conflict
+                }
+                6 => {
+                    assert_eq!(step["authorized"], false);
+                    Permission
+                }
+                7 => {
+                    assert!(same_body && !same_key);
+                    assert_eq!(result["grants"], 0);
+                    assert_ne!(
+                        Some(InstallDispatch::RecoverReceipt.idempotency_key(&plan)),
+                        recovery_key
+                    );
+                    Conflict
+                }
+                _ => panic!("unexpected rejected install branch"),
+            };
+            assert_eq!(
+                AppletFailure::from_problem(status, &problem, RetryHint::Absent),
+                expected_failure,
+                "{reason}"
+            );
+        }
+        assert!(recovery_key.is_some());
     }
 
     #[test]

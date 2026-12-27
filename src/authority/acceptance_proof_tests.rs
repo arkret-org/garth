@@ -12,6 +12,30 @@ use rand_core::SeedableRng as _;
 use super::*;
 
 #[test]
+fn ordinary_queue_cannot_split_an_agent_birth() {
+    use crate::test_fixtures::event;
+    for original in [
+        event(30, EventKind::AgentProvision, serde_json::json!({})),
+        event(
+            31,
+            EventKind::RealmCreate,
+            serde_json::json!({"object": {"purpose": "agent_control"}}),
+        ),
+    ] {
+        let submission = arkret_wire::EventAdmissionSubmission::new(original);
+        let request = SelfAuthoritySubmitRequestBody::Event(submission.clone());
+        assert!(matches!(
+            request.validate(),
+            Err(arkret_wire::WireError::ProtocolCode {
+                code: arkret_wire::ErrorCode::SchemaViolation,
+                ..
+            })
+        ));
+        assert!(QueuedSubmission::new(AuthoritySubmitRequestBody::Event(submission)).is_err());
+    }
+}
+
+#[test]
 fn authority_locator_requires_exact_station_and_complete_native_history() {
     let now = arkret_canonical::Timestamp::now();
     let mut rng = rand_chacha::ChaCha20Rng::seed_from_u64(91);

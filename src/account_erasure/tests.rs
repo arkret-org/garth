@@ -242,7 +242,11 @@ fn original_application_authority_and_historical_home_signature_are_pinned() {
         .unwrap();
     let manifest = f.status.affected_peer_manifest.as_mut().unwrap();
     manifest.proof.signature = signature(&manifest.canonical_proof_input().unwrap(), ORIGIN);
-    assert!(f.verify().is_err(), "forged home signature");
+    assert_eq!(
+        f.verify().unwrap_err().reason_code(),
+        Some(arkret_wire::ReasonCode::ErasureReceiptProofInvalid),
+        "forged home signature",
+    );
     let manifest = f.status.affected_peer_manifest.as_mut().unwrap();
     manifest.proof.verification_method = origin.proofs[0].verification_method.clone();
     assert!(f.verify().is_err(), "valid signature by the wrong Station");
@@ -341,6 +345,28 @@ fn signing_time_and_inline_evidence_cannot_be_inferred_from_a_valid_signature() 
         f.verify().is_err(),
         "a signed digest is not its own preimage"
     );
+    let event = arkret_wire::EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [8; 32]);
+    for reference in [
+        event.as_str(),
+        "ak:policy:0196417d-8400-7000-8000-000000000000",
+        RECORD,
+    ] {
+        let receipt = &mut f.status.receipts[0];
+        receipt.verification_linkage = Some(ErasureVerificationLinkage {
+            retained_digests: None,
+            commit_inclusion: None,
+            redaction_authorization_ref: Some(
+                serde_json::from_value(serde_json::json!(reference)).unwrap(),
+            ),
+        });
+        sign_winner(receipt, HOME);
+        receipt.validate_minimal().unwrap();
+        assert_eq!(
+            f.verify().unwrap_err().reason_code(),
+            Some(arkret_wire::ReasonCode::ErasureReceiptProofInvalid),
+            "a typed reference cannot prove authorization: {reference}",
+        );
+    }
 }
 
 #[test]
@@ -435,3 +461,79 @@ fn eight_mib_limits_each_page_without_truncating_the_signed_cut() {
 
 #[cfg(not(target_arch = "wasm32"))]
 mod http;
+
+#[test]
+fn erasure_targets_and_authorization_links_use_registered_identifiers() {
+    let mut fixture = Fixture::new(true, None);
+    let receipt = &mut fixture.status.receipts[0];
+    receipt.scope.as_mut().unwrap().target_refs = Some(vec![
+        "ak:did_core:web:alice.example".into(),
+        "ak:space:ATB8eFsjx2SsBFehta_0LQT_Gm9Fe3YTrFRzNi9_ve_v".into(),
+        format!("blake3:{}", "01".repeat(32)),
+    ]);
+    sign_winner(receipt, HOME);
+    assert!(fixture.verify().unwrap().is_complete());
+    let receipt = &mut fixture.status.receipts[0];
+    let mut value = serde_json::to_value(&*receipt).unwrap();
+    for link in [
+        serde_json::json!({}),
+        serde_json::json!({"redaction_authorization_ref":format!("sha256:{}", "12".repeat(32))}),
+        serde_json::json!({"commit_inclusion":{"stream_position":0}}),
+    ] {
+        value["verification_linkage"] = link;
+        assert!(
+            serde_json::from_value::<ErasureReceipt>(value.clone())
+                .map_or(true, |candidate| candidate.validate_minimal().is_err())
+        );
+    }
+    receipt.scope.as_mut().unwrap().target_refs = Some(vec!["did:web:alice.example".into()]);
+    assert!(receipt.validate_minimal().is_err());
+}
+
+/// Called with a page accepted by the real authority-chain and signature gate.
+pub(crate) fn check_signed_erasure_inclusion(page: &crate::VerifiedScanPage) {
+    use arkret_models_kernel::governance::erasure::ErasureVerificationLinkage;
+    let commit = page.rows().first().unwrap().commit();
+    let reference = arkret_wire::CommittedEventRef {
+        event_id: commit.event_ref.clone(),
+        commit_id: commit.commit_id.clone(),
+        stream_ref: commit.stream_ref.clone(),
+        stream_position: commit.stream_position,
+    };
+    let mut f = Fixture::new(true, None);
+    for changed in [false, true] {
+        let mut inclusion = reference.clone();
+        if changed {
+            inclusion.stream_position += 1;
+        }
+        let receipt = &mut f.status.receipts[0];
+        receipt.scope.as_mut().unwrap().realm_id = commit.stream_ref.realm_id().cloned();
+        receipt.scope.as_mut().unwrap().target_refs = Some(vec![commit.event_ref.to_string()]);
+        receipt.verification_linkage = Some(ErasureVerificationLinkage {
+            retained_digests: None,
+            redaction_authorization_ref: None,
+            commit_inclusion: Some(inclusion),
+        });
+        sign_winner(receipt, HOME);
+        assert_eq!(
+            f.verify().unwrap_err().reason_code(),
+            Some(arkret_wire::ReasonCode::ErasureReceiptProofInvalid),
+            "missing authenticated scan",
+        );
+        let result = verify_account_erasure_status_with_scans(
+            &f.authority,
+            &f.application,
+            [f.single_page()],
+            &f.history,
+            std::slice::from_ref(page),
+        );
+        if changed {
+            assert!(
+                result.is_err(),
+                "a valid issuer signature cannot replace a matching stream position"
+            );
+        } else {
+            assert!(result.unwrap().is_complete());
+        }
+    }
+}

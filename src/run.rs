@@ -269,6 +269,7 @@ pub fn classify_error(error: &Error) -> RunErrorClass {
         | Error::Wire(_)
         | Error::Client(_)
         | Error::Protocol(_)
+        | Error::ErasureReceiptProofInvalid(_)
         | Error::Api { .. } => RunErrorClass::ProtocolViolation,
         Error::AccountStreamInterrupt(_) => RunErrorClass::RetryableTransport,
         Error::ExactSnapshotRefused(crate::exact_snapshot::ExactSnapshotRefusal::Unavailable) => {

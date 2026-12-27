@@ -328,6 +328,7 @@ pub(crate) fn accepted_items(
     request: &SelfAuthoritySubmitRequestBody,
     outcome: &SelfAuthoritySubmitResponseBody,
 ) -> Result<Vec<arkret_wire::CommittedEventFullView>> {
+    request.validate()?;
     outcome.validate_for_request(request)?;
     let pair =
         |event: &arkret_wire::Event, commit: &StreamCommit| arkret_wire::CommittedEventFullView {

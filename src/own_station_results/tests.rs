@@ -2174,115 +2174,24 @@ async fn bound_self_human_pcr_successors_verify_original_authorization_and_exact
     }
 }
 
-#[tokio::test]
-async fn bound_self_agent_genesis_actual_historical_ed_and_closed_source_refusals() {
-    for refusal in [
-        "none",
-        "unavailable",
-        "bad_ed",
-        "wrong_target",
-        "wrong_session",
-        "wrong_request",
-        "wrong_account",
-        "wrong_slot",
-        "nonzero_position",
-        "distinct_authorization_time",
-    ] {
-        let (event, mut accepted, mut key) =
-            native_self_genesis_fixture(if refusal == "wrong_account" {
-                "bob"
-            } else {
-                "alice"
-            });
-        if refusal == "wrong_slot" {
-            accepted.event_ref =
-                arkret_wire::EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [98; 32]);
-        }
-        if refusal == "nonzero_position" {
-            accepted.stream_position = 1;
-            accepted.previous_commit_ref = Some(arkret_wire::StreamCommitId::from_digest([99; 32]));
-        }
-        accepted = seal_native_fixture_commit(accepted);
+#[test]
+fn a_signed_agent_genesis_cannot_be_submitted_or_consumed_as_an_ordinary_acceptance() {
+    for controller in ["alice", "bob"] {
+        let (event, commit, _) = native_self_genesis_fixture(controller);
+        arkret_signatures::agent::verify_agent_genesis_birth(&event).unwrap();
         let request = SelfAuthoritySubmitRequestBody::Event(
-            arkret_wire::EventAdmissionSubmission::new(event.clone()),
+            arkret_wire::EventAdmissionSubmission::new(event),
         );
+        assert!(verified_test_submission(&request).is_err());
+        // Even a matching signed commit cannot turn this half of an atomic
+        // provision into a source of authority for the ordinary consumer.
         let outcome = SelfAuthoritySubmitResponseBody::Ordinary(
             arkret_wire::AuthoritySubmitResponseBody::Accepted {
                 status: arkret_wire::AuthorityCommitStatus::Committed,
-                commit: accepted.clone(),
+                commit: seal_native_fixture_commit(commit),
             },
         );
-        let needs_query = matches!(
-            refusal,
-            "none" | "unavailable" | "bad_ed" | "wrong_target" | "distinct_authorization_time"
-        );
-        if refusal == "bad_ed" {
-            key.public_key_base64url =
-                arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(
-                    ed25519_dalek::SigningKey::from_bytes(&[42; 32])
-                        .verifying_key()
-                        .as_bytes(),
-                ))
-                .unwrap();
-        }
-        let mut bodies = vec![serde_json::to_value(outcome).unwrap()];
-        if needs_query {
-            bodies.push(serde_json::json!({"__signer_key":key,"__expected_native_target":CommittedEventRef{event_id:event.event_id.clone(),commit_id:accepted.commit_id.clone(),stream_ref:accepted.stream_ref.clone(),stream_position:accepted.stream_position},"__distinct_authorization_time":refusal=="distinct_authorization_time","__unavailable":refusal=="unavailable","__wrong_historical_target":refusal=="wrong_target"}));
-        }
-        let (source, server, observed) = observed_client(bodies);
-        let fetched = source
-            .submit_to_realm_authority(
-                &verified_test_submission(&request).unwrap(),
-                &arkret_http_client::ClientRequestOptions::default(),
-            )
-            .await;
-        if refusal == "wrong_slot" && fetched.is_err() {
-            server.join().unwrap();
-            assert_eq!(observed.lock().unwrap().len(), 1);
-            continue;
-        }
-        let response = fetched.unwrap();
-        let mut expected = request.clone();
-        if refusal == "wrong_request" {
-            let SelfAuthoritySubmitRequestBody::Event(value) = &mut expected else {
-                unreachable!()
-            };
-            value.event.created_at = crate::test_fixtures::at(4);
-        }
-        let result = if refusal == "wrong_session" {
-            let (foreign, idle) = client(vec![]);
-            idle.join().unwrap();
-            consume_bound_submission(&foreign, &expected, response).await
-        } else {
-            consume_bound_submission(&source, &expected, response).await
-        };
-        assert_eq!(
-            result.is_ok(),
-            matches!(refusal, "none" | "distinct_authorization_time"),
-            "closed self genesis source: {refusal}"
-        );
-        if refusal == "unavailable" {
-            assert!(
-                result
-                    .unwrap_err()
-                    .to_string()
-                    .contains("exact historical producer signing key is unavailable")
-            );
-        }
-        server.join().unwrap();
-        let observed = observed.lock().unwrap();
-        assert_eq!(observed.len(), if needs_query { 2 } else { 1 });
-        assert!(observed[0].starts_with("post /_arkret/self/events "));
-        if needs_query {
-            assert!(observed[1].starts_with("post /_arkret/self/signer-keys/resolve "));
-        }
-        assert!(
-            !observed
-                .iter()
-                .any(|path| path.contains("scan") || path.contains("current"))
-        );
-        // This consumer takes no replica/install capability. These
-        // transport tests do not claim before/after existing-head proof.
+        assert!(crate::authority::accepted_items(&request, &outcome).is_err());
     }
 }
 

@@ -52,6 +52,10 @@ fn protocol(error: impl std::fmt::Display) -> Error {
     Error::Protocol(error.to_string())
 }
 
+fn invalid_proof(error: impl std::fmt::Display) -> Error {
+    Error::ErasureReceiptProofInvalid(error.to_string())
+}
+
 fn verify_signature(
     histories: &BTreeMap<DidCoreId, AuthenticatedServiceResolution>,
     method: &DidUrl,
@@ -80,6 +84,25 @@ pub fn verify_account_erasure_status(
     pages: impl IntoIterator<Item = AccountErasureStatusResponseBody>,
     histories: &BTreeMap<DidCoreId, AuthenticatedServiceResolution>,
 ) -> Result<VerifiedErasureStatus> {
+    verify_account_erasure_status_with_scans(
+        account_authority_id,
+        application,
+        pages,
+        histories,
+        &[],
+    )
+}
+
+/// Verify a holder's offline evidence against already authenticated commit scans.
+/// Rows are supplied by the replica verification gate, never by a receipt or
+/// an unverified event-history response. Missing originals remain a hard error.
+pub fn verify_account_erasure_status_with_scans(
+    account_authority_id: &DidCoreId,
+    application: &ErasureApplication,
+    pages: impl IntoIterator<Item = AccountErasureStatusResponseBody>,
+    histories: &BTreeMap<DidCoreId, AuthenticatedServiceResolution>,
+    verified_scans: &[crate::VerifiedScanPage],
+) -> Result<VerifiedErasureStatus> {
     let mut assembler = AccountErasureEvidenceAssembler::default();
     for page in pages {
         assembler.push(page)?;
@@ -89,7 +112,9 @@ pub fn verify_account_erasure_status(
         application,
         assembler.finish()?,
         histories,
+        verified_scans,
     )
+    .map_err(invalid_proof)
 }
 
 fn verify_evidence(
@@ -97,6 +122,7 @@ fn verify_evidence(
     application: &ErasureApplication,
     status: AccountErasureEvidence,
     histories: &BTreeMap<DidCoreId, AuthenticatedServiceResolution>,
+    verified_scans: &[crate::VerifiedScanPage],
 ) -> Result<VerifiedErasureStatus> {
     if &status.application != application {
         return Err(protocol(
@@ -123,11 +149,7 @@ fn verify_evidence(
         }
     }
     for receipt in &status.receipts {
-        if receipt.verification_linkage.is_some() {
-            return Err(protocol(
-                "erasure linkage requires independently verified originals",
-            ));
-        }
+        receipt.validate_minimal()?;
         let transcript = receipt.canonical_proof_input()?;
         let mut issuer_signed = false;
         for proof in &receipt.proofs {
@@ -144,6 +166,31 @@ fn verify_evidence(
             return Err(protocol(
                 "erasure receipt lacks an authorized issuer signature",
             ));
+        }
+        if let Some(link) = &receipt.verification_linkage {
+            // A commit proves inclusion only. Neither a signed digest nor a
+            // deletion authorization locator can prove its own original.
+            if link.retained_digests.is_some() || link.redaction_authorization_ref.is_some() {
+                return Err(protocol(
+                    "erasure linkage requires independent digest or authorization evidence",
+                ));
+            }
+            let reference = link
+                .commit_inclusion
+                .as_ref()
+                .ok_or_else(|| protocol("empty erasure verification linkage"))?;
+            if receipt
+                .scope
+                .as_ref()
+                .and_then(|s| s.realm_id.as_ref())
+                .is_some_and(|realm| reference.stream_ref.realm_id() != Some(realm))
+                || !verified_scans
+                    .iter()
+                    .flat_map(|page| page.rows())
+                    .any(|row| reference.matches(row))
+            {
+                return Err(protocol("unverified erasure commit inclusion"));
+            }
         }
     }
     Ok(VerifiedErasureStatus(status))
@@ -219,8 +266,10 @@ where
         &accepted.application,
         assembler.finish()?,
         histories,
+        &[],
     )
+    .map_err(invalid_proof)
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

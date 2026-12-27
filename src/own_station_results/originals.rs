@@ -11,7 +11,6 @@ pub(super) enum OriginalSource {
     HumanPcrHistory,
     // A position-zero Sidecar creation covered by the signed current head.
     SidecarHistoryCreate,
-    BoundSelfAgentPcrGenesis,
     BoundSelfAgentPcrController,
 }
 

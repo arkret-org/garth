@@ -34,9 +34,8 @@ pub(super) fn bound_self_submission_source(
     request: &SelfAuthoritySubmitRequestBody,
     original: &arkret_wire::CommittedEventFullView,
 ) -> Result<OriginalSource> {
-    let source = bound_self_agent_pcr_genesis_source(client, request, original)?;
-    if source != OriginalSource::Ordinary || original.commit.producer_signer_fact_digest.is_some() {
-        return Ok(source);
+    if original.commit.producer_signer_fact_digest.is_some() {
+        return Ok(OriginalSource::Ordinary);
     }
     let source = bound_self_agent_pcr_controller_source(client, request, original)?;
     if source != OriginalSource::Ordinary {
@@ -64,102 +63,6 @@ pub(super) fn bound_self_submission_source(
     // to bind the original device authorization to this same Realm stream.
     // No current lookup, PCR scan or Event-kind exception supplies that fact.
     Ok(OriginalSource::BoundSelfHumanPcr)
-}
-
-// This classifies a source, never supplies historical authority. The existing
-// exact HistoricalEvent query must still resolve the immutable self-admission
-// fact (including original provision/controller/delegation) or fail closed.
-pub(super) fn bound_self_agent_pcr_genesis_source(
-    client: &OwnStationStateClient,
-    request: &SelfAuthoritySubmitRequestBody,
-    original: &arkret_wire::CommittedEventFullView,
-) -> Result<OriginalSource> {
-    let SelfAuthoritySubmitRequestBody::Event(submission) = request else {
-        return Ok(OriginalSource::Ordinary);
-    };
-    let source = agent_pcr_genesis_original(client, &submission.event, original)?;
-    if source != OriginalSource::Ordinary
-        && (original.event != submission.event || submission.approval_signatures.is_some())
-    {
-        return Err(protocol(
-            "Agent PCR acceptance differs from the submitted Event",
-        ));
-    }
-    Ok(source)
-}
-
-pub(super) fn agent_pcr_genesis_original(
-    client: &OwnStationStateClient,
-    event: &arkret_wire::Event,
-    original: &arkret_wire::CommittedEventFullView,
-) -> Result<OriginalSource> {
-    if event.kind != arkret_wire::EventKind::RealmCreate {
-        return Ok(OriginalSource::Ordinary);
-    }
-    let payload: arkret_models_kernel::events_payloads::realm::RealmCreatePayload =
-        serde_json::from_value(
-            serde_json::to_value(&event.payload).map_err(|error| protocol(&error.to_string()))?,
-        )
-        .map_err(|error| protocol(&error.to_string()))?;
-    payload
-        .object
-        .validate()
-        .map_err(|error| protocol(&error.to_string()))?;
-    if payload.object.purpose
-        != arkret_models_kernel::events_payloads::realm::RealmPurpose::AgentControl
-    {
-        return Ok(OriginalSource::Ordinary);
-    }
-    let session = client.session()?;
-    let controller = session.account_id();
-    let Some(agent) = event.actor_id.as_account_id() else {
-        return Err(protocol(
-            "bound Agent PCR genesis has no full Agent Account",
-        ));
-    };
-    if event
-        .account_device_producer()
-        .map_err(|error| protocol(&error.to_string()))?
-        .is_none()
-        || event.actual_signer().as_account_id() != Some(controller)
-        || event
-            .executed_by
-            .as_ref()
-            .and_then(|actor| actor.as_account_id())
-            != Some(controller)
-        || agent.station_id != controller.station_id
-        || agent.principal_id == controller.principal_id
-        || event.realm_id() != Some(RealmId::from_event_id(&event.event_id))
-        || event.scope_ref != arkret_wire::ScopeRef::RealmGenesis
-        || original.commit.stream_ref
-            != (arkret_wire::StreamRef::Realm {
-                realm_id: event.require_realm_id()?,
-            })
-        || original.commit.stream_position != 0
-        || original.commit.previous_commit_ref.is_some()
-        || event.authorization_ref.as_deref()
-            != Some(arkret_wire::OWNED_AGENT_BIRTH_ANCHOR_AUTHORITY_REF)
-        || payload.birth_anchor_assertion.is_none()
-        || !agent.principal_id.as_str().starts_with("ak:did_core:key:")
-        || payload.object.governance_station_id != controller.station_id
-        || payload
-            .object
-            .initial_resolution
-            .as_ref()
-            .map(|resolution| arkret_wire::project_did_to_core_id(&resolution.did))
-            .transpose()
-            .map_err(|error| protocol(&error.to_string()))?
-            .as_ref()
-            != Some(&agent.principal_id)
-        || original.commit.producer_signer_fact_digest.is_some()
-    {
-        return Err(protocol(
-            "bound Agent PCR genesis differs from its exact authenticated self source",
-        ));
-    }
-    arkret_signatures::agent::verify_agent_genesis_birth(event)
-        .map_err(|error| protocol(&format!("Agent genesis birth proof: {error}")))?;
-    Ok(OriginalSource::BoundSelfAgentPcrGenesis)
 }
 
 // A controller's bound acceptance is a candidate for the existing restricted

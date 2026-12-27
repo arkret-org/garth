@@ -1058,6 +1058,7 @@ fn verified_scan_rejects_bad_late_commit_atomically_then_accepts_signed_page() {
         )
         .unwrap();
     assert_eq!(accepted_tail.rows().len(), 1);
+    crate::account_erasure::tests::check_signed_erasure_inclusion(&accepted_tail);
     assert_eq!(
         reloaded.verified_anchor(&stream_ref),
         Some(&successor_commit)
