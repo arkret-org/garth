@@ -1212,3 +1212,40 @@ async fn both_entries_replay_the_same_demand_until_the_same_durable_cut() {
     }
     assert_eq!(traces[0], traces[1]);
 }
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
+async fn expired_agent_authorization_stops_before_any_provider_recovery() {
+    let runner = AccountRunner::new(ImmediateExecutor, MemoryStore::new());
+    let mut provider = Provider::new(
+        runner.control(),
+        vec![Err(Error::Api {
+            status: 403,
+            error: Box::new(Problem::from_code(
+                arkret_wire::ReasonCode::AGENT_KEY_AUTHORIZATION_EXPIRED,
+                "authorization expired",
+            )),
+            retry_after: None,
+        })],
+    );
+    provider.recovers = true;
+    let failure = runner
+        .run(
+            &provider,
+            &Projector::default(),
+            scope(),
+            RunOptions::default(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(failure.class, RunErrorClass::AgentControllerRenewalRequired);
+    assert!(failure.to_string().contains("Ask the controller"));
+    assert_eq!(provider.recovered.load(Ordering::SeqCst), 0);
+    assert_eq!(provider.requests.lock().unwrap().len(), 1);
+    assert!(!provider.events().contains(&RunEvent::Refreshing));
+    assert!(provider.events().contains(&RunEvent::Stopped {
+        reason: RunStopReason::Failed {
+            class: failure.class
+        },
+    }));
+}

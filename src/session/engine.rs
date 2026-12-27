@@ -644,6 +644,20 @@ where
                 return Err(Error::SessionRefreshProofRejected(error));
             }
             Err(error)
+                if matches!(&request, SessionGrantRefreshRequestBody::Agent(_))
+                    && error.authorization_recovery(
+                        super::refresh::RequestAuthentication::DpopSession,
+                        true,
+                    ) == super::refresh::AuthorizationRecovery::AwaitControllerRenewal =>
+            {
+                // A restart would otherwise resend the saved request, even
+                // after the predecessor expired. Preserve other credentials,
+                // the signing key and all durable Signal sequence state.
+                self.retire_refresh_context(&current, current_epoch);
+                store.retire_agent_refresh(&current).await?;
+                return Err(error);
+            }
+            Err(error)
                 if error.authorization_recovery(
                     super::refresh::RequestAuthentication::DpopSession,
                     true,

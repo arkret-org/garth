@@ -66,6 +66,9 @@ pub enum AuthorizationRecovery {
     ResignOuter,
     RotateGrant,
     Reauthenticate,
+    /// Stop this authorization instance. Keep the local key and Signal
+    /// counters until the controller authorizes a new Event and session.
+    AwaitControllerRenewal,
     Stop,
 }
 
@@ -138,6 +141,13 @@ impl crate::Error {
         if matches!(authentication, HttpSignature(_)) {
             return Stop;
         }
+        if *status == 403
+            && error.code() == ErrorCode::ENDPOINT_REVOKED_OR_FENCED
+            && reason == Some(ReasonCode::AGENT_KEY_AUTHORIZATION_EXPIRED)
+            && error.recovery_class == RecoveryClass::ReauthenticateOrRecover
+        {
+            return AwaitControllerRenewal;
+        }
         if (*status == 401 && error.recovery_class == RecoveryClass::ReauthenticateOrRecover)
             || (error.recovery_class == RecoveryClass::ReauthenticateOrRecover
                 && matches!(
@@ -145,10 +155,7 @@ impl crate::Error {
                     (
                         403,
                         ErrorCode::ENDPOINT_REVOKED_OR_FENCED,
-                        Some(
-                            ReasonCode::AGENT_KEY_AUTHORIZATION_EXPIRED
-                                | ReasonCode::DEVICE_UNAUTHORIZED
-                        )
+                        Some(ReasonCode::DEVICE_UNAUTHORIZED)
                     ) | (
                         409,
                         ErrorCode::ENDPOINT_REVOKED_OR_FENCED,
@@ -213,9 +220,50 @@ mod tests {
             ),
         );
         for retried in [false, true] {
+            for authentication in [
+                RequestAuthentication::DpopSession,
+                RequestAuthentication::SessionHttpSignature {
+                    operation: arkret_wire::ServiceOperationId::SelfEventsCommandSubmitV1,
+                    current_grant_expires_at: Some(now() + SignedDuration::from_secs(60)),
+                    now: now(),
+                },
+            ] {
+                assert_eq!(
+                    error.authorization_recovery(authentication, retried),
+                    AuthorizationRecovery::AwaitControllerRenewal
+                );
+            }
+        }
+        assert!(error.to_string().contains("Ask the controller"));
+        for authentication in [
+            RequestAuthentication::Other,
+            RequestAuthentication::HttpSignature(
+                arkret_wire::ServiceOperationId::PeerErasureReceiptResourceGetV1,
+            ),
+        ] {
             assert_eq!(
-                error.authorization_recovery(RequestAuthentication::DpopSession, retried),
-                AuthorizationRecovery::Reauthenticate
+                error.authorization_recovery(authentication, false),
+                AuthorizationRecovery::Stop
+            );
+        }
+        let incorrect = rejection(
+            401,
+            arkret_wire::Problem::from_code(
+                arkret_wire::ReasonCode::AGENT_KEY_AUTHORIZATION_EXPIRED,
+                "status mismatch",
+            ),
+        );
+        assert_eq!(
+            incorrect.authorization_recovery(RequestAuthentication::DpopSession, false),
+            AuthorizationRecovery::Stop
+        );
+        assert!(!incorrect.to_string().contains("Ask the controller"));
+        for code in [arkret_wire::ReasonCode::DEVICE_UNAUTHORIZED, "auth_expired"] {
+            let problem = arkret_wire::Problem::from_code(code, "another condition");
+            assert!(
+                !rejection(problem.status, problem)
+                    .to_string()
+                    .contains("Ask the controller")
             );
         }
     }

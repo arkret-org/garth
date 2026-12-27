@@ -1291,3 +1291,48 @@ async fn expired_predecessor_refusal_retires_the_chain_without_a_refresh_loop() 
     }
     assert_eq!(transport.refresh_requests().len(), 1);
 }
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
+async fn expired_agent_authorization_does_not_replay_a_saved_refresh_after_restart() {
+    use crate::SessionGrantStore;
+    let store =
+        crate::SecureSessionGrantStore::new(crate::MemorySecureKeyStore::new(), "session/agent");
+    store.save(&active_state()).await.unwrap();
+    let transport = MockSessionTransport::with_refresh_responses(vec![Err(Error::Api {
+        status: 403,
+        error: Box::new(arkret_wire::Problem::from_code(
+            arkret_wire::ReasonCode::AGENT_KEY_AUTHORIZATION_EXPIRED,
+            "authorization expired",
+        )),
+        retry_after: None,
+    })]);
+    let engine = SessionEngine::with_state(transport.clone(), active_state());
+    let error = engine
+        .refresh_once_with_store(refresh_options(), FixedClock(now()), &store)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.reason_code(),
+        Some(arkret_wire::ReasonCode::AgentKeyAuthorizationExpired)
+    );
+    assert!(error.to_string().contains("Ask the controller"));
+    assert!(engine.current_state().is_none());
+    assert!(store.load().await.unwrap().is_none());
+    assert!(
+        engine
+            .refresh_once(refresh_options(), FixedClock(now()))
+            .await
+            .is_err()
+    );
+    assert_eq!(transport.refresh_requests().len(), 1);
+
+    // A concurrent new login in the same credential slot must survive
+    // a delayed refusal for the predecessor.
+    let mut newer = active_state();
+    newer.grant_ref = grant_ref(2);
+    newer.session_grant = opaque_secret("grant-2", newer.grant_ref.clone(), newer.expires_at);
+    store.save(&newer).await.unwrap();
+    assert!(!store.retire_agent_refresh(&active_state()).await.unwrap());
+    assert_eq!(store.load().await.unwrap(), Some(newer));
+}

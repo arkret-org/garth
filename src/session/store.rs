@@ -31,6 +31,24 @@ pub trait SessionGrantStore: Clone + crate::MaybeSendSync + 'static {
         }
     }
 
+    /// Retire only this exact Agent grant and its pending intent. A late
+    /// rejection must not clear a concurrent login. Durable stores can
+    /// replace the entire secret with a tombstone as one atomic write.
+    fn retire_agent_refresh<'a>(
+        &'a self,
+        expected: &'a SessionGrantState,
+    ) -> impl std::future::Future<Output = Result<bool>> + crate::MaybeSend + 'a {
+        async move {
+            // For stores that can only CAS structured grant states, discard
+            // the replay intent and end the local lease without changing the
+            // signed credential. It can never become due for refresh again.
+            let mut retired = expected.clone();
+            retired.pending_refresh = None;
+            retired.expires_at = arkret_canonical::Timestamp::UNIX_EPOCH;
+            self.compare_exchange(expected, &retired).await
+        }
+    }
+
     fn clear(&self) -> impl std::future::Future<Output = Result<()>> + crate::MaybeSend + '_;
 }
 
@@ -96,6 +114,7 @@ where
             .read_secret_bytes_durable(&self.storage_key)
             .await
             .map_err(Error::from)?
+            .filter(|encoded| encoded.as_slice() != b"null")
             .map(|encoded| {
                 serde_json::from_slice(&encoded).map_err(|error| {
                     Error::Protocol(format!("decode secure session grant: {error}"))
@@ -130,6 +149,19 @@ where
             let next = Zeroizing::new(serde_json::to_vec(next)?);
             self.secure_store
                 .compare_exchange_secret_bytes_durable(&self.storage_key, Some(&expected), &next)
+                .await
+                .map_err(Error::from)
+        }
+    }
+
+    fn retire_agent_refresh<'a>(
+        &'a self,
+        expected: &'a SessionGrantState,
+    ) -> impl std::future::Future<Output = Result<bool>> + crate::MaybeSend + 'a {
+        async move {
+            let expected = Zeroizing::new(serde_json::to_vec(expected)?);
+            self.secure_store
+                .compare_exchange_secret_bytes_durable(&self.storage_key, Some(&expected), b"null")
                 .await
                 .map_err(Error::from)
         }

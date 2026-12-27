@@ -26,7 +26,7 @@ pub enum Error {
     WebSocketChannel(arkret_wire::WebSocketTransportError<ChannelCode>),
     #[error("HTTP request failed: {0}")]
     Http(String),
-    #[error("Arkret API returned {status}: {error}")]
+    #[error("Arkret API returned {status}: {error}{}", self.agent_renewal_notice())]
     Api {
         status: u16,
         error: Box<Problem>,
@@ -83,6 +83,18 @@ pub enum Error {
 }
 
 impl Error {
+    fn agent_renewal_notice(&self) -> &'static str {
+        use crate::session::refresh::{AuthorizationRecovery, RequestAuthentication};
+
+        if self.authorization_recovery(RequestAuthentication::DpopSession, false)
+            == AuthorizationRecovery::AwaitControllerRenewal
+        {
+            " Ask the controller to renew the Agent runtime key authorization. Keep the key and Signal counters. Start a new session with the new authorization and verify runtime_self before resuming."
+        } else {
+            ""
+        }
+    }
+
     pub fn error_code(&self) -> Option<arkret_wire::ErrorCode> {
         match self {
             Self::Api { error, .. } | Self::SessionRefreshProofRejected(error) => {

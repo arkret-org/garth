@@ -201,6 +201,9 @@ pub enum RunErrorClass {
     RetryableTransport,
     RateLimited,
     RetryBudgetExhausted,
+    /// Stop without refreshing. The host must prompt the Agent controller
+    /// for a new authorization and retain the runtime key and Signal state.
+    AgentControllerRenewalRequired,
     Unauthorized,
     InvalidConfiguration,
     StoreFailure,
@@ -243,6 +246,12 @@ pub fn classify_error(error: &Error) -> RunErrorClass {
         Error::Api { status: 429, .. } => RunErrorClass::RateLimited,
         Error::Api { status: 401, .. } | Error::SessionRefreshProofRejected(_) => {
             RunErrorClass::Unauthorized
+        }
+        Error::Api { status: 403, .. }
+            if error.authorization_recovery(RequestAuthentication::DpopSession, false)
+                == AuthorizationRecovery::AwaitControllerRenewal =>
+        {
+            RunErrorClass::AgentControllerRenewalRequired
         }
         Error::Api { .. }
             if error.authorization_recovery(RequestAuthentication::DpopSession, false)
