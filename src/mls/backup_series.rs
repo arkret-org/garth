@@ -181,6 +181,7 @@ mod tests {
             ciphertext_digest: Hash::new(arkret_canonical::sha256_digest([1, 2, 3])).unwrap(),
             plaintext_commitment: None,
             signature_proof: KeyBackupSignatureProof {
+                extensions: Default::default(),
                 device_id: Some(device_id()),
                 verification_method: DidUrl::new("did:web:alice.example#key-1").unwrap(),
                 signature_algorithm: KeyBackupSignatureAlgorithm::Ed25519,

@@ -9,7 +9,7 @@ use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 
 struct NativeTls {
     server: Arc<rustls::ServerConfig>,
-    roots: Vec<reqwest::Certificate>,
+    roots: Vec<CertificateDer<'static>>,
 }
 
 static TLS: OnceLock<NativeTls> = OnceLock::new();
@@ -18,7 +18,7 @@ pub(crate) fn server_config() -> Arc<rustls::ServerConfig> {
     TLS.get_or_init(NativeTls::new).server.clone()
 }
 
-pub(crate) fn roots() -> Vec<reqwest::Certificate> {
+pub(crate) fn roots() -> Vec<CertificateDer<'static>> {
     TLS.get_or_init(NativeTls::new).roots.clone()
 }
 
@@ -46,7 +46,7 @@ impl NativeTls {
                 "supply all three native TLS paths (COTEST_RUN_SCOPED_CA_PEM, COLAND_TLS_CERT_PATH, COLAND_TLS_KEY_PATH), or none for self-contained OpenSSL credentials"
             ),
         };
-        let roots = reqwest::Certificate::from_pem_bundle(
+        let roots = arkret_http_client::tls_certificates_from_pem(
             &std::fs::read(ca).expect("read the native test CA"),
         )
         .expect("parse the native test CA");
