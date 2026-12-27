@@ -13,8 +13,8 @@ use arkret_models_identity::{
     AuthenticatedServiceResolution, ErasureApplication,
 };
 use arkret_models_kernel::governance::erasure::{
-    AccountErasureEvidence, AccountErasureEvidenceAssembler, AccountErasureStatusResponseBody,
-    ErasureAttemptOutcome, ErasureReceipt, ErasureState,
+    AccountErasureCoverage, AccountErasureEvidence, AccountErasureEvidenceAssembler,
+    AccountErasureStatusResponseBody, ErasureAttemptOutcome, ErasureReceipt,
 };
 use arkret_wire::{DidCoreId, DidUrl};
 
@@ -24,24 +24,41 @@ use crate::{Error, Result};
 /// The signed originals are immutable while the holder relies on this verdict.
 /// A pending response can contain valid receipts without proving convergence.
 #[derive(Clone, Debug, PartialEq)]
-pub struct VerifiedErasureStatus(AccountErasureEvidence);
+pub struct VerifiedErasureStatus {
+    evidence: AccountErasureEvidence,
+    coverage: AccountErasureCoverage,
+}
 
 impl VerifiedErasureStatus {
     pub fn status(&self) -> &AccountErasureEvidence {
-        &self.0
+        &self.evidence
+    }
+
+    /// True once all signed feedback is present, including holds, partial
+    /// outcomes and verified empty manifests. A transport ACK cannot set this.
+    pub fn feedback_complete(&self) -> bool {
+        self.coverage.feedback_complete
     }
 
     /// Every required issuer signed its winning results and all actual
     /// storage boundaries report completion. This does not prove destruction
     /// of copies outside the declared storage boundaries.
     pub fn is_complete(&self) -> bool {
-        self.0.erasure_state == ErasureState::Completed
+        self.coverage.erasure_complete
+    }
+
+    /// Preserve the issuer, boundary and disclosed classes of partial results.
+    pub fn partial_results(&self) -> impl Iterator<Item = &ErasureReceipt> {
+        self.evidence
+            .receipts
+            .iter()
+            .filter(|receipt| receipt.outcome == ErasureAttemptOutcome::PartiallyCompleted)
     }
 
     /// Show the issuer, boundary and legal hold reference as a blocked outcome.
     /// These winners are not instructions to retry an erase command.
     pub fn legal_holds(&self) -> impl Iterator<Item = &ErasureReceipt> {
-        self.0
+        self.evidence
             .receipts
             .iter()
             .filter(|receipt| receipt.outcome == ErasureAttemptOutcome::BlockedByLegalHold)
@@ -129,10 +146,7 @@ fn verify_evidence(
             "erasure status belongs to a different application",
         ));
     }
-    let complete = status.validate_coverage(account_authority_id)?;
-    if status.erasure_state == ErasureState::Completed && !complete {
-        return Err(protocol("completed erasure lacks full signed coverage"));
-    }
+    let coverage = status.validate_coverage(account_authority_id)?;
     if let Some(manifest) = &status.affected_peer_manifest {
         let proof = &manifest.proof;
         if !verify_signature(
@@ -193,7 +207,10 @@ fn verify_evidence(
             }
         }
     }
-    Ok(VerifiedErasureStatus(status))
+    Ok(VerifiedErasureStatus {
+        evidence: status,
+        coverage,
+    })
 }
 
 fn restart_cut(failure: &Error) -> bool {

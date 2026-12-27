@@ -3,7 +3,7 @@ use arkret_models_kernel::events_payloads::event_wire::ErasureTrigger;
 use arkret_models_kernel::governance::erasure::{
     AccountErasureAffectedPeerEntry, AccountErasureAffectedPeerManifest,
     AccountErasureAffectedPeerManifestProof, ErasedClass, ErasureReceiptProof, ErasureScope,
-    ErasureStorageBoundary, ErasureSubject, ErasureSubjectKind,
+    ErasureState, ErasureStorageBoundary, ErasureSubject, ErasureSubjectKind,
 };
 use arkret_wire::{AccountId, Hash};
 use ed25519_dalek::{Signer, SigningKey};
@@ -200,7 +200,9 @@ fn distinct_issuers_and_the_empty_peer_proof_are_independently_required() {
         .retain(|r| r.outcome != ErasureAttemptOutcome::NoApplicableBoundaries);
     assert!(f.verify().is_err(), "missing affected Station");
     f.status.erasure_state = ErasureState::ErasurePending;
-    assert!(!f.verify().unwrap().is_complete());
+    let missing = f.verify().unwrap();
+    assert!(!missing.feedback_complete());
+    assert!(!missing.is_complete());
 }
 
 #[test]
@@ -213,7 +215,9 @@ fn coincident_authority_and_home_still_need_one_manifest_and_one_winner() {
     f.status.affected_peer_manifest = None;
     assert!(f.verify().is_err());
     f.status.erasure_state = ErasureState::ErasurePending;
-    assert!(!f.verify().unwrap().is_complete());
+    let missing = f.verify().unwrap();
+    assert!(!missing.feedback_complete());
+    assert!(!missing.is_complete());
 }
 
 #[test]
@@ -283,6 +287,33 @@ fn receipt_signatures_require_the_issuer_and_every_cosignature() {
 }
 
 #[test]
+fn partial_feedback_covers_a_boundary_without_proving_deletion() {
+    let mut f = Fixture::new(false, Some(vec![ErasureStorageBoundary::BlobStore]));
+    let peer = &f.status.peers[0].service_id;
+    let receipt = f
+        .status
+        .receipts
+        .iter_mut()
+        .find(|r| &r.issuer_id == peer)
+        .unwrap();
+    receipt.outcome = ErasureAttemptOutcome::PartiallyCompleted;
+    receipt.erased_classes = Some(vec![]);
+    sign_winner(receipt, PEER);
+    assert!(
+        f.verify().is_err(),
+        "partial outcome cannot prove completion"
+    );
+    f.status.erasure_state = ErasureState::ErasurePending;
+    let verified = f.verify().unwrap();
+    assert!(verified.feedback_complete());
+    assert!(!verified.is_complete());
+    assert_eq!(verified.legal_holds().count(), 0);
+    let mut results = verified.partial_results();
+    assert_eq!(&results.next().unwrap().issuer_id, peer);
+    assert!(results.next().is_none());
+}
+
+#[test]
 fn hold_is_disclosed_and_only_its_signed_successor_can_complete() {
     let mut f = Fixture::new(true, None);
     let receipt = &mut f.status.receipts[0];
@@ -294,6 +325,8 @@ fn hold_is_disclosed_and_only_its_signed_successor_can_complete() {
     assert!(f.verify().is_err());
     f.status.erasure_state = ErasureState::ErasurePending;
     let pending = f.verify().unwrap();
+    assert!(pending.feedback_complete());
+    assert_eq!(pending.partial_results().count(), 0);
     assert!(!pending.is_complete());
     assert_eq!(
         pending
@@ -313,6 +346,7 @@ fn hold_is_disclosed_and_only_its_signed_successor_can_complete() {
     sign_winner(receipt, HOME);
     f.status.erasure_state = ErasureState::Completed;
     let verified = f.verify().unwrap();
+    assert!(verified.feedback_complete());
     assert!(verified.is_complete());
     assert_eq!(verified.legal_holds().count(), 0);
 }
