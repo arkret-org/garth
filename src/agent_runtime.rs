@@ -255,8 +255,7 @@ fn verify_enrollment_claim(
     if claim.principal_control_realm_id != key_state.principal_control_realm_id {
         return Err("Claim principal_control_realm_id does not match this Agent's PCR.".to_owned());
     }
-    if let Some(sidecar_realm) =
-        crate::agent_scope::validate_agent_key_scope_sidecar_isolation(&scope)?
+    if let Some(sidecar_realm) = crate::agent_scope::runtime_key_content_limit(&scope)?
         && sidecar_realm == key_state.principal_control_realm_id
     {
         return Err(
@@ -322,8 +321,7 @@ impl VerifiedAgentKeyClaim {
             ));
         }
         if let Some(sidecar_realm) =
-            crate::agent_scope::validate_agent_key_scope_sidecar_isolation(&self.scope)
-                .map_err(rejected)?
+            crate::agent_scope::runtime_key_content_limit(&self.scope).map_err(rejected)?
             && sidecar_realm == state.principal_control_realm_id
         {
             return Err(rejected(
@@ -402,8 +400,7 @@ fn build_direct_authorize_payload(
 
     check_certificate(&certificate, key_state, &subject, now)?;
     if let Some(sidecar_realm) =
-        crate::agent_scope::validate_agent_key_scope_sidecar_isolation(&verified.scope)
-            .map_err(rejected)?
+        crate::agent_scope::runtime_key_content_limit(&verified.scope).map_err(rejected)?
         && sidecar_realm == key_state.principal_control_realm_id
     {
         return Err(rejected(
@@ -491,9 +488,8 @@ pub fn runtime_scope(state: &KeyState, now: Timestamp) -> Result<Option<AgentKey
         return Ok(None);
     }
     let (payload, _) = current_authorization(state)?;
-    let sidecar_realm =
-        crate::agent_scope::validate_agent_key_scope_sidecar_isolation(&payload.agent_key_scope)
-            .map_err(rejected)?;
+    let sidecar_realm = crate::agent_scope::runtime_key_content_limit(&payload.agent_key_scope)
+        .map_err(rejected)?;
     if sidecar_realm
         .as_ref()
         .is_some_and(|realm| realm == &state.principal_control_realm_id)
@@ -502,7 +498,13 @@ pub fn runtime_scope(state: &KeyState, now: Timestamp) -> Result<Option<AgentKey
             "Sidecar runtime key authorization cannot target the Agent's PCR",
         ));
     }
-    if sidecar_realm.is_some() && payload.expires_at.is_none() {
+    if payload
+        .agent_key_scope
+        .actions
+        .iter()
+        .any(|a| a == arkret_wire::CapabilityActionId::SIDECAR_WRITE)
+        && payload.expires_at.is_none()
+    {
         return Err(rejected(
             "Sidecar runtime key authorization requires a bounded <= 90-day expiry",
         ));
@@ -628,10 +630,9 @@ impl Reconfirmation<'_> {
 
     pub fn finish(self, cert: EndpointCapabilityCert, now: Timestamp) -> Result<EventIntent> {
         check_certificate(&cert, self.state, &self.subject, now)?;
-        if let Some(sidecar_realm) = crate::agent_scope::validate_agent_key_scope_sidecar_isolation(
-            &self.payload.agent_key_scope,
-        )
-        .map_err(rejected)?
+        if let Some(sidecar_realm) =
+            crate::agent_scope::runtime_key_content_limit(&self.payload.agent_key_scope)
+                .map_err(rejected)?
             && sidecar_realm == self.state.principal_control_realm_id
         {
             return Err(rejected(

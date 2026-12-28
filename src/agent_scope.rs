@@ -322,6 +322,16 @@ pub fn requested_scope_for_sidecar_presets(
     Some(scope)
 }
 
+/// General interactive keys can explicitly include the private reply action
+/// without a content selector. This grants no access: each private session
+/// still needs a single project and H's exact current Sidecar authority.
+/// Dedicated Sidecar keys and any declared selectors retain their own checks.
+pub(crate) fn runtime_key_content_limit(
+    scope: &AgentKeyScope,
+) -> Result<Option<arkret_wire::RealmId>, String> {
+    validate_content_limit(scope, false)
+}
+
 /// Validate Sidecar single-Realm runtime key isolation.
 /// Human-only Sidecar controller actions are forbidden on Agent runtime keys.
 /// Whenever `ak.sidecar.write` is granted, at least one non-service content
@@ -329,6 +339,13 @@ pub fn requested_scope_for_sidecar_presets(
 /// onto the exact same single Sidecar `RealmId`.
 pub fn validate_agent_key_scope_sidecar_isolation(
     scope: &AgentKeyScope,
+) -> Result<Option<arkret_wire::RealmId>, String> {
+    validate_content_limit(scope, true)
+}
+
+fn validate_content_limit(
+    scope: &AgentKeyScope,
+    dedicated: bool,
 ) -> Result<Option<arkret_wire::RealmId>, String> {
     for forbidden in [
         CapabilityActionId::SIDECAR_ENSURE,
@@ -402,6 +419,14 @@ pub fn validate_agent_key_scope_sidecar_isolation(
         }
     }
     if !saw_content_resource {
+        if !dedicated
+            && scope
+                .actions
+                .iter()
+                .any(|a| a == CapabilityActionId::MESSAGE_CREATE)
+        {
+            return Ok(None);
+        }
         return Err(
             "Sidecar runtime key scope must declare an explicit single-Realm content resource"
                 .to_owned(),
@@ -643,6 +668,12 @@ mod tests {
             .resources
             .retain(|r| r.kind == AgentKeyScopeResourceKind::Operation);
         assert!(validate_agent_key_scope_sidecar_isolation(&service_only).is_err());
+        assert_eq!(runtime_key_content_limit(&service_only).unwrap(), None);
+        let mut no_interactive_ceiling = service_only.clone();
+        no_interactive_ceiling
+            .actions
+            .retain(|a| a != CapabilityActionId::MESSAGE_CREATE);
+        assert!(runtime_key_content_limit(&no_interactive_ceiling).is_err());
 
         let mut wildcard_realm = locked.clone();
         wildcard_realm.resources[0].realm_id = None;

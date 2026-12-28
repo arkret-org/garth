@@ -9,7 +9,7 @@ pub(super) enum OriginalSource {
     // An actual Full scan row of the recipient's independently registered PCR.
     // Its original self-admission fact remains holder-private at the Station.
     HumanPcrHistory,
-    // A position-zero Sidecar creation covered by the signed current head.
+    // A position-zero Sidecar creation bound to a signed head or exact Welcome.
     SidecarHistoryCreate,
     BoundSelfAgentPcrController,
 }
