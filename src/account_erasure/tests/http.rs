@@ -49,6 +49,12 @@ fn serve(steps: Vec<Step>) -> (Client, JoinHandle<()>) {
         .build()
         .unwrap();
     let server = std::thread::spawn(move || {
+        let holder = base64url_encode(
+            SigningKey::from_bytes(&[HOLDER; 32])
+                .verifying_key()
+                .as_bytes(),
+        );
+        let mut seen_proofs = std::collections::BTreeSet::new();
         for step in steps {
             let (mut stream, _) = listener.accept().unwrap();
             let mut reader = BufReader::new(&stream);
@@ -82,6 +88,7 @@ fn serve(steps: Vec<Step>) -> (Client, JoinHandle<()>) {
                     reader.read_exact(&mut payload).unwrap();
                     let request: AccountErasureRecoverRequestBody =
                         serde_json::from_slice(&payload).unwrap();
+                    assert_eq!(request.holder_public_key, holder);
                     assert_eq!(request.account_id, response.application.account_id);
                     assert_eq!(request.request_id, response.application.request_id);
                     assert_eq!(
@@ -114,11 +121,35 @@ fn serve(steps: Vec<Step>) -> (Client, JoinHandle<()>) {
                         "authorization: DPoP {}",
                         token.repeat(43)
                     ))));
-                    assert!(
-                        headers
-                            .iter()
-                            .any(|h| h.to_ascii_lowercase().starts_with("dpop: "))
+                    let proof = headers
+                        .iter()
+                        .find_map(|line| {
+                            let (name, value) = line.split_once(':')?;
+                            name.eq_ignore_ascii_case("dpop").then(|| value.trim())
+                        })
+                        .expect("missing DPoP proof");
+                    let verified = arkret_signatures::dpop::verify_dpop_proof(
+                        &arkret_signatures::dpop::DpopVerificationRequest {
+                            proof_jwt: proof,
+                            method: "GET",
+                            htu: url.as_str(),
+                            access_token: Some(&token.repeat(43)),
+                            expected_nonce: None,
+                            now: Timestamp::now(),
+                            max_age: jiff::SignedDuration::from_secs(30),
+                            max_future_skew: jiff::SignedDuration::from_secs(30),
+                        },
+                    )
+                    .unwrap();
+                    assert_eq!(
+                        verified
+                            .public_jwk
+                            .ed25519_x_for_verification()
+                            .unwrap()
+                            .as_str(),
+                        holder
                     );
+                    assert!(seen_proofs.insert(verified.claims.jti), "reused DPoP proof");
                     (status, kind, body)
                 }
             };
@@ -130,15 +161,35 @@ fn serve(steps: Vec<Step>) -> (Client, JoinHandle<()>) {
 
 #[tokio::test]
 async fn holder_read_keeps_the_cursor_across_recovery_and_refuses_forged_completion() {
-    let mut f = Fixture::new(true, Some(vec![]));
+    let mut f = Fixture::new(false, Some(vec![]));
     let mut accepted = grant(&f, "T");
+    let completed = f.single_page();
+    let peer = completed.peers[0].service_id.clone();
+    let original = completed
+        .receipts
+        .iter()
+        .find(|r| r.issuer_id == peer)
+        .unwrap();
+    // The first read freezes an unanswered peer. A later empty proof is
+    // present only on a fresh cut, whose second page needs a new grant.
+    f.status.erasure_state = ErasureState::ErasurePending;
+    f.status.receipts.retain(|r| r.issuer_id != peer);
+    let unanswered = f.single_page();
+    f.status = completed.clone();
     let [first, last] = f.split();
-    f.status.receipts[0].proofs[0].signature = signature(b"forged", HOME);
+    f.status
+        .receipts
+        .iter_mut()
+        .find(|r| r.issuer_id == peer)
+        .unwrap()
+        .proofs[0]
+        .signature = signature(b"forged", PEER);
     let expired = Problem::from_code("auth_expired", "read grant expired").with_extension(
         "reason_code",
         ReasonCode::ERASURE_STATUS_TOKEN_EXPIRED.into(),
     );
     let (client, server) = serve(vec![
+        Step::page(None, "T", serde_json::to_string(&unanswered).unwrap()),
         Step::page(None, "T", serde_json::to_string(&first).unwrap()),
         Step::reject(expired),
         Step::Recover(grant(&f, "R")),
@@ -149,6 +200,20 @@ async fn holder_read_keeps_the_cursor_across_recovery_and_refuses_forged_complet
         ),
         Step::page(None, "R", serde_json::to_string(&f.single_page()).unwrap()),
     ]);
+    let pending = read_account_erasure_status(
+        &client,
+        &f.authority,
+        &mut accepted,
+        &f.history,
+        |_| async { panic!("an unanswered peer cannot trigger grant recovery") },
+    )
+    .await
+    .unwrap();
+    assert!(!pending.feedback_complete());
+    assert!(!pending.is_complete());
+    assert_eq!(pending.status().total_receipt_count, 2);
+    assert_eq!(pending.status().peers, completed.peers);
+    assert_eq!(pending.empty_peer_proofs().count(), 0);
     let verified = read_account_erasure_status(
         &client,
         &f.authority,
@@ -177,9 +242,21 @@ async fn holder_read_keeps_the_cursor_across_recovery_and_refuses_forged_complet
     )
     .await
     .unwrap();
-    assert!(verified.is_complete());
-    assert_eq!(verified.status().peers.len(), 1);
     assert_eq!(accepted.read_grant.erasure_status_token, "R".repeat(43));
+    assert_eq!(
+        verified.status().affected_peer_manifest,
+        pending.status().affected_peer_manifest
+    );
+    assert_ne!(
+        verified.status().receipts_digest,
+        pending.status().receipts_digest
+    );
+    assert_eq!(verified.status().peers, completed.peers);
+    assert!(verified.feedback_complete());
+    assert!(verified.is_complete());
+    assert_eq!(verified.status().total_receipt_count, 3);
+    assert_eq!(verified.empty_peer_proofs().collect::<Vec<_>>(), [original]);
+    assert!(!pending.is_complete());
     let forged = read_account_erasure_status(
         &client,
         &f.authority,
@@ -188,8 +265,23 @@ async fn holder_read_keeps_the_cursor_across_recovery_and_refuses_forged_complet
         |_| async { panic!("a successful read must not recover a token") },
     )
     .await;
-    assert!(forged.is_err());
+    assert_eq!(
+        forged.unwrap_err().reason_code(),
+        Some(ReasonCode::ErasureReceiptProofInvalid)
+    );
     server.join().unwrap();
+
+    // Verifying the original pages offline must produce the identical verdict.
+    assert_eq!(f.verify_pages([unanswered]).unwrap(), pending);
+    assert_eq!(
+        f.verify_pages([first.clone(), last.clone()]).unwrap(),
+        verified
+    );
+    f.history.remove(&peer);
+    assert_eq!(
+        f.verify_pages([first, last]).unwrap_err().reason_code(),
+        Some(ReasonCode::ErasureReceiptProofInvalid)
+    );
 }
 
 #[tokio::test]

@@ -191,8 +191,9 @@ fn distinct_issuers_and_the_empty_peer_proof_are_independently_required() {
     manifest.peers_digest = Hash::new(canonical_sha256(&f.status.peers).unwrap()).unwrap();
     manifest.proof.payload_digest = manifest.payload_digest().unwrap();
     manifest.proof.signature = signature(&manifest.canonical_proof_input().unwrap(), HOME);
-    assert!(
-        f.verify().is_err(),
+    assert_eq!(
+        f.verify().unwrap_err().reason_code(),
+        Some(arkret_wire::ReasonCode::ErasureReceiptProofInvalid),
         "signed lower bound contradicts empty proof"
     );
     f.status

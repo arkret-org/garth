@@ -47,6 +47,15 @@ impl VerifiedErasureStatus {
         self.coverage.erasure_complete
     }
 
+    /// A signed zero-obligation statement counts as feedback from that peer.
+    /// A peer that has not answered never appears here, even with an empty floor.
+    pub fn empty_peer_proofs(&self) -> impl Iterator<Item = &ErasureReceipt> {
+        self.evidence
+            .receipts
+            .iter()
+            .filter(|receipt| receipt.outcome == ErasureAttemptOutcome::NoApplicableBoundaries)
+    }
+
     /// Preserve the issuer, boundary and disclosed classes of partial results.
     pub fn partial_results(&self) -> impl Iterator<Item = &ErasureReceipt> {
         self.evidence
@@ -127,7 +136,7 @@ pub fn verify_account_erasure_status_with_scans(
     verify_evidence(
         account_authority_id,
         application,
-        assembler.finish()?,
+        assembler.finish().map_err(invalid_proof)?,
         histories,
         verified_scans,
     )
@@ -281,7 +290,7 @@ where
     verify_evidence(
         account_authority_id,
         &accepted.application,
-        assembler.finish()?,
+        assembler.finish().map_err(invalid_proof)?,
         histories,
         &[],
     )
