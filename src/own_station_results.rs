@@ -84,10 +84,12 @@ pub async fn consume_welcome_original(
     delivery: &arkret_wire::MlsWelcomeDelivery,
     response: BoundOwnStationResponse<EventId, CommittedEventView>,
 ) -> Result<BoundOwnStationResponse<EventId, CommittedEventView>> {
+    delivery.validate_shape()?;
     let CommittedEventView::Full(full) = response.value()? else {
         return Err(protocol("Welcome Commit was withheld"));
     };
     if response.session() != client.session()?
+        || delivery.recipient_actor_id.as_account_id() != Some(response.session().account_id())
         || response.request() != &delivery.commit_event_ref
         || full.event.kind != arkret_wire::EventKind::MlsCommit
         || full.event.event_id != delivery.commit_event_ref
@@ -97,9 +99,113 @@ pub async fn consume_welcome_original(
     {
         return Err(protocol("Welcome Commit differs from the named original"));
     }
-    verify_row_from_source(client, response.value()?, OriginalSource::Ordinary).await?;
+    let producer =
+        verify_row_from_source(client, response.value()?, OriginalSource::Ordinary).await?;
+    verify_welcome_signature(&full.event, delivery, producer.as_ref())?;
     response.value()?;
     Ok(response)
+}
+
+fn verify_welcome_signature(
+    event: &arkret_wire::Event,
+    welcome: &arkret_wire::MlsWelcomeDelivery,
+    producer_key: Option<&arkret_signatures::PublicKeyMaterial>,
+) -> Result<()> {
+    let proof = event
+        .producer_proof
+        .as_ref()
+        .ok_or_else(|| protocol("MLS Commit producer proof is unavailable"))?;
+    if event.kind != arkret_wire::EventKind::MlsCommit
+        || welcome.effective_scope != event.scope_ref
+        || welcome.producer_proof.verification_method != proof.verification_method
+    {
+        return Err(protocol(
+            "Welcome differs from its original producer or exact scope",
+        ));
+    }
+    let key =
+        producer_key.ok_or_else(|| protocol("Welcome has no verified original producer key"))?;
+    let mut unsigned =
+        serde_json::to_value(welcome).map_err(|error| protocol(&error.to_string()))?;
+    unsigned
+        .as_object_mut()
+        .ok_or_else(|| protocol("Welcome is not an object"))?
+        .remove("producer_proof");
+    arkret_signatures::detached_object::verify_detached_object_signature(
+        &welcome.producer_proof,
+        &unsigned,
+        arkret_wire::DetachedSignatureContext::MlsWelcomeDelivery,
+        key,
+    )
+    .map_err(|error| protocol(&error.to_string()))?;
+    Ok(())
+}
+
+/// Read only the position-zero policy anchor of this pending Welcome.
+/// The private Realm is derived from the delivery. The expected controller
+/// and project come from the local runtime and its current content grant.
+pub async fn read_sidecar_welcome_genesis(
+    client: &OwnStationStateClient,
+    delivery: &arkret_wire::MlsWelcomeDelivery,
+    owner: &arkret_wire::AccountId,
+    project: &RealmId,
+) -> Result<OwnStationWindowDependency> {
+    use arkret_event_draft::EventPayloadExt as _;
+    delivery.validate_shape()?;
+    let session = client.session()?;
+    let realm = delivery
+        .effective_scope
+        .as_realm_scope()
+        .ok_or_else(|| protocol("private Welcome requires an exact Realm"))?;
+    if realm == project
+        || delivery.recipient_actor_id.as_account_id() != Some(session.account_id())
+        || session.account_id().station_id != owner.station_id
+    {
+        return Err(protocol(
+            "private Welcome differs from the recipient or project",
+        ));
+    }
+    let event_id = realm.event_id();
+    let response = client.committed_event_get(&event_id).await?;
+    if response.session() != session || response.request() != &event_id {
+        return Err(protocol(
+            "private Welcome genesis belongs to another request or session",
+        ));
+    }
+    let row = response.value()?;
+    let CommittedEventView::Full(full) = row else {
+        return Err(protocol("private Welcome genesis is withheld"));
+    };
+    let event = &full.event;
+    let commit = &full.commit;
+    let policy = event.as_realm_create()?.object;
+    policy.validate()?;
+    event.validate_for_accepted_structural()?;
+    if event.event_id != event_id
+        || !event.is_sidecar_genesis()
+        || event.scope_ref != arkret_wire::ScopeRef::RealmGenesis
+        || event.actor_id.as_account_id() != Some(owner)
+        || event.executed_by.is_some()
+        || event.applet_id.is_some()
+        || policy.source_realm_id.as_ref() != Some(project)
+        || policy.governance_station_id != owner.station_id
+        || commit.event_ref != event_id
+        || commit.stream_ref != StreamRef::from_scope(&delivery.effective_scope, None)?
+        || commit.stream_position != 0
+        || commit.previous_commit_ref.is_some()
+        || commit.governance_generation != 0
+        || arkret_wire::detached_signature_service_id(&commit.signature)? != owner.station_id
+        || event
+            .verify_producer_proof_self_consistency(event_id.digest_suite_code().digest_suite())?
+            .is_none()
+    {
+        return Err(protocol(
+            "private Welcome genesis differs from the same home, owner or project",
+        ));
+    }
+    verify_row_from_source(client, row, OriginalSource::SidecarHistoryCreate).await?;
+    response.value()?;
+    Ok(OwnStationWindowDependency { response })
 }
 
 pub struct OwnStationScanPage {
@@ -435,37 +541,7 @@ impl OwnStationDeviceEvent {
             ),
             &full.event.event_id,
         )?;
-        let proof = full
-            .event
-            .producer_proof
-            .as_ref()
-            .ok_or_else(|| protocol("MLS Commit producer proof is unavailable"))?;
-        if full.event.kind != arkret_wire::EventKind::MlsCommit
-            || welcome.effective_scope != full.event.scope_ref
-            || &welcome.effective_scope != context.effective_scope()
-            || welcome.producer_proof.verification_method != proof.verification_method
-        {
-            return Err(protocol(
-                "Welcome differs from its original producer or exact scope",
-            ));
-        }
-        let key = self
-            .producer_key
-            .as_ref()
-            .ok_or_else(|| protocol("Welcome has no verified original producer key"))?;
-        let mut unsigned =
-            serde_json::to_value(welcome).map_err(|error| protocol(&error.to_string()))?;
-        unsigned
-            .as_object_mut()
-            .ok_or_else(|| protocol("Welcome is not an object"))?
-            .remove("producer_proof");
-        arkret_signatures::detached_object::verify_detached_object_signature(
-            &welcome.producer_proof,
-            &unsigned,
-            arkret_wire::DetachedSignatureContext::MlsWelcomeDelivery,
-            key,
-        )
-        .map_err(|error| protocol(&error.to_string()))?;
+        verify_welcome_signature(&full.event, welcome, self.producer_key.as_ref())?;
         self.response.value()?;
         Ok(())
     }

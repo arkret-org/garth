@@ -1044,30 +1044,16 @@ async fn own_station_full_producer_actual_signature_and_exact_historical_query()
     }
 }
 
-#[tokio::test]
-async fn collaboration_genesis_uses_exact_get_and_historical_signature() {
+fn signed_member_genesis(
+    object: arkret_models_kernel::events_payloads::realm::RealmGenesis,
+    agent: &arkret_wire::Event,
+    key: &arkret_models_identity::ResolvedSignerKey,
+) -> (arkret_wire::Event, arkret_wire::StreamCommit) {
     use arkret_models_kernel::authority_commit::AccountDeviceHistoricalSignerFact;
-    use arkret_models_kernel::events_payloads::realm::{
-        RealmCreatePayload, RealmGenesis, RealmPurpose,
-    };
+    use arkret_models_kernel::events_payloads::realm::RealmCreatePayload;
     use arkret_signatures::{Ed25519DetachedJwsSigner, SignEventOptions, sign_event};
-
-    let (agent, pcr, mut key) = native_self_genesis_fixture("alice");
     let device = crate::test_fixtures::device_id();
     let account = agent.actual_signer().as_account_id().unwrap();
-    let object = RealmGenesis::new(
-        RealmPurpose::Collaboration,
-        arkret_wire::GenesisSalt::new("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA").unwrap(),
-        arkret_wire::TrustDomainId::new("ak:trust_domain:station.example").unwrap(),
-        arkret_wire::SecurityClass::Standard,
-        account.station_id.clone(),
-        arkret_wire::JoinRule::Invite,
-        arkret_wire::HistoryAccess::SinceJoin,
-        arkret_wire::Discoverability::Listed,
-        None,
-        None,
-    )
-    .unwrap();
     let mut event = crate::test_fixtures::event(
         93,
         arkret_wire::EventKind::RealmCreate,
@@ -1119,6 +1105,115 @@ async fn collaboration_genesis_uses_exact_get_and_historical_signature() {
     };
     accepted.producer_signer_fact_digest = Some(fact.digest().unwrap());
     let accepted = seal_native_fixture_commit(accepted);
+    (event, accepted)
+}
+
+#[tokio::test]
+async fn private_welcome_get_binds_home_owner_project_and_historical_device_without_snapshot() {
+    use arkret_wire::{DetachedSignatureContext, MlsWelcomeDelivery, ScopeRef};
+    let (agent, _, key) = native_self_genesis_fixture("alice");
+    let owner = agent.actual_signer().as_account_id().unwrap();
+    let project = crate::test_fixtures::realm_id();
+    let object = arkret_models_kernel::events_payloads::realm::RealmGenesis::sidecar(
+        arkret_wire::GenesisSalt::new("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA").unwrap(),
+        arkret_wire::TrustDomainId::new("ak:trust_domain:station.example").unwrap(),
+        arkret_wire::SecurityClass::Standard,
+        owner,
+        project.clone(),
+    )
+    .unwrap();
+    let (event, commit) = signed_member_genesis(object, &agent, &key);
+    let row = serde_json::json!({"event":event,"commit":commit});
+    let delivery = MlsWelcomeDelivery {
+        welcome_id: arkret_wire::MlsWelcomeDeliveryId::new(
+            "ak:mls_welcome_delivery:0196419b-0000-7000-8000-000000000040",
+        )
+        .unwrap(),
+        effective_scope: ScopeRef::realm(event.realm_id().unwrap()),
+        commit_event_ref: agent.event_id.clone(),
+        recipient_actor_id: agent.actor_id.clone(),
+        recipient_endpoint: arkret_wire::EndpointId::AgentRuntime {
+            verification_method: arkret_wire::DidUrl::new("did:web:agent.example#runtime").unwrap(),
+        },
+        keypackage_claim_ref: arkret_wire::KeypackageClaimId::new(
+            "ak:keypackage_claim:0196419b-0000-7000-8000-000000000050",
+        )
+        .unwrap(),
+        ciphertext_base64url: arkret_wire::Base64UrlString::new("AQID").unwrap(),
+        producer_proof: crate::test_fixtures::detached_signature(
+            DetachedSignatureContext::MlsWelcomeDelivery,
+        ),
+    };
+    for case in ["valid", "project", "controller", "history", "position"] {
+        let mut input = row.clone();
+        if case == "position" {
+            let mut moved = commit.clone();
+            moved.stream_position = 1;
+            moved.previous_commit_ref = Some(commit.commit_id.clone());
+            input["commit"] = serde_json::to_value(seal_native_fixture_commit(moved)).unwrap();
+        }
+        let mut bodies = vec![input];
+        if matches!(case, "valid" | "history") {
+            bodies.push(
+                serde_json::json!({"__signer_key":key,"__wrong_historical_target":case=="history"}),
+            );
+        }
+        let (source, server, requests) = observed_client_for_account(
+            bodies,
+            delivery.recipient_actor_id.as_account_id().unwrap().clone(),
+            Arc::new(std::sync::atomic::AtomicBool::new(true)),
+        );
+        let mut expected = owner.clone();
+        if case == "controller" {
+            expected.principal_id =
+                arkret_wire::DidCoreId::new("ak:did_core:web:bob.example").unwrap();
+        }
+        let source_realm = if case == "project" {
+            agent.realm_id().unwrap()
+        } else {
+            project.clone()
+        };
+        let result =
+            read_sidecar_welcome_genesis(&source, &delivery, &expected, &source_realm).await;
+        if case == "valid" {
+            assert_eq!(result.unwrap().full().unwrap().event, event);
+        } else {
+            assert!(result.is_err(), "{case}");
+        }
+        server.join().unwrap();
+        let paths = requests.lock().unwrap();
+        assert!(paths[0].starts_with("get /_arkret/self/committed-events/"));
+        assert!(paths[0].contains("include_payload=true"));
+        assert!(paths[0].contains("include_authority_signatures=true"));
+        if matches!(case, "valid" | "history") {
+            assert_eq!(paths.len(), 2);
+            assert!(paths[1].contains("/signer-keys/resolve"));
+        } else {
+            assert_eq!(paths.len(), 1);
+        }
+    }
+}
+
+#[tokio::test]
+async fn collaboration_genesis_uses_exact_get_and_historical_signature() {
+    use arkret_models_kernel::events_payloads::realm::{RealmGenesis, RealmPurpose};
+
+    let (agent, pcr, mut key) = native_self_genesis_fixture("alice");
+    let account = agent.actual_signer().as_account_id().unwrap();
+    let object = RealmGenesis::new(
+        RealmPurpose::Collaboration,
+        arkret_wire::GenesisSalt::new("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA").unwrap(),
+        arkret_wire::TrustDomainId::new("ak:trust_domain:station.example").unwrap(),
+        arkret_wire::SecurityClass::Standard,
+        account.station_id.clone(),
+        arkret_wire::JoinRule::Invite,
+        arkret_wire::HistoryAccess::SinceJoin,
+        arkret_wire::Discoverability::Listed,
+        None,
+        None,
+    )
+    .unwrap();
+    let (event, accepted) = signed_member_genesis(object, &agent, &key);
     let row = serde_json::json!({"commit":accepted,"event":event});
     let (source, server, requests) =
         observed_client(vec![row.clone(), serde_json::json!({"__signer_key":key})]);
