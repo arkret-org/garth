@@ -20,10 +20,16 @@ use arkret_wire::hlc_generator::HlcClockGuard;
 
 fn validate_floor(physical: u64, now: u64) -> Result<()> {
     use arkret_identifiers::hlc::{HlcFutureDrift, validate_physical_drift};
+    let hlc_warning = arkret_identifiers::hlc::physical_drift_warning(physical, now);
     match validate_physical_drift(physical, now) {
-        Ok(HlcFutureDrift::Accept) => (),
+        Ok(HlcFutureDrift::Accept) => {
+            if hlc_warning {
+                tracing::warn!(physical, now, "HLC ahead of local UTC");
+            }
+        }
         Err(error) => {
-            tracing::error!(%error, physical, now, "HLC writes suspended");
+            // A single event covers coincident warning and suspension thresholds.
+            tracing::error!(%error, physical, now, hlc_warning, "HLC writes suspended");
             return Err(error.into());
         }
     }

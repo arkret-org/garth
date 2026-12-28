@@ -508,7 +508,7 @@ mod tests {
             widget_origin: WebOrigin::new("https://applet.example").unwrap(),
             csp: "default-src 'self'".into(),
             token_scope: WidgetTokenScope {
-                actions: vec!["ak.message.read".into()],
+                actions: vec!["ak.event.read".into()],
                 resources: vec![],
                 realm_ids: None,
                 expires_at: now,

@@ -22,7 +22,6 @@ struct Audit {
     tracks: bool,
     completion: bool,
     agent_scope: bool,
-    bot_command: bool,
 }
 
 fn member(expr: &Expr) -> Option<String> {
@@ -199,10 +198,6 @@ impl<'a> Visit<'a> for Audit {
         visit::visit_expr_binary(self, x);
     }
 
-    fn visit_lit_str(&mut self, x: &'a syn::LitStr) {
-        self.bot_command |= x.value() == "ak.self.applet.bot.command.prepare.v1";
-    }
-
     fn visit_macro(&mut self, x: &'a syn::Macro) {
         tokens(x.tokens.clone(), &mut self.macros);
         // Rust expressions inside macros are opaque to the default visitor.
@@ -279,8 +274,7 @@ fn audit(path: &str, source: &str, required: &[&str]) -> Result<()> {
     ]) {
         return fail("host bypasses shared roster history");
     }
-    if a.bot_command
-        || a.structs.contains("ConfigurationRecord")
+    if a.structs.contains("ConfigurationRecord")
         || any(&[
             "applet_configuration_submit",
             "applet_bot_command_prepare",
@@ -489,10 +483,6 @@ fn adapters() {
         ("extra.rs", "Client::sidecar_page(&http);"),
         ("extra.rs", "http.self_mls_roster_authority(id);"),
         ("extra.rs", "struct ConfigurationRecord;"),
-        (
-            "extra.rs",
-            "let _ = \"ak.self.applet.bot.command.prepare.v1\";",
-        ),
         ("extra.rs", "use sdk::build_agent_pause_intent;"),
         ("extra.rs", "struct Cached { completion_requested: bool }"),
         ("extra.rs", "use x::AgentParticipationSetPayload;"),

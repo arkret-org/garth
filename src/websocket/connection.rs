@@ -56,7 +56,6 @@ pub struct WebSocketChannelState {
     base_url: String,
     max_frame_bytes: usize,
     drain_reconnect_after_ms: Option<u32>,
-    proof_sequence: u32,
     channel_sequence: u32,
     terminated: bool,
 }
@@ -159,19 +158,6 @@ impl WebSocketChannelState {
         self.durable_cursors
             .insert(channel_key.to_owned(), cursor.to_owned());
         Ok(())
-    }
-
-    fn reauth_request(&mut self, nonce: &str, session_grant: String) -> Result<AuthProofRequest> {
-        self.proof_sequence = self
-            .proof_sequence
-            .checked_add(1)
-            .ok_or_else(|| Error::Protocol("WebSocket proof sequence overflow".to_owned()))?;
-        Ok(AuthProofRequest {
-            base_url: self.base_url.clone(),
-            session_grant,
-            nonce: nonce.to_owned(),
-            jti: fresh_jti(self.connection_nonce(), nonce, self.proof_sequence),
-        })
     }
 
     fn enqueue_authenticate(&mut self, request: &AuthProofRequest, proof: String) -> Result<()> {
@@ -385,17 +371,13 @@ where
         let mut state = WebSocketConnectionState::new();
         state.observe_server(&challenge)?;
 
-        let session_grant = connector.session_grant().await?;
-        let request = AuthProofRequest {
-            base_url: base_url.to_owned(),
-            session_grant: session_grant.clone(),
-            nonce: nonce.clone(),
-            jti: fresh_jti(connection_nonce, nonce, 0),
-        };
+        let request =
+            auth_proof_request(base_url.to_owned(), nonce, connector.session_grant().await?)?;
+        let dpop_proof = connector.sign_auth_proof(&request).await?;
         let authenticate = WebSocketClientFrame::Authenticate {
             connection_nonce: connection_nonce.clone(),
-            session_grant,
-            dpop_proof: connector.sign_auth_proof(&request).await?,
+            session_grant: request.session_grant,
+            dpop_proof,
         };
         let encoded = encode_client(&authenticate, advertised_max_frame_bytes)?;
         state.observe_client(&authenticate)?;
@@ -422,7 +404,6 @@ where
                 base_url: base_url.to_owned(),
                 max_frame_bytes,
                 drain_reconnect_after_ms: None,
-                proof_sequence: 0,
                 channel_sequence: 0,
                 terminated: false,
             }),
@@ -438,9 +419,8 @@ where
         C: WebSocketConnector<Socket = S> + ?Sized,
     {
         let session_grant = connector.session_grant().await?;
-        let request = self
-            .shared
-            .with_mut(|state| state.reauth_request(nonce, session_grant))?;
+        let base_url = self.shared.with_mut(|state| state.base_url.clone());
+        let request = auth_proof_request(base_url, nonce, session_grant)?;
         let proof = connector.sign_auth_proof(&request).await?;
         self.shared
             .with_mut(|state| state.enqueue_authenticate(&request, proof))
@@ -551,14 +531,20 @@ fn encode_client(frame: &WebSocketClientFrame, max_frame_bytes: usize) -> Result
         .map_err(|error| Error::Protocol(format!("WebSocket frame is not UTF-8: {error}")))
 }
 
-fn fresh_jti(connection_nonce: &str, nonce: &str, sequence: u32) -> String {
-    arkret_canonical::canonical::sha256_base64url(
-        format!(
-            "{}|{connection_nonce}|{nonce}|{sequence}",
-            arkret_wire::WEBSOCKET_AUTH_REPLAY_CONTEXT
-        )
-        .as_bytes(),
-    )
+fn auth_proof_request(
+    base_url: String,
+    nonce: &str,
+    session_grant: String,
+) -> Result<AuthProofRequest> {
+    let mut jti = [0_u8; 16];
+    getrandom::fill(&mut jti)
+        .map_err(|error| Error::Protocol(format!("WebSocket jti unavailable: {error}")))?;
+    Ok(AuthProofRequest {
+        base_url,
+        session_grant,
+        nonce: nonce.to_owned(),
+        jti: arkret_canonical::base64url_encode(jti),
+    })
 }
 
 #[cfg(test)]
@@ -745,6 +731,25 @@ mod tests {
             connector.proof_requests.with_mut(|requests| requests.len()),
             1
         );
+    }
+
+    #[tokio::test]
+    async fn repeated_challenge_still_generates_independent_proof_identifiers() {
+        let (_, first, _) = establish(Vec::new()).await;
+        let (_, second, _) = establish(Vec::new()).await;
+        let first = first.proof_requests.with_mut(|requests| requests.remove(0));
+        let second = second
+            .proof_requests
+            .with_mut(|requests| requests.remove(0));
+        assert_eq!(first.nonce, second.nonce);
+        assert_eq!(first.session_grant, second.session_grant);
+        assert_ne!(first.jti, second.jti);
+        for jti in [first.jti, second.jti] {
+            assert!((16..=128).contains(&jti.len()));
+            let bytes = arkret_canonical::base64url_decode(&jti).unwrap();
+            assert!(bytes.len() >= 12);
+            assert_eq!(arkret_canonical::base64url_encode(bytes), jti);
+        }
     }
 
     #[tokio::test]

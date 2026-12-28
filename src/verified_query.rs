@@ -768,7 +768,7 @@ pub async fn read_verified_applet_audit(
         ) || !grant
             .actions
             .iter()
-            .any(|action| action == "ak.realm.actor.audit")
+            .any(|action| action == arkret_wire::CapabilityActionId::REALM_ACTOR_AUDIT)
         {
             continue;
         }
