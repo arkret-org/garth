@@ -455,18 +455,6 @@ async fn unsupported_durability_never_falls_back_to_sync_or_cache_writes() {
     assert!(vault.root(&root.root_ref).await.is_err());
     assert!(vault.freeze_backup("first-root", &backup).await.is_err());
     assert!(store.list_secret_keys(None).unwrap().is_empty());
-    for prefix in [
-        "content-root/v1/",
-        "content-root-state/v1/",
-        "content-root-backup/v1/",
-        "content-root-download/v1/",
-        "content-history-pcr-prefix/v1/",
-        "content-salt/v1/",
-    ] {
-        assert!(is_content_root_vault_key(&format!("{prefix}digest")));
-        assert!(is_content_root_vault_key(&format!("user.{prefix}digest")));
-    }
-    assert!(!is_content_root_vault_key("ordinary-preferences"));
 }
 
 #[tokio::test]

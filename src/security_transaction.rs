@@ -11,8 +11,8 @@ use std::sync::{Arc, Mutex};
 
 use arkret_identity::VerifiedSubmission;
 pub use arkret_models_crypto::{
-    RecoveryReceipt, RecoveryTransactionCompletion, RecoveryTransactionCreateRequestBody,
-    RecoveryUnit, SecurityTransaction, SecurityTransactionCreateRequestBody,
+    RecoveryReceipt, RecoveryTransactionCreateRequestBody, RecoveryUnit, SecurityTransaction,
+    SecurityTransactionCreateRequestBody,
 };
 use arkret_wire::{CommittedEventRef, RealmId, StreamRef, TransactionId};
 use serde::{Deserialize, Serialize};
@@ -77,24 +77,6 @@ pub struct DurableSecurityTransaction {
 }
 
 impl DurableSecurityTransaction {
-    /// Upgrade a local observation only with trusted Station material resolved
-    /// at the original completion time. Issuance independently checks the ledger.
-    pub fn verified_recovery_attestation(
-        &self,
-        method: &arkret_wire::DidUrl,
-        key: &arkret_signatures::PublicKeyMaterial,
-    ) -> Result<&RecoveryTransactionCompletion> {
-        let observed = self
-            .last_observed_resource
-            .as_ref()
-            .ok_or_else(|| Error::Protocol("Recovery C has not been observed".into()))?;
-        validate_observed_resource(self, observed)?;
-        let SecurityTransaction::Recovery(completed) = observed;
-        arkret_signatures::recovery::verify_recovery_attestation(completed, method, key)
-            .map_err(|error| Error::Protocol(error.to_string()))?;
-        Ok(completed)
-    }
-
     /// Return the exact signed receipt retained for a completed recovery.
     pub fn completed_recovery_receipt(&self) -> Result<Option<RecoveryReceipt>> {
         let Some(stored) = &self.completed_recovery_receipt else {

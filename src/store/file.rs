@@ -1,19 +1,108 @@
 //! Native durable state shared safely by independent client handles.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use arkret_wire::EventId;
+use serde::{Deserialize, Serialize};
 
 use super::{
-    AccountCursorCheckpoint, CursorScope, CursorStore, DEFAULT_SEEN_EVENTS_CAPACITY,
-    DeliveryErrorClass, DeliveryId, DurableInboxStore, EventCacheStore, MAX_DELIVERY_ERROR_BYTES,
-    MAX_PENDING_DELIVERIES, MAX_PENDING_READ, OpaqueCursor, PendingDelivery, StoreState,
+    AccountCursorCheckpoint, BoundedSeenWindow, CursorScope, CursorStore,
+    DEFAULT_SEEN_EVENTS_CAPACITY, DeliveryErrorClass, DeliveryId, DurableInboxStore,
+    EventCacheStore, MAX_DELIVERY_ERROR_BYTES, MAX_PENDING_DELIVERIES, MAX_PENDING_READ,
+    OpaqueCursor, PendingDelivery,
 };
 use crate::{Error, Result};
+
+#[derive(Clone, Debug, Default)]
+struct StoreState {
+    cursors: BTreeMap<CursorScope, OpaqueCursor>,
+    account_checkpoints: BTreeMap<CursorScope, AccountCursorCheckpoint>,
+    committed_events: BoundedSeenWindow<EventId>,
+    stamp_floors: BTreeMap<crate::StampScope, crate::StampFloor>,
+    outbound: crate::outbound::SendQueueSnapshot,
+    inbox_next_id: u64,
+    inbox: BTreeMap<DeliveryId, PendingDelivery<Vec<crate::ClientEvent>>>,
+}
+
+/// JSON objects require string keys. Persist typed map keys as sorted entry
+/// arrays so every `CursorScope` and `StampScope` round-trips losslessly.
+#[derive(Serialize, Deserialize)]
+struct StoredState {
+    #[serde(default)]
+    cursors: Vec<(CursorScope, OpaqueCursor)>,
+    #[serde(default)]
+    account_checkpoints: Vec<(CursorScope, AccountCursorCheckpoint)>,
+    #[serde(default)]
+    committed_events: VecDeque<EventId>,
+    #[serde(default)]
+    stamp_floors: Vec<(crate::StampScope, crate::StampFloor)>,
+    #[serde(default)]
+    outbound: crate::outbound::SendQueueSnapshot,
+    #[serde(default = "initial_inbox_next_id")]
+    inbox_next_id: u64,
+    #[serde(default)]
+    inbox: Vec<PendingDelivery<Vec<crate::ClientEvent>>>,
+}
+
+const fn initial_inbox_next_id() -> u64 {
+    1
+}
+
+impl Serialize for StoreState {
+    fn serialize<S>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        StoredState {
+            cursors: self
+                .cursors
+                .iter()
+                .map(|(scope, cursor)| (scope.clone(), cursor.clone()))
+                .collect(),
+            account_checkpoints: self
+                .account_checkpoints
+                .iter()
+                .map(|(scope, checkpoint)| (scope.clone(), checkpoint.clone()))
+                .collect(),
+            committed_events: self.committed_events.entries().clone(),
+            stamp_floors: self
+                .stamp_floors
+                .iter()
+                .map(|(scope, floor)| (scope.clone(), *floor))
+                .collect(),
+            outbound: self.outbound.clone(),
+            inbox_next_id: self.inbox_next_id.max(1),
+            inbox: self.inbox.values().cloned().collect(),
+        }
+        .serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for StoreState {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let stored = StoredState::deserialize(deserializer)?;
+        Ok(Self {
+            cursors: stored.cursors.into_iter().collect(),
+            account_checkpoints: stored.account_checkpoints.into_iter().collect(),
+            committed_events: BoundedSeenWindow::from_entries(stored.committed_events, usize::MAX),
+            stamp_floors: stored.stamp_floors.into_iter().collect(),
+            outbound: stored.outbound,
+            inbox_next_id: stored.inbox_next_id.max(1),
+            inbox: stored
+                .inbox
+                .into_iter()
+                .map(|item| (item.id, item))
+                .collect(),
+        })
+    }
+}
 
 /// Native JSON store for cursors, recent committed Event identities and stamp floors.
 ///

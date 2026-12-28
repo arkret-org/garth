@@ -277,41 +277,32 @@ async fn late_login_response_cannot_resurrect_logged_out_session() {
     };
     let engine = SessionEngine::new(transport.clone());
     let clock = ManualClock::new(fixture_now());
-    let request = super::login::LoginKind::AgentKeyProof(super::AgentKeyProofLogin {
-        agent_account_id: arkret_wire::AccountId::new(fixture_principal(), fixture_audience()),
-        requested_scope: vec!["ak.self.committed_event.stream.subscribe.v1".to_owned()],
-        agent_key_authorization_ref: arkret_wire::EventId::from_digest(
-            arkret_canonical::DigestSuite::Sha256,
-            [2; 32],
-        ),
-        agent_scope_request:
-            arkret_models_kernel::session_grants::RequestedAgentSessionGrantScope {
-                realm_ids: vec![
-                    arkret_wire::RealmId::new(
-                        "ak:realm:AfF-hFqRoMbajXkPapH-xaq0xwK-UKt2ph2zTs9JZRAO",
-                    )
+    let request = arkret_models_kernel::session_grants::agent_key_proof_session_grant_request(
+        arkret_wire::AccountId::new(fixture_principal(), fixture_audience()),
+        vec!["ak.self.committed_event.stream.subscribe.v1".to_owned()],
+        arkret_wire::EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [2; 32]),
+        arkret_models_kernel::session_grants::RequestedAgentSessionGrantScope {
+            realm_ids: vec![
+                arkret_wire::RealmId::new("ak:realm:AfF-hFqRoMbajXkPapH-xaq0xwK-UKt2ph2zTs9JZRAO")
                     .unwrap(),
-                ],
-                strand_ids: Vec::new(),
-                track_names: Vec::new(),
-            },
-        target: arkret_models_kernel::session_grants::AgentSessionGrantTarget {
+            ],
+            strand_ids: Vec::new(),
+            track_names: Vec::new(),
+        },
+        arkret_models_kernel::session_grants::AgentSessionGrantTarget {
             holder_jkt: fixture_jkt(),
             issuer_id: fixture_audience(),
             canonical_target_uri: "https://authority.example/_arkret/gate/account/session-grants"
                 .into(),
         },
-        verification_method: DidUrl::new(
-            "did:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG#runtime-key-1",
-        )
-        .unwrap(),
-        challenge: "AAECAwQFBgcICQoLDA0ODw".to_owned(),
-        audience_id: fixture_audience(),
-        issued_at: fixture_now(),
-        expires_at: fixture_now() + SignedDuration::from_mins(5),
-        signature: "agent-signature".to_owned(),
-    })
-    .into_session_grant_request()
+        DidUrl::new("did:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG#runtime-key-1")
+            .unwrap(),
+        "AAECAwQFBgcICQoLDA0ODw".to_owned(),
+        fixture_audience(),
+        fixture_now(),
+        fixture_now() + SignedDuration::from_mins(5),
+        "agent-signature".to_owned(),
+    )
     .unwrap();
 
     let login_task = {

@@ -14,7 +14,6 @@ use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use super::SessionHandle;
-use super::login::LoginKind;
 use super::refresh::{RefreshDecision, SessionGrantRefreshState, refresh_decision};
 use crate::{Error, Result};
 
@@ -377,21 +376,8 @@ where
         refresh_decision(refresh_state.as_ref(), now)
     }
 
-    pub async fn login(
-        &self,
-        login: LoginKind,
-        clock: impl crate::HostClock,
-    ) -> Result<SessionHandle> {
-        let request = login.into_session_grant_request()?;
-        self.login_request(request, clock).await
-    }
-
     /// Issue a session from an already-authored canonical request.
     ///
-    /// Some protocol transitions, such as exchanging an authenticated account
-    /// handoff after OIDC, are authored by `arkret-models-kernel` rather than one of the
-    /// convenience [`LoginKind`] builders. They still pass through the same
-    /// response validation and state installation as every other login.
     /// Sample the host clock after transport completion: an issuer can set
     /// `not_before` later than the time when this request was sent.
     pub async fn login_request(

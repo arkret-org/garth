@@ -144,62 +144,6 @@ pub async fn window_pages_after<'a>(
     Ok(Some(pages))
 }
 
-pub async fn genesis_pages(
-    client: &OwnStationStateClient,
-    stream: &StreamRef,
-    end: u64,
-    replica: &mut OwnStationReplica,
-) -> crate::Result<Option<Vec<OwnStationScanPage>>> {
-    let mut after = None;
-    let mut pages = Vec::new();
-    let mut retained_bytes = 0usize;
-    loop {
-        let next = after.map_or(Ok(0), |position: u64| {
-            position
-                .checked_add(1)
-                .ok_or_else(|| protocol("stream position overflow"))
-        })?;
-        let remaining = end
-            .checked_sub(next)
-            .ok_or_else(|| protocol("own stream crossed its requested prefix"))?;
-        if remaining == 0 {
-            break;
-        }
-        let request = StreamScanRequestBody {
-            stream_ref: stream.clone(),
-            direction: arkret_wire::StreamScanDirection::After(after),
-            limit: remaining.min(u64::from(SCAN_LIMIT)) as u16,
-        };
-        let response = client.scan_commit_stream(&request).await?;
-        if pages.is_empty()
-            && response
-                .value()?
-                .readable_floor
-                .as_ref()
-                .is_some_and(|floor| floor.oldest_position > 0)
-        {
-            return Ok(None);
-        }
-        let truncated = response.value()?.truncated;
-        let page = replica.apply_bound_scan(client, response).await?;
-        let empty = page.rows()?.is_empty();
-        after = replica.head(stream).map(|head| head.stream_position);
-        retained_bytes = retained_bytes
-            .checked_add(serde_json::to_vec(page.rows()?).map_err(protocol)?.len())
-            .ok_or_else(|| protocol("own-Station prefix capacity overflow"))?;
-        if retained_bytes > MAX_PREFIX_BYTES {
-            return Err(protocol(
-                "own-Station prefix exceeds bounded candidate capacity",
-            ));
-        }
-        pages.push(page);
-        if empty || !truncated {
-            break;
-        }
-    }
-    Ok(Some(pages))
-}
-
 pub async fn replay_with_admitted_replica(
     client: &OwnStationStateClient,
     stream: &StreamRef,

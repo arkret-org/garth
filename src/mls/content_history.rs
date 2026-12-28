@@ -18,18 +18,6 @@ fn rejected(error: impl std::fmt::Display) -> Error {
     Error::Protocol(error.to_string())
 }
 
-pub fn is_history_exchange_vault_key(key: &str) -> bool {
-    [
-        "history-request/v1/",
-        "history-content-key/v1/",
-        "history-grant-outbox/v1/",
-        "current-list-title/v1/",
-        "current-list-title-request/v1/",
-    ]
-    .iter()
-    .any(|prefix| key.starts_with(prefix) || key.contains(&format!(".{prefix}")))
-}
-
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PendingHistoryRequest {

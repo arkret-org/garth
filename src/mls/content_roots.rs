@@ -27,22 +27,6 @@ pub use capture_production::{
     encrypt_call_transcript_segment, recording_encryption_context, transcript_encryption_context,
 };
 pub mod sidecar_publication;
-pub fn is_content_root_vault_key(key: &str) -> bool {
-    [
-        "content-root/v1/",
-        "content-root-state/v1/",
-        "content-root-backup/v1/",
-        "content-root-download/v1/",
-        "content-history-original/v1/",
-        "content-history-blob/v1/",
-        "content-history-checkpoint/v1/",
-        "content-history-pcr-prefix/v1/",
-        "content-salt/v1/",
-        "call-capture-segment/v1/",
-    ]
-    .iter()
-    .any(|prefix| key.starts_with(prefix) || key.contains(&format!(".{prefix}")))
-}
 
 /// All inputs that can change the authenticated ciphertext, before a salt is
 /// allocated. The intent already fixes delegation, participants and extensions.

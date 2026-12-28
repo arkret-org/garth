@@ -148,10 +148,9 @@ pub use run::{
 pub use runtime_journey::{ParticipationAction, ParticipationAdmissionFacts};
 pub use security_transaction::{
     DurableCompletedRecoveryReceipt, DurableSecurityTransaction, MemorySecurityTransactionStore,
-    RecoveryReceipt, RecoveryTransactionCompletion, RecoveryTransactionCreateRequestBody,
-    RecoveryUnit, SecurityTransaction, SecurityTransactionCreateRequestBody,
-    SecurityTransactionEngine, SecurityTransactionStore, SecurityTransactionTransport,
-    validate_recovery_commit_boundary,
+    RecoveryReceipt, RecoveryTransactionCreateRequestBody, RecoveryUnit, SecurityTransaction,
+    SecurityTransactionCreateRequestBody, SecurityTransactionEngine, SecurityTransactionStore,
+    SecurityTransactionTransport, validate_recovery_commit_boundary,
 };
 pub use service_route::{
     MemoryServiceRouteStateStore, RouteCandidateSource, RouteForkQuarantine, RouteResolution,
@@ -162,12 +161,12 @@ pub use service_route_material::{
     PrefetchedRouteSource, authenticate_fetched_resolution, describe_route_binding,
 };
 pub use session::{
-    AgentKeyProofLogin, AuthenticatedTransportFactory, BoxSessionFuture, GRANT_ROTATION_SKEW_SECS,
-    LoginKind, NoopSessionGrantStore, POLL_INTERVAL_SECS, PendingSessionGrantRefresh,
-    REFRESH_SKEW_SECS, RefreshDecision, SecureSessionGrantStore, SessionEngine,
-    SessionGrantRefreshState, SessionGrantState, SessionGrantStore, SessionGrantTransport,
-    SessionHandle, SessionRefreshOptions, SessionTransportProvider, grant_due_for_rotation,
-    grant_is_dead, refresh_decision,
+    AuthenticatedTransportFactory, BoxSessionFuture, GRANT_ROTATION_SKEW_SECS,
+    NoopSessionGrantStore, POLL_INTERVAL_SECS, PendingSessionGrantRefresh, REFRESH_SKEW_SECS,
+    RefreshDecision, SecureSessionGrantStore, SessionEngine, SessionGrantRefreshState,
+    SessionGrantState, SessionGrantStore, SessionGrantTransport, SessionHandle,
+    SessionRefreshOptions, SessionTransportProvider, grant_due_for_rotation, grant_is_dead,
+    refresh_decision,
 };
 pub use signal::{
     SignalDecryptor, SignalFrameSource, SignalReceiveOutcome, SignalReceiver, SignalSink,

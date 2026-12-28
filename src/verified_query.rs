@@ -61,16 +61,6 @@ impl VerifiedQueryError {
     pub fn is_retryable(&self) -> bool {
         matches!(self, Self::Retryable(_) | Self::CutChanged(_))
     }
-
-    /// Whether the failure reflects authorization denial.
-    pub fn is_denied(&self) -> bool {
-        matches!(self, Self::Denied(_))
-    }
-
-    /// Whether the failure reflects a moving governance or control cut.
-    pub fn is_cut_changed(&self) -> bool {
-        matches!(self, Self::CutChanged(_))
-    }
 }
 
 impl From<arkret_http_client::Error> for VerifiedQueryError {

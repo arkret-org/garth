@@ -12,7 +12,6 @@ use arkret_wire::{Base64UrlString, DidUrl, RealmId};
 use jiff::SignedDuration;
 
 use super::*;
-use crate::session::AgentKeyProofLogin;
 
 #[derive(Clone)]
 struct FixedClock(Timestamp);
@@ -173,34 +172,33 @@ fn session_dpop_jkt() -> String {
         .expect("fixture session JWK has a thumbprint")
 }
 
-fn agent_login() -> LoginKind {
-    LoginKind::AgentKeyProof(AgentKeyProofLogin {
-        agent_account_id: arkret_wire::AccountId::new(principal_id(), audience()),
-        requested_scope: vec!["ak.self.committed_event.stream.subscribe.v1".to_owned()],
-        agent_key_authorization_ref: agent_key_authorization_ref(),
-        agent_scope_request: RequestedAgentSessionGrantScope {
+fn agent_login() -> SessionGrantRequestBody {
+    arkret_models_kernel::session_grants::agent_key_proof_session_grant_request(
+        arkret_wire::AccountId::new(principal_id(), audience()),
+        vec!["ak.self.committed_event.stream.subscribe.v1".to_owned()],
+        agent_key_authorization_ref(),
+        RequestedAgentSessionGrantScope {
             realm_ids: vec![
                 RealmId::new("ak:realm:AfF-hFqRoMbajXkPapH-xaq0xwK-UKt2ph2zTs9JZRAO").unwrap(),
             ],
             strand_ids: Vec::new(),
             track_names: Vec::new(),
         },
-        target: AgentSessionGrantTarget {
+        AgentSessionGrantTarget {
             holder_jkt: session_dpop_jkt(),
             issuer_id: audience(),
             canonical_target_uri: "https://authority.example/_arkret/gate/account/session-grants"
                 .into(),
         },
-        verification_method: DidUrl::new(
-            "did:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG#runtime-key-1",
-        )
-        .unwrap(),
-        challenge: "AAECAwQFBgcICQoLDA0ODw".to_owned(),
-        audience_id: audience(),
-        issued_at: now(),
-        expires_at: now() + SignedDuration::from_mins(5),
-        signature: "agent-signature".to_owned(),
-    })
+        DidUrl::new("did:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG#runtime-key-1")
+            .unwrap(),
+        "AAECAwQFBgcICQoLDA0ODw".to_owned(),
+        audience(),
+        now(),
+        now() + SignedDuration::from_mins(5),
+        "agent-signature".to_owned(),
+    )
+    .unwrap()
 }
 
 fn human_issue_request() -> SessionGrantRequestBody {
@@ -375,7 +373,7 @@ async fn engine_exchanges_closed_agent_login() {
     let engine = SessionEngine::new(transport.clone());
 
     let handle = engine
-        .login(agent_login(), FixedClock(now()))
+        .login_request(agent_login(), FixedClock(now()))
         .await
         .unwrap();
 
@@ -390,14 +388,29 @@ async fn engine_exchanges_closed_agent_login() {
     );
     let requests = transport.issue_requests();
     assert_eq!(requests.len(), 1);
-    assert!(matches!(requests[0], SessionGrantRequestBody::Agent(_)));
+    let SessionGrantRequestBody::Agent(request) = &requests[0] else {
+        panic!("expected an Agent session request");
+    };
+    assert_eq!(
+        request.agent_key_authorization_ref,
+        agent_key_authorization_ref()
+    );
+    assert_eq!(request.proof.holder_jkt, session_dpop_jkt());
+    assert_eq!(request.proof.signature, "agent-signature");
+    assert_eq!(request.proof.audience_id, audience());
+    assert!(
+        serde_json::to_value(request)
+            .unwrap()
+            .get("dpop_binding_proof")
+            .is_none()
+    );
 }
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
 async fn initial_receipt_cannot_substitute_the_signed_holder_or_expand_agent_scope() {
     use ed25519_dalek::Signer as _;
-    let mut agent = agent_login().into_session_grant_request().unwrap();
+    let mut agent = agent_login();
     let SessionGrantRequestBody::Agent(body) = &mut agent else {
         unreachable!()
     };
@@ -473,7 +486,10 @@ async fn opaque_login_and_rotation_check_expiry_after_transport_completion() {
             clock: clock.clone(),
             response_at,
         });
-        assert_eq!(login.login(agent_login(), clock).await.is_ok(), accepted);
+        assert_eq!(
+            login.login_request(agent_login(), clock).await.is_ok(),
+            accepted
+        );
         let clock = AdvancingClock(Arc::new(Mutex::new(now())));
         let mut outcome = refresh_outcome("grant-2", grant_ref(2));
         outcome.expires_at = expires;
@@ -737,7 +753,7 @@ async fn authored_request_uses_the_same_issue_validation_path() {
         None,
     ))]);
     let engine = SessionEngine::new(transport.clone());
-    let request = agent_login().into_session_grant_request().unwrap();
+    let request = agent_login();
 
     let handle = engine
         .login_request(request, FixedClock(now()))
@@ -787,7 +803,7 @@ async fn engine_rejects_unsafe_issue_outcomes_without_state() {
         let transport = MockSessionTransport::with_issue_responses(vec![Ok(outcome)]);
         let engine = SessionEngine::new(transport);
 
-        let result = engine.login(agent_login(), FixedClock(now())).await;
+        let result = engine.login_request(agent_login(), FixedClock(now())).await;
 
         assert!(result.is_err());
         assert!(engine.current_state().is_none());

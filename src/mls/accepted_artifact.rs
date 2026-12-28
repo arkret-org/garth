@@ -80,15 +80,6 @@ pub fn accepted_mls_transition(
     })
 }
 
-/// Pair a locally authored MLS Event with the `StreamCommit` its submission
-/// returned, which is the same accepted shape the scan path delivers.
-pub fn accepted_from_submission(
-    event: arkret_wire::Event,
-    commit: arkret_wire::StreamCommit,
-) -> Result<AcceptedMlsTransition, String> {
-    accepted_mls_transition(&CommittedEventFullView { commit, event })
-}
-
 fn event_payload<T: serde::de::DeserializeOwned>(event: &arkret_wire::Event) -> Result<T, String> {
     let payload = serde_json::Value::Object(event.payload.clone().into_iter().collect());
     serde_json::from_value(payload)
