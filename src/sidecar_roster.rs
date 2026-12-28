@@ -78,10 +78,14 @@ pub fn sidecar_repair_plan(
     if !removed.is_empty() {
         return Ok(SidecarRepairPlan::Remove(removed));
     }
-    // Missing leaves belong to the existing Add lane. A SelfUpdate must never
-    // turn an incomplete roster into apparent current authority.
+    // The inventory authorizes retention of an existing owner leaf. Only
+    // selected Agents need an Add here. An unselected sibling must never
+    // hold up a rotation of the current audience.
     if !owner_only
         && expected.iter().any(|(actor, endpoint, authorization)| {
+            if actor == &author && matches!(endpoint, MlsEndpointIdentity::HumanDevice { .. }) {
+                return false;
+            }
             !leaves.iter().any(|leaf| {
                 leaf.actor_id == *actor
                     && leaf.endpoint == *endpoint
