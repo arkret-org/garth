@@ -1548,7 +1548,7 @@ async fn assert_bounded_window_dependencies(
 // Transport-source fixture: original authorization coordinates are fixed
 // independently of the target. This exercises real bound HTTP decoding,
 // historical query, content IDs and Device Ed, not a PG admission/archive.
-fn native_self_genesis_fixture(
+pub(crate) fn native_self_genesis_fixture(
     controller_name: &str,
 ) -> (
     arkret_wire::Event,
@@ -3066,7 +3066,7 @@ async fn signed_pin_floor_changes_only_on_a_new_reader_bound_cut() {
         (cut(6, 4, vec![entry]), true),
         (cut(7, 4, vec![]), true),
     ];
-    let (client, server) = client(cases.iter().map(|(cut, _)| wire_snapshot(&cut)).collect());
+    let (client, server) = client(cases.iter().map(|(cut, _)| wire_snapshot(cut)).collect());
     let mut replica =
         OwnStationReplica::for_stream(initial.visible_stream_heads[0].stream_ref.clone());
     for (cut, accepted) in cases {
@@ -3332,7 +3332,7 @@ async fn signed_current_cuts_preserve_commit_coordinates_across_actual_installat
         (signed(vec![head_at(10, 9)]), false),
         (independent, true),
     ];
-    let (client, server) = client(cases.iter().map(|(cut, _)| wire_snapshot(&cut)).collect());
+    let (client, server) = client(cases.iter().map(|(cut, _)| wire_snapshot(cut)).collect());
     let mut replica =
         OwnStationReplica::for_stream(initial.visible_stream_heads[0].stream_ref.clone());
     let mut staging = crate::RealmReplica::new(initial.realm_id.clone());

@@ -75,7 +75,15 @@ pub enum DeliveryErrorClass {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(try_from = "u64")]
 pub struct DeliveryId(u64);
+
+impl TryFrom<u64> for DeliveryId {
+    type Error = crate::Error;
+    fn try_from(value: u64) -> Result<Self> {
+        Self::from_stored_u64(value)
+    }
+}
 
 impl DeliveryId {
     /// Reconstruct a durable inbox identity from local storage. The in-memory
@@ -171,7 +179,10 @@ where
         cursor: Option<OpaqueCursor>,
         payload: T,
     ) -> Result<DeliveryId> {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if state.pending.len() >= MAX_PENDING_DELIVERIES {
             return Err(crate::Error::Storage(
                 "durable inbox is at its pending-delivery limit".to_owned(),
@@ -205,7 +216,7 @@ where
         Ok(self
             .state
             .lock()
-            .unwrap()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .pending
             .values()
             .take(limit.clamp(1, MAX_PENDING_READ))
@@ -214,7 +225,13 @@ where
     }
 
     async fn ack(&self, id: DeliveryId) -> Result<bool> {
-        Ok(self.state.lock().unwrap().pending.remove(&id).is_some())
+        Ok(self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .pending
+            .remove(&id)
+            .is_some())
     }
 
     async fn retry(
@@ -225,7 +242,10 @@ where
         mut error: String,
     ) -> Result<bool> {
         error.truncate(error.floor_char_boundary(MAX_DELIVERY_ERROR_BYTES));
-        let mut state = self.state.lock().unwrap();
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some(delivery) = state.pending.get_mut(&id) else {
             return Ok(false);
         };
@@ -294,7 +314,10 @@ impl MemoryStore {
         scope: crate::StampScope,
         update: crate::StampFloorUpdate,
     ) -> Result<crate::StampFloor> {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let next = state
             .stamp_floors
             .get(&scope)
@@ -308,18 +331,30 @@ impl MemoryStore {
 
 impl CursorStore for MemoryStore {
     async fn load(&self, scope: CursorScope) -> Result<Option<OpaqueCursor>> {
-        Ok(self.state.lock().unwrap().cursors.get(&scope).cloned())
+        Ok(self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .cursors
+            .get(&scope)
+            .cloned())
     }
 
     async fn save(&self, scope: CursorScope, cursor: OpaqueCursor) -> Result<()> {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         state.account_checkpoints.remove(&scope);
         state.cursors.insert(scope, cursor);
         Ok(())
     }
 
     async fn clear(&self, scope: CursorScope) -> Result<()> {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         state.cursors.remove(&scope);
         state.account_checkpoints.remove(&scope);
         Ok(())
@@ -332,7 +367,7 @@ impl CursorStore for MemoryStore {
         Ok(self
             .state
             .lock()
-            .unwrap()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .account_checkpoints
             .get(&scope)
             .cloned())
@@ -343,7 +378,10 @@ impl CursorStore for MemoryStore {
         scope: CursorScope,
         checkpoint: AccountCursorCheckpoint,
     ) -> Result<()> {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         state
             .cursors
             .insert(scope.clone(), checkpoint.cursor.clone());
@@ -357,13 +395,16 @@ impl EventCacheStore for MemoryStore {
         Ok(self
             .state
             .lock()
-            .unwrap()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .committed_events
             .contains(&event_id))
     }
 
     async fn remember(&self, event_id: EventId) -> Result<()> {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         state.committed_events.remember(event_id);
         Ok(())
     }
@@ -371,7 +412,13 @@ impl EventCacheStore for MemoryStore {
 
 impl crate::MonotonicStampStore for MemoryStore {
     async fn load_floor(&self, scope: crate::StampScope) -> Result<Option<crate::StampFloor>> {
-        Ok(self.state.lock().unwrap().stamp_floors.get(&scope).copied())
+        Ok(self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .stamp_floors
+            .get(&scope)
+            .copied())
     }
 
     async fn advance_floor(

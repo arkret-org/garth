@@ -39,14 +39,14 @@ jobs:
         with:
           repository: ${{ github.repository_owner }}/arkret-rust-sdk
           path: arkret-org/arkret-rust-sdk
-          ref: ee06a07ed8a95a7ca7b2f3ddaed90ed1ba20a599
+          ref: main
           token: ${{ secrets.CI_REPO_TOKEN || github.token }}
       - name: Checkout arkret
         uses: actions/checkout@v6
         with:
           repository: ${{ github.repository_owner }}/arkret
           path: arkret-org/arkret
-          ref: 562c77e49b5e8f2c3f4d938a408ac1b64caa2d74
+          ref: main
           token: ${{ secrets.CI_REPO_TOKEN || github.token }}
       - uses: actions/setup-python@v6
         with:
@@ -56,7 +56,7 @@ jobs:
         with:
           workspaces: arkret-org/garth
       - name: Verify the library
-        run: cargo test --locked --features native
+        run: cargo test --locked --features native,public-mls-history
       - name: Package library source
         run: cargo package --locked --exclude-lockfile --no-verify
       - name: Package release

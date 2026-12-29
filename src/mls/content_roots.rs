@@ -20,11 +20,9 @@ pub use capture_history::AcceptedCaptureHistory;
 pub use service_recording::{
     open_disclosed_service_capture, open_disclosed_service_recording, open_service_recording,
 };
-pub mod capture_production;
-pub use capture_production::{
-    ProducedEncryptedRecording, ProducedEncryptedTranscript, decrypt_authorized_recording_with_dek,
-    decrypt_authorized_transcript_with_dek, encrypt_call_recording_segment,
-    encrypt_call_transcript_segment, recording_encryption_context, transcript_encryption_context,
+mod capture_playback;
+pub use capture_playback::{
+    decrypt_authorized_recording_with_dek, decrypt_authorized_transcript_with_dek,
 };
 pub mod sidecar_publication;
 

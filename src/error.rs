@@ -65,6 +65,8 @@ pub enum Error {
     /// never a transport status attributed to the issuer.
     #[error("erasure_receipt_proof_invalid: {0}")]
     ErasureReceiptProofInvalid(String),
+    #[error("Station CAS integrity failure: {0}")]
+    StationCasIntegrity(String),
     #[error("protocol error: {0}")]
     Protocol(String),
     /// Local context retirement leaves an in-flight write's outcome unknown.

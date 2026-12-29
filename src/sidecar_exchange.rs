@@ -307,7 +307,7 @@ pub fn rebuild(
                 return Err(invalid("private metadata must be encrypted"));
             };
             require(
-                event.payload.get("metadata").is_none(),
+                !event.payload.contains_key("metadata"),
                 "mixed private metadata",
             )?;
             let metadata: MessageMetadata =

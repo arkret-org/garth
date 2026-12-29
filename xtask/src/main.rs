@@ -53,7 +53,33 @@ fn main() -> Result<()> {
         if args.next().is_some() {
             return Err(usage.into());
         }
-        host::check(std::path::Path::new(&path))?;
+        let host_root = std::path::Path::new(&path);
+        let host_data = MetadataCommand::new()
+            .current_dir(host_root)
+            .no_deps()
+            .exec()?;
+        for package in host_data.workspace_packages() {
+            if package.dependencies.iter().any(|dep| {
+                dep.name == "garth"
+                    && dep.kind != DependencyKind::Development
+                    && dep
+                        .features
+                        .iter()
+                        .any(|feature| feature == "route-material-test-support")
+            }) || package
+                .features
+                .values()
+                .flatten()
+                .any(|feature| feature.ends_with("/route-material-test-support"))
+            {
+                return Err(format!(
+                    "{} exposes Garth test fixtures in a production dependency",
+                    package.name
+                )
+                .into());
+            }
+        }
+        host::check(host_root)?;
     }
     // Cargo resolves inherited, renamed and inactive target declarations.
     let data = MetadataCommand::new()

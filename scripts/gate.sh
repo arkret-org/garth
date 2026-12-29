@@ -17,11 +17,13 @@ cargo xtask check-layering
 echo "==> cargo +nightly fmt -- --check"
 cargo +nightly fmt -- --check
 
+cargo check --locked --lib --features native,public-mls-history
+
 echo "==> cargo check --workspace --all-features"
 cargo check --workspace --all-features
 
-echo "==> cargo clippy --workspace --all-features --all-targets -- -D warnings"
-cargo clippy --workspace --all-features --all-targets -- -D warnings
+echo "==> cargo clippy --locked --workspace --no-deps --all-features --all-targets -- -D warnings"
+cargo clippy --locked --workspace --no-deps --all-features --all-targets -- -D warnings
 
 echo "==> cargo test --workspace --all-features"
 cargo test --workspace --all-features
@@ -29,6 +31,7 @@ cargo test --workspace --all-features
 if [ "$quick" -eq 0 ]; then
     echo "==> cargo check --target wasm32-unknown-unknown --no-default-features --features wasm"
     cargo check --target wasm32-unknown-unknown --no-default-features --features wasm
+    sh scripts/test-wasm.sh
 fi
 
 echo "gate: PASS"

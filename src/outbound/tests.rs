@@ -196,6 +196,8 @@ fn accepted_queue_item_survives_late_failure_and_refuses_another_commit() {
 }
 
 enum Scripted {
+    #[cfg(feature = "native")]
+    Block(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>),
     LateFailure(MemoryOutboundQueueStore, u16),
     Accept,
     Reject,
@@ -279,6 +281,22 @@ impl AuthorityTransport for ScriptedTransport {
                         retry_after: None,
                     })
                 }
+            }
+            #[cfg(feature = "native")]
+            Scripted::Block(started, release) => {
+                started.notify_one();
+                release.notified().await;
+                Ok(AuthoritySubmitResponseBody::Accepted {
+                    status: AuthorityCommitStatus::Committed,
+                    commit: commit(
+                        7,
+                        &submission.event,
+                        StreamRef::Realm {
+                            realm_id: submission.event.realm_id().unwrap(),
+                        },
+                        1,
+                    ),
+                })
             }
             Scripted::Accept => Ok(AuthoritySubmitResponseBody::Accepted {
                 status: AuthorityCommitStatus::Committed,
@@ -932,7 +950,7 @@ fn only_an_exact_authority_rejection_releases_a_holder_key_for_reauthoring() {
 
 #[cfg(feature = "native")]
 #[tokio::test]
-async fn native_snapshot_normalizes_interrupted_forwarding_without_replacing_the_store() {
+async fn native_snapshot_preserves_claim_until_exclusive_restart() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("garth-state.json");
     let store = crate::FileStore::open(&path).unwrap();
@@ -951,10 +969,21 @@ async fn native_snapshot_normalizes_interrupted_forwarding_without_replacing_the
     let before = std::fs::read(&path).unwrap();
     let fresh = crate::FileStore::open(&path).unwrap();
     let snapshot = fresh.outbound_snapshot().await.unwrap();
-    assert_eq!(snapshot.items[0].status, SendQueueStatus::Queued);
+    assert_eq!(snapshot.items[0].status, SendQueueStatus::Forwarding);
     assert_eq!(snapshot.items[0].attempts, 1);
     assert_eq!(snapshot.items[0].submission, queued);
     assert_eq!(std::fs::read(&path).unwrap(), before);
+    fresh
+        .mutate_outbound(|queue| {
+            queue.recover_in_flight_after_restart();
+            Ok(())
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        store.outbound_snapshot().await.unwrap().items[0].status,
+        SendQueueStatus::Queued
+    );
 }
 
 #[cfg(feature = "native")]
@@ -1068,6 +1097,7 @@ async fn native_store_requeues_an_unknown_in_flight_outcome_after_restart() {
     store
         .mutate_outbound(|queue| {
             assert!(queue.claim_due(FixedClock.now()).is_some());
+            queue.items[0].transport_started = true;
             Ok(())
         })
         .await
@@ -1076,12 +1106,46 @@ async fn native_store_requeues_an_unknown_in_flight_outcome_after_restart() {
     drop(store);
 
     let reopened = OutboundEngine::new(crate::FileStore::open(&path).unwrap(), FixedClock);
+    reopened
+        .store()
+        .mutate_outbound(|queue| {
+            queue.recover_in_flight_after_restart();
+            Ok(())
+        })
+        .await
+        .unwrap();
     let snapshot = reopened.snapshot().await.unwrap();
+    assert!(
+        reopened
+            .cancel(snapshot.items[0].event_id().clone())
+            .await
+            .is_err()
+    );
     assert_eq!(snapshot.items[0].status, SendQueueStatus::Queued);
     assert_eq!(snapshot.items[0].attempts, 1);
     assert_eq!(
         arkret_canonical::canonical_json_bytes(snapshot.items[0].request()).unwrap(),
         expected
+    );
+    let authority = AuthorityClient::new(ScriptedTransport::new(Scripted::Accept));
+    assert_eq!(
+        reopened
+            .with_readback_on_uncertainty()
+            .submit_next(&authority, &Default::default(), verify_fixture)
+            .await
+            .unwrap(),
+        OutboundEngineOutcome::Idle
+    );
+    assert_eq!(authority.transport().calls.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        crate::FileStore::open(&path)
+            .unwrap()
+            .outbound_snapshot()
+            .await
+            .unwrap()
+            .items[0]
+            .status,
+        SendQueueStatus::AwaitingConfirmation
     );
 }
 
@@ -1156,4 +1220,75 @@ async fn the_queue_snapshot_round_trips_through_serialization() {
     let bytes = serde_json::to_vec(&snapshot).unwrap();
     let restored: SendQueueSnapshot = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(SendQueue::from_snapshot(restored).snapshot(), snapshot);
+}
+
+#[cfg(feature = "native")]
+#[tokio::test]
+async fn live_claims_are_not_cancellable_or_reclaimable_across_handles() {
+    async fn check<S: OutboundQueueStore>(store: S, peer: S, readback: bool) {
+        let mut engine = OutboundEngine::new(store, FixedClock);
+        let peer = OutboundEngine::new(peer, FixedClock);
+        if readback {
+            engine = engine.with_readback_on_uncertainty();
+        }
+        let queued = submission(3);
+        let id = queued.event_id.clone();
+        engine.enqueue(submission(2)).await.unwrap();
+        assert!(peer.cancel(submission(2).event_id).await.unwrap());
+        engine.enqueue(queued).await.unwrap();
+        let started = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let client = AuthorityClient::new(ScriptedTransport::new(Scripted::Block(
+            started.clone(),
+            release.clone(),
+        )));
+        let options = ClientRequestOptions::default();
+        let send = engine.submit_next(&client, &options, |request| async {
+            started.notify_one();
+            release.notified().await;
+            verify_fixture(request).await
+        });
+        let inspect = async {
+            for transmitted in [false, true] {
+                started.notified().await;
+                let item = peer.snapshot().await.unwrap().items.pop().unwrap();
+                assert_eq!(
+                    item.status,
+                    if transmitted && readback {
+                        SendQueueStatus::AwaitingConfirmation
+                    } else {
+                        SendQueueStatus::Forwarding
+                    }
+                );
+                assert_eq!(item.transport_started, transmitted);
+                assert!(peer.cancel(id.clone()).await.is_err());
+                assert_eq!(
+                    peer.submit_next(&client, &options, verify_fixture)
+                        .await
+                        .unwrap(),
+                    OutboundEngineOutcome::Idle
+                );
+                release.notify_one();
+            }
+        };
+        let (result, ()) = tokio::join!(send, inspect);
+        assert!(matches!(
+            result.unwrap(),
+            OutboundEngineOutcome::Committed { .. }
+        ));
+        assert!(!peer.cancel(id).await.unwrap());
+        assert_eq!(client.transport().calls.load(Ordering::SeqCst), 1);
+    }
+    for readback in [false, true] {
+        let memory = MemoryOutboundQueueStore::new();
+        check(memory.clone(), memory, readback).await;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("queue.json");
+        check(
+            crate::FileStore::open(&path).unwrap(),
+            crate::FileStore::open(&path).unwrap(),
+            readback,
+        )
+        .await;
+    }
 }

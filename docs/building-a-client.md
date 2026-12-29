@@ -67,9 +67,22 @@ from catch-up.
 `QueuedSubmission`; `submit_next` claims the oldest due item, marks it
 `Forwarding`, and records the authority outcome as `Committed` (with its
 `StreamCommit`) or `Rejected` (with its reason code). A retryable transport
-fault requeues the same frozen bytes behind a spec backoff delay; a protocol
-violation fails the item instead of looping. An item that is already in flight
-cannot be withdrawn, because its outcome is still authoritative.
+fault normally requeues the same frozen bytes after backoff. A protocol
+violation fails the item. Cancellation is limited to queued work that has
+never crossed the transport boundary.
+
+Implement `OutboundQueueStore::outbound_snapshot` as a read. Loading a
+`SendQueue` preserves live claims. Only the exclusive worker that has fenced
+previous writers may call `recover_in_flight_after_restart` inside
+`mutate_outbound`. Opening another handle does not establish ownership.
+Run asynchronous `FileStore` operations on Tokio and keep mutation callbacks
+short and synchronous. Do not reenter the same store from a callback.
+
+For revocable submissions use `with_readback_on_uncertainty`. Once transport
+starts, an absent response leaves the item in `AwaitingConfirmation`. Call
+`reconcile_existing` with the current own-Station client and the snapshot
+item. Aggregate confirmation requires every original in order from the same
+live session. Leave missing or withheld originals pending.
 
 ## 5. Persist minimal client state
 
@@ -110,7 +123,14 @@ Garth supplies the shared admission checks and checkpoint installation port;
 it does not maintain a second provider installation queue.
 
 `mls::checkpoint` owns the encrypted v1 local envelope without linking an MLS
-provider. The host obtains its checkpoint secret and restores the SDK provider.
+provider. Generate a high-entropy device secret in secure storage. Pass a
+host clock reading to `encrypt_state_at` for deterministic sealing and handle
+the result before publishing state. Keep decrypted bytes in their zeroizing
+wrapper. The envelope authenticates its scope, group, epoch and recording
+time. Verify the separately populated `admission_epoch` and
+`group_state_event_id` against trusted admission and commit evidence before
+using them for authorization.
+
 `mls::checkpoint_port::install_checkpoint` stages a scope-keyed install through
 `MlsCheckpointPort`, waits for its durability, then asks the staged guard to
 publish. The guard must release store borrows before awaiting, fence session

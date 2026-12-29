@@ -1,7 +1,7 @@
 //! Shared current-cut validation and committed Event decoding. The SDK owns
 //! registered values and reducers; hosts own their durable product indexes.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use arkret_wire::{CommittedEventView, StreamRef};
 
@@ -54,8 +54,8 @@ pub fn closed_current_value<T>(value: &serde_json::Value, family: &str) -> crate
 where
     T: serde::de::DeserializeOwned + serde::Serialize,
 {
-    let parsed: T = serde_json::from_value(value.clone())
-        .map_err(|error| protocol(format!("signed {family} row: {error}")))?;
+    let parsed: T =
+        T::deserialize(value).map_err(|error| protocol(format!("signed {family} row: {error}")))?;
     if serde_json::to_value(&parsed).map_err(protocol)? != *value {
         return Err(protocol(format!(
             "signed {family} row is not its closed value"
@@ -90,6 +90,27 @@ pub fn validate_floor_product_rows(
     let mut space_parents = BTreeMap::new();
     let mut positions = Vec::new();
     let mut selectors = BTreeSet::new();
+    let mut call_ids = HashSet::new();
+    let mut strand_ids = HashSet::new();
+    let mut space_ids = HashSet::new();
+    let mut redactions = HashSet::new();
+    for row in rows {
+        match current_selector(row) {
+            CurrentSelector::CallState { call_id } => {
+                call_ids.insert(call_id);
+            }
+            CurrentSelector::Strand { strand_id } => {
+                strand_ids.insert(strand_id);
+            }
+            CurrentSelector::Space { space_id } => {
+                space_ids.insert(space_id);
+            }
+            CurrentSelector::ObjectRedaction { target_ref } => {
+                redactions.insert(target_ref.as_str());
+            }
+            _ => {}
+        }
+    }
     for row in rows {
         let arkret_wire::CurrentState::Value {
             selector,
@@ -211,13 +232,18 @@ pub fn validate_floor_product_rows(
                 }
             }
             CurrentSelector::Pin { pin_scope } => {
-                if !pin_home_visible(pin_scope, realm_id, rows) {
+                let visible = match pin_scope {
+                    arkret_wire::PinScope::Realm { id } => id == realm_id,
+                    arkret_wire::PinScope::Strand { id } => strand_ids.contains(id),
+                    arkret_wire::PinScope::Space { id } => space_ids.contains(id),
+                };
+                if !visible {
                     return Err(protocol("signed Pin home is outside the disclosed Realm"));
                 }
                 checked_pin_value(value, &realm_stream, revision)?;
             }
             CurrentSelector::MessageReactions { .. } => {
-                validate_reaction_current(row, rows, signed_head, None)?;
+                validate_reaction_current(row, &redactions, signed_head, None)?;
             }
             CurrentSelector::ObjectRedaction { target_ref } => {
                 // Message termination and Event field cropping are independent
@@ -483,13 +509,7 @@ pub fn validate_floor_product_rows(
             CurrentSelector::CallFocus { call_id }
             | CurrentSelector::CallRoster { call_id }
             | CurrentSelector::CallModeration { call_id } => {
-                if !rows.iter().any(|row| {
-                    matches!(row,
-                        arkret_wire::CurrentState::Value {
-                            selector: CurrentSelector::CallState {call_id: found}, ..
-                        } if found == call_id
-                    )
-                }) {
+                if !call_ids.contains(call_id) {
                     return Err(protocol(
                         "signed Call axis has no lifecycle in its exact scope",
                     ));
@@ -614,7 +634,7 @@ pub fn committed_views_to_client_events(
     let mut batch = Vec::with_capacity(committed_events.len());
     for item in committed_events {
         let delta = CommittedDelta::from_committed_event_view(stream_ref, item)?;
-        batch.push(ClientEvent::Committed(delta));
+        batch.push(ClientEvent::Committed(Box::new(delta)));
     }
     Ok(batch)
 }
@@ -651,7 +671,7 @@ pub(crate) fn pin_home_visible(
 
 fn validate_reaction_current(
     row: &arkret_wire::CurrentState,
-    rows: &[arkret_wire::CurrentState],
+    redactions: &HashSet<&str>,
     head: &arkret_wire::CommitStreamHead,
     previous: Option<&arkret_wire::CurrentState>,
 ) -> crate::Result<()> {
@@ -699,11 +719,7 @@ fn validate_reaction_current(
     // The governor gates visibility at issuance. A state page never carries
     // the message body. Rendering still requires a locally readable target.
     arkret_wire::MessageId::new(target_ref).map_err(protocol)?;
-    if rows.iter().any(|entry| {
-        matches!(entry, CurrentState::Value {
-        selector: CurrentSelector::ObjectRedaction { target_ref: redacted }, ..
-    } if redacted == target_ref)
-    }) {
+    if redactions.contains(target_ref.as_str()) {
         return Err(protocol("reaction current target is redacted"));
     }
     Ok(())
@@ -716,29 +732,41 @@ pub(crate) fn validate_reaction_current_continuity(
     previous: Option<&arkret_wire::RealmStateSnapshot>,
 ) -> crate::Result<()> {
     use arkret_wire::{CurrentSelector, CurrentState};
-    let realm_stream = Some(&snapshot.realm_id).map(|realm_id| StreamRef::Realm {
-        realm_id: realm_id.clone(),
-    });
-    for row in &snapshot.current_state_entries {
-        let CurrentState::Value { selector, .. } = row;
-        if !matches!(selector, CurrentSelector::MessageReactions { .. }) {
-            continue;
+    let stream = StreamRef::Realm {
+        realm_id: snapshot.realm_id.clone(),
+    };
+    let head = snapshot
+        .visible_stream_heads
+        .iter()
+        .find(|head| head.stream_ref == stream);
+    let mut old_rows = HashMap::new();
+    for row in previous
+        .into_iter()
+        .flat_map(|cut| &cut.current_state_entries)
+    {
+        if let CurrentSelector::MessageReactions { target_ref } = current_selector(row) {
+            old_rows.entry(target_ref).or_insert(row);
         }
-        let head = realm_stream
-            .as_ref()
-            .and_then(|stream| {
-                snapshot
-                    .visible_stream_heads
-                    .iter()
-                    .find(|head| &head.stream_ref == stream)
-            })
-            .ok_or_else(|| protocol("reaction current has no disclosed head"))?;
-        let old = previous.and_then(|old| {
-            old.current_state_entries
-                .iter()
-                .find(|row| current_selector(row) == selector)
-        });
-        validate_reaction_current(row, &snapshot.current_state_entries, head, old)?;
+    }
+    let redactions = snapshot
+        .current_state_entries
+        .iter()
+        .filter_map(|row| match current_selector(row) {
+            CurrentSelector::ObjectRedaction { target_ref } => Some(target_ref.as_str()),
+            _ => None,
+        })
+        .collect();
+    for row in &snapshot.current_state_entries {
+        let CurrentState::Value {
+            selector: CurrentSelector::MessageReactions { target_ref },
+            ..
+        } = row
+        else {
+            continue;
+        };
+        let head = head.ok_or_else(|| protocol("reaction current has no disclosed head"))?;
+        let old = old_rows.get(target_ref).copied();
+        validate_reaction_current(row, &redactions, head, old)?;
     }
     // Missing rows can reflect a changed disclosure cut. Retained rows
     // above must still pass the full monotonicity check.
@@ -757,32 +785,7 @@ pub fn validate_current_product(
         .iter()
         .find(|head| head.stream_ref == stream)
         .ok_or_else(|| protocol("own Station snapshot omits Realm coverage"))?;
-    for row in &snapshot.current_state_entries {
-        let arkret_wire::CurrentState::Value {
-            selector, value, ..
-        } = row;
-        if matches!(
-            selector,
-            arkret_wire::CurrentSelector::MessageReactions { .. }
-        ) {
-            validate_reaction_current(row, &snapshot.current_state_entries, head, None)?;
-        }
-        if let arkret_wire::CurrentSelector::CapabilityGrant { grant_id } = selector {
-            let grant: arkret_models_kernel::governance::grant_constraint::CapabilityGrant =
-                closed_current_value(value, "capability_grant")?;
-            grant.validate_authority_shape().map_err(protocol)?;
-            if &grant.id != grant_id || grant.realm_id.as_ref() != Some(realm) {
-                return Err(protocol(
-                    "grant current does not bind its selector and Realm",
-                ));
-            }
-        }
-        if let arkret_wire::CurrentSelector::RealmSettings = selector {
-            let _: arkret_models_collaboration::events_payloads::RealmSettings =
-                closed_current_value(value, "realm_settings")?;
-        }
-    }
-    let rows = snapshot.current_state_entries.clone();
+    let rows = &snapshot.current_state_entries;
     let (object, revision) = rows
         .iter()
         .find_map(|row| match row {
@@ -819,7 +822,7 @@ pub fn validate_current_product(
         realm,
         head,
         snapshot.retention_and_history_floor.history_access,
-        &rows,
+        rows,
         revision,
         object,
         &actor,

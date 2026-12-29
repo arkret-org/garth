@@ -1049,17 +1049,27 @@ async fn concurrent_refresh_is_single_flight() {
             crate::session::test_timeout(std::time::Duration::from_secs(15), started.notified())
                 .await
                 .expect("the valid refresh request reaches transport");
-            // ...then race a second refresh: it must NOT fire a transport call and
-            // returns the still-valid current handle instead.
-            let loser = engine
-                .refresh_once(refresh_options(), FixedClock(now()))
-                .await
-                .unwrap();
-            assert_eq!(loser.access_token, active_state().session_grant.as_str());
+            let follower = engine.refresh_after_unauthorized(refresh_options(), FixedClock(now()));
+            let expired = engine.refresh_after_unauthorized(
+                refresh_options(),
+                FixedClock(active_state().expires_at),
+            );
+            tokio::pin!(follower, expired);
+            assert!(
+                std::future::poll_fn(|cx| std::task::Poll::Ready(follower.as_mut().poll(cx)))
+                    .await
+                    .is_pending()
+            );
+            assert!(
+                std::future::poll_fn(|cx| std::task::Poll::Ready(expired.as_mut().poll(cx)))
+                    .await
+                    .is_pending()
+            );
             assert_eq!(*refresh_calls.lock().unwrap(), 1);
-
             release.notify_one();
             let winner = winner.await.unwrap().unwrap();
+            assert_eq!(follower.await.unwrap(), winner);
+            assert_eq!(expired.await.unwrap(), winner);
             assert_eq!(
                 winner.access_token,
                 opaque_secret(
@@ -1152,8 +1162,16 @@ async fn cancelled_refresh_releases_single_flight_without_replacing_state() {
             crate::session::test_timeout(std::time::Duration::from_secs(15), started.notified())
                 .await
                 .expect("the valid refresh request reaches transport");
+            let waiting = engine.refresh_after_unauthorized(refresh_options(), FixedClock(now()));
+            tokio::pin!(waiting);
+            assert!(
+                std::future::poll_fn(|cx| std::task::Poll::Ready(waiting.as_mut().poll(cx)))
+                    .await
+                    .is_pending()
+            );
             cancelled.abort();
             assert!(cancelled.await.unwrap_err().is_cancelled());
+            assert!(matches!(waiting.await, Err(Error::Http(_))));
             assert_eq!(
                 engine.current_state().unwrap().session_grant,
                 active_state().session_grant

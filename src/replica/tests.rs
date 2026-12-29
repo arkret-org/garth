@@ -889,7 +889,7 @@ fn verified_scan_rejects_bad_late_commit_atomically_then_accepts_signed_page() {
         },
     );
     arkret_models_kernel::authority_commit::AuthorityRealmAuthorityHandoffRequestBody {
-        private_state: private_state.into(),
+        private_state,
         handoff: handoff.clone(),
         final_stream_heads: handoff_snapshot.visible_stream_heads.clone(),
         snapshot: handoff_snapshot.manifest().unwrap(),

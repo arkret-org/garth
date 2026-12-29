@@ -9,6 +9,7 @@ use chacha20poly1305::{ChaCha20Poly1305, KeyInit, Nonce};
 use hkdf::Hkdf;
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
+use zeroize::Zeroizing;
 
 // The local v1 envelope stores RFC 3339 at the original precision. It is
 // persisted across upgrades and is independent of the wire timestamp codec.
@@ -36,7 +37,7 @@ mod checkpoint_time {
 pub const MLS_ENVELOPE_MAGIC: &[u8] = b"garth-mls-checkpoint-v1";
 
 /// AEAD envelope version. `1` = ChaCha20-Poly1305 AEAD with
-/// `(magic, salt, epoch, recorded_at)` bound into the AAD.
+/// immutable envelope coordinates and full recording time bound into the AAD.
 pub const AEAD_VERSION_CHACHA20_POLY1305: u8 = 1;
 
 /// Typed envelope wrapping an encrypted MLS group state record, persisted for
@@ -94,6 +95,10 @@ pub struct MlsLocalCheckpointEnvelope {
 /// Errors produced while encrypting, decrypting or verifying an envelope.
 #[derive(Debug, thiserror::Error)]
 pub enum EnvelopeError {
+    #[error("checkpoint randomness unavailable")]
+    Randomness,
+    #[error("checkpoint encryption failed")]
+    Encryption,
     /// Device checkpoint secret did not match the one used at encryption time,
     /// or the envelope was tampered with. The two cases are indistinguishable
     /// by design (an AEAD tag failure could be either).
@@ -116,10 +121,10 @@ pub enum EnvelopeError {
 }
 
 /// Encrypt a serialized MLS group state record under a device checkpoint
-/// secret. `scope_key` is metadata only (not encrypted); `state_bytes` is the
-/// SDK-serialized `MlsGroupStateRecord` JSON. `salt` SHOULD be a 16-byte random
-/// value; the helper accepts any length so tests can pin a deterministic salt.
-#[allow(clippy::expect_used)]
+/// secret. Supply a high-entropy, securely stored random value, never a user
+/// password. HKDF expands key material without password hardening. `scope_key` is metadata only
+/// (not encrypted); `state_bytes` is the SDK-serialized `MlsGroupStateRecord` JSON. `salt` SHOULD
+/// be a 16-byte random value; the helper accepts any length so tests can pin a deterministic salt.
 pub fn encrypt_state(
     scope_key: &str,
     group_id: &str,
@@ -127,14 +132,34 @@ pub fn encrypt_state(
     state_bytes: &[u8],
     checkpoint_secret: &str,
     salt: &[u8],
-) -> MlsLocalCheckpointEnvelope {
-    let recorded_at = arkret_canonical::Timestamp::now();
-    let key = derive_key(checkpoint_secret, salt);
+) -> Result<MlsLocalCheckpointEnvelope, EnvelopeError> {
+    encrypt_state_at(
+        scope_key,
+        group_id,
+        epoch,
+        state_bytes,
+        checkpoint_secret,
+        salt,
+        Timestamp::now(),
+    )
+}
+
+/// Seal at a host-supplied clock reading, retaining its full precision.
+pub fn encrypt_state_at(
+    scope_key: &str,
+    group_id: &str,
+    epoch: u64,
+    state_bytes: &[u8],
+    checkpoint_secret: &str,
+    salt: &[u8],
+    recorded_at: Timestamp,
+) -> Result<MlsLocalCheckpointEnvelope, EnvelopeError> {
+    let key = derive_key(checkpoint_secret, salt)?;
     let mut nonce_bytes = [0_u8; 12];
-    getrandom::fill(&mut nonce_bytes).expect("operating system RNG must be available");
+    getrandom::fill(&mut nonce_bytes).map_err(|_| EnvelopeError::Randomness)?;
     let nonce = Nonce::from(nonce_bytes);
-    let aad = build_aead_aad(salt, epoch, recorded_at);
-    let cipher = ChaCha20Poly1305::new((&key).into());
+    let aad = build_aead_aad(scope_key, group_id, salt, epoch, recorded_at);
+    let cipher = ChaCha20Poly1305::new((&*key).into());
     let ciphertext = cipher
         .encrypt(
             &nonce,
@@ -143,10 +168,8 @@ pub fn encrypt_state(
                 aad: &aad,
             },
         )
-        // ChaCha20-Poly1305 encryption only fails when the plaintext exceeds
-        // the 256 GiB AEAD limit, which an MLS group state record cannot reach.
-        .expect("chacha20-poly1305 encrypt should not fail for in-memory MLS state");
-    MlsLocalCheckpointEnvelope {
+        .map_err(|_| EnvelopeError::Encryption)?;
+    Ok(MlsLocalCheckpointEnvelope {
         scope_key: scope_key.to_owned(),
         group_id: group_id.to_owned(),
         epoch,
@@ -163,7 +186,7 @@ pub fn encrypt_state(
         epoch_started_at: recorded_at,
         app_messages_observed: 0,
         aead_version: AEAD_VERSION_CHACHA20_POLY1305,
-    }
+    })
 }
 
 /// Decrypt the envelope and return the inner state bytes (the SDK's
@@ -171,7 +194,7 @@ pub fn encrypt_state(
 pub fn decrypt_envelope(
     envelope: &MlsLocalCheckpointEnvelope,
     checkpoint_secret: &str,
-) -> Result<Vec<u8>, EnvelopeError> {
+) -> Result<Zeroizing<Vec<u8>>, EnvelopeError> {
     match envelope.aead_version {
         AEAD_VERSION_CHACHA20_POLY1305 => decrypt_envelope_aead_v1(envelope, checkpoint_secret),
         other => Err(EnvelopeError::Malformed(format!(
@@ -180,27 +203,27 @@ pub fn decrypt_envelope(
     }
 }
 
-#[allow(clippy::expect_used)]
 fn decrypt_envelope_aead_v1(
     envelope: &MlsLocalCheckpointEnvelope,
     checkpoint_secret: &str,
-) -> Result<Vec<u8>, EnvelopeError> {
+) -> Result<Zeroizing<Vec<u8>>, EnvelopeError> {
     let salt = hex_decode(&envelope.salt_hex)
         .ok_or_else(|| EnvelopeError::Malformed("salt is not hex".to_owned()))?;
     let ciphertext = hex_decode(&envelope.ciphertext_hex)
         .ok_or_else(|| EnvelopeError::Malformed("ciphertext is not hex".to_owned()))?;
     let nonce_bytes = hex_decode(&envelope.nonce_hex)
         .ok_or_else(|| EnvelopeError::Malformed("nonce is not hex".to_owned()))?;
-    if nonce_bytes.len() != 12 {
-        return Err(EnvelopeError::Malformed(format!(
-            "nonce length {} (expected 12 for ChaCha20-Poly1305)",
-            nonce_bytes.len()
-        )));
-    }
-    let key = derive_key(checkpoint_secret, &salt);
-    let aad = build_aead_aad(&salt, envelope.epoch, envelope.recorded_at);
-    let cipher = ChaCha20Poly1305::new((&key).into());
-    let nonce = Nonce::try_from(nonce_bytes.as_slice()).expect("nonce length was validated");
+    let nonce = Nonce::try_from(nonce_bytes.as_slice())
+        .map_err(|_| EnvelopeError::Malformed("expected 12-byte nonce".into()))?;
+    let key = derive_key(checkpoint_secret, &salt)?;
+    let aad = build_aead_aad(
+        &envelope.scope_key,
+        &envelope.group_id,
+        &salt,
+        envelope.epoch,
+        envelope.recorded_at,
+    );
+    let cipher = ChaCha20Poly1305::new((&*key).into());
     cipher
         .decrypt(
             &nonce,
@@ -211,18 +234,30 @@ fn decrypt_envelope_aead_v1(
         )
         // An AEAD failure is the typed SecretMismatch signal; "wrong key" and
         // "tampered envelope" are deliberately not distinguished.
+        .map(Zeroizing::new)
         .map_err(|_| EnvelopeError::SecretMismatch)
 }
 
 /// Build the AEAD additional-data bytes binding the envelope's plaintext
 /// metadata. Any caller-side mutation of one of these fields invalidates the
 /// AEAD tag.
-fn build_aead_aad(salt: &[u8], epoch: u64, recorded_at: Timestamp) -> Vec<u8> {
-    let mut out = Vec::with_capacity(MLS_ENVELOPE_MAGIC.len() + salt.len() + 8 + 8);
-    out.extend_from_slice(MLS_ENVELOPE_MAGIC);
-    out.extend_from_slice(salt);
+fn build_aead_aad(
+    scope: &str,
+    group: &str,
+    salt: &[u8],
+    epoch: u64,
+    recorded_at: Timestamp,
+) -> Vec<u8> {
+    // Admission and the accepted Event reference are installed by the host
+    // after acceptance. Only values fixed at sealing time belong here.
+    let mut out = MLS_ENVELOPE_MAGIC.to_vec();
+    out.push(AEAD_VERSION_CHACHA20_POLY1305);
+    for field in [scope.as_bytes(), group.as_bytes(), salt] {
+        out.extend_from_slice(&(field.len() as u64).to_be_bytes());
+        out.extend_from_slice(field);
+    }
     out.extend_from_slice(&epoch.to_be_bytes());
-    out.extend_from_slice(&recorded_at.as_second().to_be_bytes());
+    out.extend_from_slice(&recorded_at.as_nanosecond().to_be_bytes());
     out
 }
 
@@ -234,7 +269,7 @@ pub fn decrypt_with_epoch_check(
     envelope: &MlsLocalCheckpointEnvelope,
     checkpoint_secret: &str,
     current_epoch_floor: u64,
-) -> Result<Vec<u8>, EnvelopeError> {
+) -> Result<Zeroizing<Vec<u8>>, EnvelopeError> {
     let bytes = decrypt_envelope(envelope, checkpoint_secret)?;
     if envelope.epoch < current_epoch_floor {
         return Err(EnvelopeError::OutdatedCheckpoint {
@@ -280,13 +315,12 @@ impl MlsLocalCheckpointEnvelope {
     }
 }
 
-#[allow(clippy::expect_used)]
-fn derive_key(checkpoint_secret: &str, salt: &[u8]) -> [u8; 32] {
+fn derive_key(checkpoint_secret: &str, salt: &[u8]) -> Result<Zeroizing<[u8; 32]>, EnvelopeError> {
     let hkdf = Hkdf::<Sha256>::new(Some(salt), checkpoint_secret.as_bytes());
-    let mut out = [0_u8; 32];
-    hkdf.expand(MLS_ENVELOPE_MAGIC, &mut out)
-        .expect("HKDF output length is fixed at 32 bytes");
-    out
+    let mut out = Zeroizing::new([0_u8; 32]);
+    hkdf.expand(MLS_ENVELOPE_MAGIC, &mut *out)
+        .map_err(|_| EnvelopeError::Encryption)?;
+    Ok(out)
 }
 
 fn hex_encode(bytes: &[u8]) -> String {
@@ -310,24 +344,40 @@ mod tests {
     #[test]
     fn persist_restore_round_trip_recovers_state_bytes() {
         let bytes = b"opaque provider state".to_vec();
-        let envelope = encrypt_state(REALM, "aabbccdd", 7, &bytes, "correct horse", &fixed_salt());
+        let envelope =
+            encrypt_state(REALM, "aabbccdd", 7, &bytes, "correct horse", &fixed_salt()).unwrap();
         assert_eq!(envelope.scope_key, REALM);
         assert_eq!(envelope.group_id, "aabbccdd");
         assert_eq!(envelope.epoch, 7);
         assert_ne!(envelope.ciphertext_hex, hex_encode(&bytes));
         assert_eq!(
-            decrypt_envelope(&envelope, "correct horse").expect("happy-path decrypt"),
+            decrypt_envelope(&envelope, "correct horse")
+                .expect("happy-path decrypt")
+                .as_slice(),
             bytes
         );
     }
 
     #[test]
     fn a_wrong_secret_or_a_rewritten_epoch_fails_the_aead() {
-        let envelope = encrypt_state(REALM, "aabbccdd", 7, b"state", "secret", &fixed_salt());
+        let envelope =
+            encrypt_state(REALM, "aabbccdd", 7, b"state", "secret", &fixed_salt()).unwrap();
         assert!(matches!(
             decrypt_envelope(&envelope, "other secret"),
             Err(EnvelopeError::SecretMismatch)
         ));
+        let mut scope = envelope.clone();
+        scope.scope_key.push('x');
+        let mut group = envelope.clone();
+        group.group_id.push('x');
+        let mut time = envelope.clone();
+        time.recorded_at += jiff::SignedDuration::from_nanos(1);
+        for altered in [scope, group, time] {
+            assert!(matches!(
+                decrypt_envelope(&altered, "secret"),
+                Err(EnvelopeError::SecretMismatch)
+            ));
+        }
         let mut tampered = envelope.clone();
         tampered.epoch = 9;
         assert!(matches!(
@@ -338,7 +388,8 @@ mod tests {
 
     #[test]
     fn an_envelope_below_the_epoch_floor_is_refused() {
-        let envelope = encrypt_state(REALM, "aabbccdd", 3, b"state", "secret", &fixed_salt());
+        let envelope =
+            encrypt_state(REALM, "aabbccdd", 3, b"state", "secret", &fixed_salt()).unwrap();
         assert!(matches!(
             decrypt_with_epoch_check(&envelope, "secret", 4),
             Err(EnvelopeError::OutdatedCheckpoint {
@@ -351,11 +402,13 @@ mod tests {
 
     #[test]
     fn an_epoch_preserving_recheckpoint_keeps_the_epoch_clock() {
-        let first = encrypt_state(REALM, "aabbccdd", 5, b"one", "secret", &fixed_salt());
+        let first = encrypt_state(REALM, "aabbccdd", 5, b"one", "secret", &fixed_salt()).unwrap();
         let second = encrypt_state(REALM, "aabbccdd", 5, b"two", "secret", &fixed_salt())
+            .unwrap()
             .carry_epoch_started_at(&first);
         assert_eq!(second.epoch_started_at, first.epoch_started_at);
         let advanced = encrypt_state(REALM, "aabbccdd", 6, b"three", "secret", &fixed_salt())
+            .unwrap()
             .carry_epoch_started_at(&first);
         assert!(advanced.epoch_started_at >= first.epoch_started_at);
         assert_eq!(advanced.app_messages_observed, 0);

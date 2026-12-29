@@ -409,7 +409,7 @@ impl OwnStationReplica {
         Ok(OwnStationScanPage {
             verified_signers,
             response: PageSource::Account {
-                client: client.clone(),
+                client: Box::new(client.clone()),
                 session,
                 rows,
             },

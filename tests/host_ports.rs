@@ -107,7 +107,9 @@ fn poll<F: Future>(future: Pin<&mut F>) -> Poll<F::Output> {
 fn v1_checkpoint_bytes_and_error_categories_are_portable() {
     let envelope = checkpoint();
     assert_eq!(
-        decrypt_with_epoch_check(&envelope, "portable-checkpoint-fixture", 7).unwrap(),
+        decrypt_with_epoch_check(&envelope, "portable-checkpoint-fixture", 7)
+            .unwrap()
+            .as_slice(),
         b"opaque RFC 9420 provider checkpoint"
     );
     assert!(matches!(
@@ -264,4 +266,51 @@ fn mismatched_checkpoint_scope_never_reaches_the_host() {
     let mut future = Box::pin(install_checkpoint(Port(host.clone()), request));
     assert!(matches!(poll(future.as_mut()), Poll::Ready(Err(_))));
     assert!(host.lock().unwrap().calls.is_empty());
+}
+
+#[cfg(all(feature = "native", not(target_arch = "wasm32")))]
+#[tokio::test]
+async fn account_projection_and_checkpoint_are_one_replay_safe_commit() {
+    use garth::{
+        AccountCursorCheckpoint, ClientEvent, CursorScope, CursorStore, DurableInboxStore,
+        FileStore,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("account.json");
+    let scope = CursorScope::Account {
+        service_id: None,
+        actor_id: arkret_wire::ActorId::account(arkret_wire::AccountId::new(
+            "ak:did_core:web:alice.example".parse().unwrap(),
+            "ak:did_core:web:station.example".parse().unwrap(),
+        )),
+        device_id: "ak:device:01964139-0000-7000-8000-000000000001"
+            .parse()
+            .unwrap(),
+    };
+    let checkpoint = AccountCursorCheckpoint {
+        cursor: "ak:cursor:bmV4dA".into(),
+        station_cas: Default::default(),
+    };
+    for _ in 0..2 {
+        let store = FileStore::open(&path).unwrap();
+        store
+            .commit_account_batch(
+                scope.clone(),
+                checkpoint.clone(),
+                vec![ClientEvent::AccountUpdates(Default::default())],
+            )
+            .unwrap();
+        let reopened = FileStore::open(&path).unwrap();
+        assert_eq!(
+            reopened
+                .load_account_checkpoint(scope.clone())
+                .await
+                .unwrap()
+                .as_ref(),
+            Some(&checkpoint)
+        );
+        let pending = reopened.pending(2).await.unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].cursor.as_ref(), Some(&checkpoint.cursor));
+    }
 }

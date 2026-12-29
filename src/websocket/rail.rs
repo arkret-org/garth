@@ -152,8 +152,12 @@ pub const fn should_accept_generation(expected_generation: u64, current_generati
 /// Normalizes an optional physical close frame code into a registered close code.
 #[must_use]
 pub fn classify_inbound_close(code: Option<u16>) -> WebSocketCloseCode {
-    code.and_then(WebSocketCloseCode::from_u16)
-        .unwrap_or(WebSocketCloseCode::Normal)
+    match code {
+        None => WebSocketCloseCode::Normal,
+        Some(value) => {
+            WebSocketCloseCode::from_u16(value).unwrap_or(WebSocketCloseCode::ProtocolError)
+        }
+    }
 }
 
 #[cfg(test)]
@@ -321,7 +325,7 @@ mod tests {
         );
         assert_eq!(
             classify_inbound_close(Some(4999)),
-            WebSocketCloseCode::Normal
+            WebSocketCloseCode::ProtocolError
         );
     }
 }

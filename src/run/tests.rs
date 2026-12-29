@@ -1249,3 +1249,36 @@ async fn expired_agent_authorization_stops_before_any_provider_recovery() {
         },
     }));
 }
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
+async fn advancing_pages_skip_the_idle_beat_but_duplicates_do_not_spin() {
+    #[derive(Clone)]
+    struct CountSleeps(Arc<AtomicUsize>);
+    impl Executor for CountSleeps {
+        async fn sleep(&self, _: Duration) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+    let calls = Arc::new(AtomicUsize::new(0));
+    let runner = AccountRunner::new(CountSleeps(calls.clone()), MemoryStore::new());
+    let provider = Provider::new(
+        runner.control(),
+        vec![
+            batch("ak:cursor:bmV4dA"),
+            batch("ak:cursor:cGFnZQ"),
+            batch("ak:cursor:cGFnZQ"),
+            batch("ak:cursor:ZG9uZQ"),
+        ],
+    );
+    runner
+        .run(
+            &provider,
+            &Projector::default(),
+            scope(),
+            RunOptions::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+}

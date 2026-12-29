@@ -22,13 +22,6 @@ fn active_reaction_metadata_needs_no_old_add_original_and_cannot_roll_back() {
         commit_id: revision.commit_id.clone(),
         stream_position: 10,
     };
-    let target_row = CurrentState::Value {
-        selector: CurrentSelector::MessageRevision {
-            message_id: target.clone(),
-        },
-        revision: revision.clone(),
-        value: json!({}),
-    };
     let active = CurrentState::Value {
         selector: CurrentSelector::MessageReactions {
             target_ref: target.to_string(),
@@ -39,8 +32,11 @@ fn active_reaction_metadata_needs_no_old_add_original_and_cannot_roll_back() {
             "commit_id":StreamCommitId::from_digest([2;32]),"stream_ref":stream,"stream_position":2
         }}]}),
     };
+    assert!(validate_reaction_current(&active, &HashSet::new(), &head, None).is_ok());
+    let target_text = target.to_string();
     assert!(
-        validate_reaction_current(&active, std::slice::from_ref(&target_row), &head, None).is_ok()
+        validate_reaction_current(&active, &HashSet::from([target_text.as_str()]), &head, None)
+            .is_err()
     );
     let mut empty = active.clone();
     let CurrentState::Value {
@@ -54,24 +50,8 @@ fn active_reaction_metadata_needs_no_old_add_original_and_cannot_roll_back() {
         commit_id: revision.commit_id.clone(),
         stream_position: 11,
     };
-    assert!(
-        validate_reaction_current(
-            &empty,
-            std::slice::from_ref(&target_row),
-            &head,
-            Some(&active)
-        )
-        .is_ok()
-    );
-    assert!(
-        validate_reaction_current(
-            &active,
-            std::slice::from_ref(&target_row),
-            &head,
-            Some(&empty)
-        )
-        .is_err()
-    );
+    assert!(validate_reaction_current(&empty, &HashSet::new(), &head, Some(&active)).is_ok());
+    assert!(validate_reaction_current(&active, &HashSet::new(), &head, Some(&empty)).is_err());
     let mut changed = empty.clone();
     let CurrentState::Value { value, .. } = &mut changed;
     let CurrentState::Value {
@@ -79,27 +59,7 @@ fn active_reaction_metadata_needs_no_old_add_original_and_cannot_roll_back() {
         ..
     } = &active;
     *value = active_value.clone();
-    assert!(
-        validate_reaction_current(
-            &changed,
-            std::slice::from_ref(&target_row),
-            &head,
-            Some(&empty)
-        )
-        .is_err()
-    );
-    assert!(validate_reaction_current(&active, &[], &head, None).is_ok());
-    let redaction = CurrentState::Value {
-        selector: CurrentSelector::ObjectRedaction {
-            target_ref: target.to_string(),
-        },
-        revision: CurrentRevision {
-            commit_id: head.commit_id.clone(),
-            stream_position: 11,
-        },
-        value: json!({}),
-    };
-    assert!(validate_reaction_current(&active, &[target_row, redaction], &head, None).is_err());
+    assert!(validate_reaction_current(&changed, &HashSet::new(), &head, Some(&empty)).is_err());
 }
 
 struct FloorProductFixture {

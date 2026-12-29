@@ -413,18 +413,20 @@ async fn sensitive_refresh_never_uses_an_unconfirmed_in_flight_predecessor() {
                 assert!(provider.refresh_for_sensitive_action().await.is_err());
                 assert_eq!(*provider.factory.calls.lock().unwrap(), builds);
                 assert_eq!(transport.requests.lock().unwrap().len(), 1);
-                // Ordinary traffic remains live while the stronger operation fails closed.
-                assert_eq!(provider.provide().await.unwrap(), state_secret(1));
-                // An in-flight 401 recovery must not turn the same pending request
-                // into proof that an issuer has already approved a sensitive call.
-                assert!(provider.refresh_after_unauthorized().await.unwrap());
+                let follower = provider.refresh_after_unauthorized();
+                tokio::pin!(follower);
+                assert!(
+                    std::future::poll_fn(|cx| std::task::Poll::Ready(follower.as_mut().poll(cx)))
+                        .await
+                        .is_pending()
+                );
                 assert!(provider.refresh_for_sensitive_action().await.is_err());
-
                 transport.release.notify_one();
                 let result = crate::session::test_timeout(std::time::Duration::from_secs(5), first)
                     .await
                     .unwrap()
                     .unwrap();
+                assert_eq!(follower.await.is_err(), rejected);
                 let durable = provider.state_store.load().await.unwrap().unwrap();
                 if rejected {
                     assert!(result.is_err());

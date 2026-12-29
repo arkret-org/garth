@@ -97,16 +97,48 @@ fn sign_slots(
     slots: impl Iterator<Item = arkret_wire::Event>,
     stream: arkret_wire::StreamRef,
 ) -> Vec<StreamCommit> {
+    let commits = sign_chain(method, seed, slots, stream, None);
+    OrdinaryRealmBootstrapAcceptanceOutcome::validate_commits(&commits).unwrap();
+    commits
+}
+
+fn sign_chain(
+    method: &DidUrl,
+    seed: u8,
+    slots: impl Iterator<Item = arkret_wire::Event>,
+    stream: arkret_wire::StreamRef,
+    historical_key: Option<&arkret_models_identity::ResolvedSignerKey>,
+) -> Vec<StreamCommit> {
     let mut commits = Vec::<StreamCommit>::new();
     for (i, slot) in slots.enumerate() {
         let mut item = commit(i as u8, &slot, stream.clone(), i as u64);
+        if let Some(key) = historical_key {
+            let fact = arkret_models_kernel::authority_commit::AccountDeviceHistoricalSignerFact {
+                endpoint_bundle_ref: crate::test_fixtures::anchor()
+                    .endpoint_auth_bundle
+                    .endpoint_bundle_ref
+                    .clone(),
+                event_id: slot.event_id.clone(),
+                actor: slot.actor_id.clone(),
+                device_id: crate::test_fixtures::device_id(),
+                verification_method: slot
+                    .producer_proof
+                    .as_ref()
+                    .unwrap()
+                    .verification_method
+                    .clone(),
+                key: key.clone(),
+                accepted_at: at(1),
+            };
+            item.producer_signer_fact_digest = Some(fact.digest().unwrap());
+        }
         item.committed_at = at(3);
         item.previous_commit_ref = commits.last().map(|c| c.commit_id.clone());
         item.authority_ref = arkret_wire::StreamCommitAuthorityRef::GenesisOrChangeEvent(
             commits.first().unwrap_or(&item).event_ref.clone(),
         );
         item.commit_id = StreamCommitId::from_digest(arkret_canonical::sha256_bytes(
-            &item.canonical_id_bytes().unwrap(),
+            item.canonical_id_bytes().unwrap(),
         ));
         item.signature = sign_detached_object(
             &arkret_canonical::canonical::unsigned_value(&item, &["signature"]).unwrap(),
@@ -118,7 +150,6 @@ fn sign_slots(
         .unwrap();
         commits.push(item);
     }
-    OrdinaryRealmBootstrapAcceptanceOutcome::validate_commits(&commits).unwrap();
     commits
 }
 

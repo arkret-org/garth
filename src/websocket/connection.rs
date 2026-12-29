@@ -16,6 +16,7 @@ use arkret_wire::{
     WebSocketTransportError,
 };
 
+use super::rail::{self, ChannelBackpressureDecision};
 use super::shared::SharedCell;
 use super::socket::{AuthProofRequest, WebSocketConnector, WebSocketInbound, WebSocketSocket};
 use crate::{Error, Result};
@@ -47,12 +48,21 @@ pub enum PumpOutcome {
     },
 }
 
+#[derive(Debug, Default)]
+struct Inbox {
+    frames: Vec<ChannelFrame>,
+    bytes: usize,
+}
+
 #[derive(Debug)]
 pub struct WebSocketChannelState {
     state: WebSocketConnectionState,
-    inbound: BTreeMap<String, Vec<ChannelFrame>>,
+    inbound: BTreeMap<String, Inbox>,
     outbound: Vec<String>,
     durable_cursors: BTreeMap<String, String>,
+    // A rejected terminal control must retire the SDK channel without
+    // promoting its unconsumed resume position.
+    before_refused_terminal: BTreeMap<String, Option<String>>,
     base_url: String,
     max_frame_bytes: usize,
     drain_reconnect_after_ms: Option<u32>,
@@ -87,13 +97,12 @@ impl WebSocketChannelState {
                 "cannot open a channel on a terminated WebSocket".to_owned(),
             ));
         }
-        let operation = match &parameters {
-            WebSocketOpenParameters::Account(_) => WebSocketOperationId::AccountStreamSubscribe,
-            WebSocketOpenParameters::Events(_) => {
-                WebSocketOperationId::CommittedEventStreamSubscribe
-            }
-            WebSocketOpenParameters::Signal(_) => WebSocketOperationId::SignalStreamSubscribe,
-        };
+        if self.channel_sequence as usize >= rail::DEFAULT_MAX_USED_CHANNELS {
+            return Err(Error::Protocol(
+                "WebSocket channel key budget exhausted".into(),
+            ));
+        }
+        let operation = rail::operation_for_parameters(&parameters);
         self.channel_sequence = self
             .channel_sequence
             .checked_add(1)
@@ -112,7 +121,7 @@ impl WebSocketChannelState {
         let encoded = encode_client(&frame, self.max_frame_bytes)?;
         self.state.observe_client(&frame)?;
         self.outbound.push(encoded);
-        self.inbound.insert(channel_key.clone(), Vec::new());
+        self.inbound.insert(channel_key.clone(), Inbox::default());
         Ok(channel_key)
     }
 
@@ -128,10 +137,15 @@ impl WebSocketChannelState {
     }
 
     pub fn take_channel_frames(&mut self, channel_key: &str) -> Vec<ChannelFrame> {
-        self.inbound
-            .get_mut(channel_key)
-            .map(std::mem::take)
-            .unwrap_or_default()
+        let Some(inbox) = self.inbound.get_mut(channel_key) else {
+            return Vec::new();
+        };
+        let frames = std::mem::take(&mut inbox.frames);
+        inbox.bytes = 0;
+        if matches!(frames.last(), Some(ChannelFrame::Closed)) {
+            self.inbound.remove(channel_key);
+        }
+        frames
     }
 
     pub fn durable_cursor(&self, channel_key: &str) -> Option<&str> {
@@ -150,7 +164,11 @@ impl WebSocketChannelState {
                 "a Signal WebSocket channel has no durable cursor".to_owned(),
             ));
         }
-        if channel.resume_cursor.as_deref() != Some(cursor) {
+        let observed = self
+            .before_refused_terminal
+            .get(channel_key)
+            .unwrap_or(&channel.resume_cursor);
+        if observed.as_deref() != Some(cursor) {
             return Err(Error::Protocol(
                 "durable cursor does not equal the channel's observed cursor".to_owned(),
             ));
@@ -173,17 +191,57 @@ impl WebSocketChannelState {
     }
 
     fn push(&mut self, channel_key: &str, frame: ChannelFrame) {
-        self.inbound
-            .entry(channel_key.to_owned())
-            .or_default()
-            .push(frame);
+        if let Some(inbox) = self.inbound.get_mut(channel_key)
+            && !matches!(inbox.frames.last(), Some(ChannelFrame::Closed))
+        {
+            inbox.frames.push(frame);
+        }
     }
 
     fn push_closed(&mut self, channel_key: &str) {
-        let frames = self.inbound.entry(channel_key.to_owned()).or_default();
-        if !matches!(frames.last(), Some(ChannelFrame::Closed)) {
-            frames.push(ChannelFrame::Closed);
+        self.push(channel_key, ChannelFrame::Closed);
+    }
+
+    fn reserve(&mut self, key: &str, bytes: usize, transient: bool) -> ChannelBackpressureDecision {
+        use ChannelBackpressureDecision::*;
+        let Some(inbox) = self.inbound.get(key) else {
+            return DropTransient;
+        };
+        if matches!(inbox.frames.last(), Some(ChannelFrame::Closed)) {
+            return DropTransient;
         }
+        let Some(channel) = self.state.channel(key) else {
+            return RefuseChannel;
+        };
+        let frames = self.inbound.values().map(|q| q.frames.len()).sum::<usize>();
+        let total = self.inbound.values().map(|q| q.bytes).sum::<usize>();
+        let limits = self.limits();
+        if inbox.frames.len() >= limits.max_channel_pending_frame_count as usize
+            || frames >= limits.max_connection_pending_frame_count as usize
+            || (inbox.bytes + bytes) as u64 > limits.max_channel_pending_bytes
+            || (total + bytes) as u64 > limits.max_connection_pending_bytes
+        {
+            return if transient {
+                DropTransient
+            } else {
+                RefuseChannel
+            };
+        }
+        let decision = rail::can_accept_channel_frame(
+            channel.operation,
+            inbox.frames.len(),
+            inbox.bytes,
+            frames,
+            total,
+            bytes,
+            transient,
+        );
+        if decision == Accept
+            && let Some(queue) = self.inbound.get_mut(key)
+        {
+            queue.bytes += bytes;
+        }
+        decision
     }
 
     fn terminate(&mut self, code: WebSocketCloseCode) -> PumpOutcome {
@@ -233,6 +291,69 @@ impl WebSocketChannelState {
                 };
             }
         };
+        // Reserve before observing a cursor. A refused durable frame must
+        // never become eligible for checkpoint_exact, even during close ACK.
+        if let WebSocketServerFrame::Data { channel_key, .. }
+        | WebSocketServerFrame::ChannelControl { channel_key, .. }
+        | WebSocketServerFrame::ChannelError { channel_key, .. } = &frame
+            && !matches!(&frame, WebSocketServerFrame::ChannelError {error,..} if error.code == arkret_wire::websocket_binding::WebSocketChannelErrorCode::ChannelKeyReused)
+            && self
+                .state
+                .channel(channel_key)
+                .is_some_and(|channel| !channel.closed)
+        {
+            let transient = matches!(
+                &frame,
+                WebSocketServerFrame::Data {
+                    payload: WebSocketDataPayload::Signal(_),
+                    ..
+                }
+            );
+            let terminal = matches!(&frame, WebSocketServerFrame::ChannelError { .. })
+                || matches!(&frame, WebSocketServerFrame::ChannelControl { payload, .. } if payload.is_terminal());
+            let decision = self.reserve(channel_key, text.len(), transient);
+            if terminal && decision != ChannelBackpressureDecision::Accept {
+                let prior = self
+                    .state
+                    .channel(channel_key)
+                    .and_then(|channel| channel.resume_cursor.clone());
+                if self.state.observe_server(&frame).is_err() {
+                    return Dispatch::Close {
+                        code: WebSocketCloseCode::ProtocolError,
+                        reason: "state",
+                    };
+                }
+                if self
+                    .state
+                    .channel(channel_key)
+                    .is_some_and(|channel| channel.resume_cursor != prior)
+                {
+                    self.before_refused_terminal
+                        .insert(channel_key.clone(), prior);
+                }
+            }
+            match decision {
+                ChannelBackpressureDecision::Accept => {}
+                ChannelBackpressureDecision::DropTransient => return Dispatch::Continue,
+                ChannelBackpressureDecision::RefuseChannel => {
+                    if !terminal && self.close_channel(channel_key).is_err() {
+                        return Dispatch::Close {
+                            code: WebSocketCloseCode::InternalError,
+                            reason: "close",
+                        };
+                    }
+                    self.push(
+                        channel_key,
+                        ChannelFrame::Failed(WebSocketTransportError::new(
+                            arkret_wire::ErrorCode::RateLimited.into(),
+                            "local channel queue full",
+                        )),
+                    );
+                    self.push_closed(channel_key);
+                    return Dispatch::Continue;
+                }
+            }
+        }
         if self.state.observe_server(&frame).is_err() {
             return Dispatch::Close {
                 code: WebSocketCloseCode::ProtocolError,
@@ -401,6 +522,7 @@ where
                 inbound: BTreeMap::new(),
                 outbound: Vec::new(),
                 durable_cursors: BTreeMap::new(),
+                before_refused_terminal: BTreeMap::new(),
                 base_url: base_url.to_owned(),
                 max_frame_bytes,
                 drain_reconnect_after_ms: None,
@@ -447,9 +569,7 @@ where
                 return Ok(self.fail(WebSocketCloseCode::MessageTooBig, "size").await);
             }
             WebSocketInbound::Closed(code) => {
-                let code = code
-                    .and_then(WebSocketCloseCode::from_u16)
-                    .unwrap_or(WebSocketCloseCode::ProtocolError);
+                let code = rail::classify_inbound_close(code);
                 return Ok(self.shared.with_mut(|state| state.terminate(code)));
             }
         };
@@ -799,6 +919,63 @@ mod tests {
             state
                 .checkpoint_exact("account-1", "ak:cursor:YWNjountY3Vyc29yLTAwMDE")
                 .unwrap();
+        });
+    }
+
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+    #[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
+    async fn slow_account_reader_cannot_checkpoint_a_refused_frame() {
+        let (connection, ..) = establish(vec![]).await;
+        connection.shared().with_mut(|state| {
+            let key = state
+                .open_channel(WebSocketOpenParameters::Account(Default::default()))
+                .unwrap();
+            let frame = |cursor: &str| {
+                json!({"kind":"data","channel_key":key,"payload":{"cursor":cursor,"kind":"delta"}})
+                    .to_string()
+            };
+            let accepted = "ak:cursor:YWNjountY3Vyc29yLTAwMDE";
+            for _ in 0..rail::DEFAULT_CHANNEL_FRAMES {
+                assert!(matches!(
+                    state.dispatch(&frame(accepted)),
+                    Dispatch::Continue
+                ));
+            }
+            let refused = "ak:cursor:YWNjountY3Vyc29yLTAwMDI";
+            assert!(matches!(
+                state.dispatch(&frame(refused)),
+                Dispatch::Continue
+            ));
+            assert!(state.checkpoint_exact(&key, refused).is_err());
+            let frames = state.take_channel_frames(&key);
+            assert_eq!(frames.len(), rail::DEFAULT_CHANNEL_FRAMES + 2);
+            assert!(matches!(
+                frames.as_slice(),
+                [.., ChannelFrame::Failed(_), ChannelFrame::Closed]
+            ));
+            assert!(!state.inbound.contains_key(&key));
+            assert!(!state.terminated);
+            state.checkpoint_exact(&key, accepted).unwrap();
+        });
+    }
+
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+    #[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
+    async fn terminal_error_retires_a_full_channel_without_a_second_close() {
+        let (connection, ..) = establish(vec![]).await;
+        connection.shared().with_mut(|state| {
+            let key = state.open_channel(WebSocketOpenParameters::Account(Default::default())).unwrap();
+            let frame = json!({"kind":"data","channel_key":key,"payload":{"cursor":"ak:cursor:YWNjountY3Vyc29yLTAwMDE","kind":"delta"}}).to_string();
+            for _ in 0..rail::DEFAULT_CHANNEL_FRAMES {
+                assert!(matches!(state.dispatch(&frame), Dispatch::Continue));
+            }
+            let pending = state.outbound.len();
+            let terminal = json!({"kind":"error","channel_key":key,"error":{"error_code":"rate_limited","message":"refused"}}).to_string();
+            assert!(matches!(state.dispatch(&terminal), Dispatch::Continue));
+            assert!(state.state.channel(&key).unwrap().closed);
+            assert_eq!(state.outbound.len(), pending);
+            assert!(matches!(state.take_channel_frames(&key).last(), Some(ChannelFrame::Closed)));
+            assert!(!state.inbound.contains_key(&key));
         });
     }
 

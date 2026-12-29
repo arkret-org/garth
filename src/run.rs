@@ -133,7 +133,7 @@ impl Error {
 /// Backoff and heartbeat knobs for the resilient run loops.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RunOptions {
-    /// Pause after a clean bounded delivery window before re-subscribing.
+    /// Pause after an empty or non-advancing window before re-subscribing.
     pub beat: Duration,
     /// Initial reconnect backoff after a recoverable drop or resync.
     pub min_backoff: Duration,
@@ -277,6 +277,7 @@ pub fn classify_error(error: &Error) -> RunErrorClass {
         Error::CanonicalJson(_)
         | Error::Wire(_)
         | Error::Client(_)
+        | Error::StationCasIntegrity(_)
         | Error::Protocol(_)
         | Error::ErasureReceiptProofInvalid(_)
         | Error::Api { .. } => RunErrorClass::ProtocolViolation,
@@ -321,7 +322,7 @@ fn transition(
             let mut station_cas = committed.map(|c| c.station_cas.clone()).unwrap_or_default();
             for frame in &batch.frames {
                 if let Err(error) = station_cas.apply_frame(frame) {
-                    return if crate::station_cas_projection::is_revision_integrity_error(&error) {
+                    return if matches!(error, Error::StationCasIntegrity(_)) {
                         Ok(Step::Reset(error, None))
                     } else {
                         Err(error)
@@ -601,7 +602,8 @@ where
                                 }
                                 continue;
                             }
-                            if let Some(options) = managed
+                            if (!progress || batch.frames.is_empty())
+                                && let Some(options) = managed
                                 && let Some(reason) = self.wait(provider, options.beat).await
                             {
                                 return Ok(stop(provider, reason));

@@ -215,7 +215,7 @@ pub struct OwnStationScanPage {
 enum PageSource {
     Scan(BoundOwnStationResponse<StreamScanRequestBody, StreamScanResponseBody>),
     Account {
-        client: OwnStationStateClient,
+        client: Box<OwnStationStateClient>,
         session: OwnStationSessionSnapshot,
         rows: StreamScanResponseBody,
     },

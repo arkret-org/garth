@@ -11,7 +11,7 @@ use crate::{Error, Result};
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct Revision {
     value: u64,
-    canonical_change: Vec<u8>,
+    change_digest: [u8; 32],
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -35,6 +35,7 @@ pub struct StationCasProjectionUpdate {
 pub struct StationCasProjection {
     revisions: BTreeMap<String, Revision>,
     pending_baseline: Option<PendingBaseline>,
+    completed_snapshot: Option<String>,
 }
 
 impl StationCasProjection {
@@ -72,6 +73,12 @@ impl StationCasProjection {
             &self.revisions,
             &mut visit,
         )?;
+        if self.completed_snapshot != previous.completed_snapshot {
+            visit(
+                vec!["completed_snapshot".into()],
+                Some(serde_json::to_value(&self.completed_snapshot)?),
+            )?;
+        }
         let old = previous.pending_baseline.as_ref();
         let new = self.pending_baseline.as_ref();
         if old.map(|p| &p.snapshot_cursor) != new.map(|p| &p.snapshot_cursor) {
@@ -118,6 +125,7 @@ impl StationCasProjection {
     pub fn reset_for_initial_sync(&mut self) {
         self.revisions.clear();
         self.pending_baseline = None;
+        self.completed_snapshot = None;
     }
 
     pub fn revision(&self, key: &str) -> Option<u64> {
@@ -142,51 +150,58 @@ impl StationCasProjection {
         frame: &AccountSubscribeFrame,
     ) -> Result<StationCasProjectionUpdate> {
         let channel = AccountBaselineChannel::StationCas;
-        let baseline = frame.baseline.as_ref().filter(|segment| {
-            segment.channels.contains(&channel) || segment.completed_channels.contains(&channel)
-        });
         let changes = frame
             .account_data
             .as_ref()
             .and_then(|account_data| account_data.station_cas.as_ref());
 
-        if let Some(segment) = baseline {
-            let pending = match self.pending_baseline.as_mut() {
-                Some(pending) if pending.snapshot_cursor == segment.snapshot_cursor => pending,
-                Some(_) => {
-                    return Err(Error::Protocol(
-                        "station_cas baseline generation changed before completion".to_owned(),
-                    ));
+        if let Some(segment) = &frame.baseline {
+            let frozen = segment.channels.contains(&channel) || segment.completes(channel);
+            if self.completed_snapshot.as_ref() == Some(&segment.snapshot_cursor) {
+                if frozen {
+                    return Ok(Default::default());
                 }
-                None => self.pending_baseline.insert(PendingBaseline {
-                    snapshot_cursor: segment.snapshot_cursor.clone(),
-                    revisions: BTreeMap::new(),
-                    live_overrides: BTreeSet::new(),
-                }),
-            };
-            let mut baseline_staged = false;
-            if let Some(changes) = changes {
-                baseline_staged = apply_changes(
-                    &mut pending.revisions,
-                    changes,
-                    Some(&pending.live_overrides),
-                )?;
+            } else {
+                // The cut covers all channels from the first sibling page.
+                let pending = match self.pending_baseline.as_mut() {
+                    Some(pending) if pending.snapshot_cursor == segment.snapshot_cursor => pending,
+                    Some(_) => {
+                        return Err(Error::StationCasIntegrity(
+                            "station_cas baseline generation changed before completion".to_owned(),
+                        ));
+                    }
+                    None => self.pending_baseline.insert(PendingBaseline {
+                        snapshot_cursor: segment.snapshot_cursor.clone(),
+                        revisions: BTreeMap::new(),
+                        live_overrides: BTreeSet::new(),
+                    }),
+                };
+                if frozen {
+                    let mut baseline_staged = false;
+                    if let Some(changes) = changes {
+                        baseline_staged = apply_changes(
+                            &mut pending.revisions,
+                            changes,
+                            Some(&pending.live_overrides),
+                        )?;
+                    }
+                    let baseline_completed = segment.completes(channel);
+                    if baseline_completed {
+                        let pending = self
+                            .pending_baseline
+                            .take()
+                            .expect("station_cas baseline initialized above");
+                        self.completed_snapshot = Some(pending.snapshot_cursor);
+                        self.revisions = pending.revisions;
+                    }
+                    return Ok(StationCasProjectionUpdate {
+                        baseline_staged,
+                        baseline_completed,
+                        live_changed: false,
+                    });
+                }
             }
-            let baseline_completed = segment.completes(channel);
-            if baseline_completed {
-                let pending = self
-                    .pending_baseline
-                    .take()
-                    .expect("station_cas baseline initialized above");
-                self.revisions = pending.revisions;
-            }
-            return Ok(StationCasProjectionUpdate {
-                baseline_staged,
-                baseline_completed,
-                live_changed: false,
-            });
         }
-
         let mut live_changed = false;
         if let Some(changes) = changes {
             live_changed = apply_changes(&mut self.revisions, changes, None)?;
@@ -231,17 +246,19 @@ fn apply_changes(
         if ignored.is_some_and(|ignored| ignored.contains(&key)) {
             continue;
         }
+        use sha2::Digest as _;
+        let change_digest: [u8; 32] = sha2::Sha256::digest(canonical_change).into();
         if let Some(current) = revisions.get(&key) {
             if revision < current.value {
-                return Err(Error::Protocol(format!(
+                return Err(Error::StationCasIntegrity(format!(
                     "station_cas revision regressed for {key}"
                 )));
             }
             if revision == current.value {
-                if canonical_change == current.canonical_change {
+                if change_digest == current.change_digest {
                     continue;
                 }
-                return Err(Error::Protocol(format!(
+                return Err(Error::StationCasIntegrity(format!(
                     "station_cas revision conflict for {key}"
                 )));
             }
@@ -250,7 +267,7 @@ fn apply_changes(
             key,
             Revision {
                 value: revision,
-                canonical_change,
+                change_digest,
             },
         );
         changed = true;
@@ -269,10 +286,6 @@ fn change_keys(changes: &StationCasAccountDataContainer) -> impl Iterator<Item =
                 .iter()
                 .map(|row| row.account_data_key.clone()),
         )
-}
-
-pub(crate) fn is_revision_integrity_error(error: &Error) -> bool {
-    matches!(error, Error::Protocol(message) if message.starts_with("station_cas revision ") || message.starts_with("station_cas baseline "))
 }
 
 #[cfg(test)]
@@ -355,7 +368,34 @@ mod tests {
         let error = projection
             .apply_frame(&frame(2, false, Some(("ak:cursor:YmFzZWxpbmUtMg", true))))
             .unwrap_err();
-        assert!(is_revision_integrity_error(&error));
+        assert!(matches!(error, Error::StationCasIntegrity(_)));
         assert_eq!(projection.revision("ak.account.invite_delivery"), None);
+    }
+
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+    #[cfg_attr(not(target_arch = "wasm32"), test)]
+    fn sibling_cut_preserves_live_changes_across_checkpoint_and_late_pages() {
+        let cursor = "ak:cursor:YmFzZWxpbmU";
+        let mut sibling = frame(1, false, Some((cursor, true)));
+        sibling.account_data = None;
+        let segment = sibling.baseline.as_mut().unwrap();
+        segment.channels = vec![AccountBaselineChannel::DeviceLists];
+        segment.completed_channels = segment.channels.clone();
+        for removed in [false, true] {
+            let mut projection = StationCasProjection::default();
+            projection.apply_frame(&sibling).unwrap();
+            projection.apply_frame(&frame(8, removed, None)).unwrap();
+            let mut restored: StationCasProjection =
+                serde_json::from_value(serde_json::to_value(&projection).unwrap()).unwrap();
+            let late = frame(7, false, Some((cursor, true)));
+            assert!(restored.apply_frame(&late).unwrap().baseline_completed);
+            restored.apply_frame(&sibling).unwrap();
+            assert!(!restored.apply_frame(&late).unwrap().baseline_completed);
+            assert_eq!(restored.revision("ak.account.invite_delivery"), Some(8));
+            assert!(restored.apply_frame(&frame(8, !removed, None)).is_err());
+            restored
+                .apply_frame(&frame(9, false, Some(("ak:cursor:YmFzZWxpbmUtMg", true))))
+                .unwrap();
+        }
     }
 }

@@ -15,6 +15,26 @@ use arkret_signatures::{
 use arkret_wire::{ActorId, AuthoredEvent, EventAdmissionSubmission, EventKind, ScopeRef};
 
 use super::*;
+use crate::test_fixtures::anchor;
+
+fn signed_slot(mut candidate: arkret_wire::Event, actor: &ActorId) -> EventAdmissionSubmission {
+    candidate.actor_id = actor.clone();
+    let signer = Ed25519DetachedJwsSigner::new(
+        SigningKey::from_bytes(&[41; 32]),
+        anchor().device_verification_method.to_string(),
+    );
+    candidate.producer_proof = None;
+    let mut authored =
+        AuthoredEvent::finalize_with_digest_suite(candidate, arkret_canonical::DigestSuite::Sha256)
+            .unwrap();
+    sign_event(
+        &mut authored,
+        &signer,
+        SignEventOptions::new().with_created_at(at(0)),
+    )
+    .unwrap();
+    EventAdmissionSubmission::new(authored.into_event())
+}
 
 fn bootstrap(account: &AccountId) -> OrdinaryRealmBootstrapUnitSubmission {
     let genesis = RealmGenesis::new(
@@ -31,27 +51,10 @@ fn bootstrap(account: &AccountId) -> OrdinaryRealmBootstrapUnitSubmission {
     )
     .unwrap();
     let actor = ActorId::account(account.clone());
-    let signer = Ed25519DetachedJwsSigner::new(
-        SigningKey::from_bytes(&[9; 32]),
-        "did:web:alice.example#key-1",
-    );
     let author = |kind, payload, scope| {
         let mut candidate = event(0, kind, payload);
         candidate.scope_ref = scope;
-        candidate.actor_id = actor.clone();
-        candidate.producer_proof = None;
-        let mut authored = AuthoredEvent::finalize_with_digest_suite(
-            candidate,
-            arkret_canonical::DigestSuite::Sha256,
-        )
-        .unwrap();
-        sign_event(
-            &mut authored,
-            &signer,
-            SignEventOptions::new().with_created_at(at(0)),
-        )
-        .unwrap();
-        EventAdmissionSubmission::new(authored.into_event())
+        signed_slot(candidate, &actor)
     };
     let first = author(
         EventKind::RealmCreate,
@@ -106,19 +109,16 @@ fn bootstrap(account: &AccountId) -> OrdinaryRealmBootstrapUnitSubmission {
 async fn bootstrap_http_matrix_only_reads_station_on_miss() {
     let home = station();
     let id = &home.original.service_id;
-    let account = AccountId::new(
-        DidCoreId::new("ak:did_core:web:alice.example").unwrap(),
-        id.clone(),
-    );
+    let account = AccountId::new(anchor().account.principal_id.clone(), id.clone());
     let unit = bootstrap(&account);
     let verified = VerifiedSubmission::verify(
         SelfAuthoritySubmitRequestBody::OrdinaryRealmBootstrap(unit.clone()),
         |_| {
             Ok(ProducerVerificationContext {
                 actor: ActorId::account(account.clone()),
-                verification_method: DidUrl::new("did:web:alice.example#key-1").unwrap(),
+                verification_method: anchor().device_verification_method.clone(),
                 public_key: PublicKeyMaterial::Ed25519Raw {
-                    bytes: SigningKey::from_bytes(&[9; 32])
+                    bytes: SigningKey::from_bytes(&[41; 32])
                         .verifying_key()
                         .to_bytes()
                         .to_vec(),
@@ -236,3 +236,6 @@ async fn bootstrap_http_matrix_only_reads_station_on_miss() {
         }
     }
 }
+
+#[cfg(feature = "native")]
+mod readback;

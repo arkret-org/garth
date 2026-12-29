@@ -88,18 +88,25 @@ impl<'de> Deserialize<'de> for StoreState {
         D: serde::Deserializer<'de>,
     {
         let stored = StoredState::deserialize(deserializer)?;
+        if stored.inbox_next_id == 0 || stored.inbox.len() > MAX_PENDING_DELIVERIES {
+            return Err(serde::de::Error::custom("invalid durable inbox bounds"));
+        }
+        let mut inbox = BTreeMap::new();
+        for item in stored.inbox {
+            if item.id.get() >= stored.inbox_next_id || inbox.insert(item.id, item).is_some() {
+                return Err(serde::de::Error::custom(
+                    "duplicate or regressed durable inbox identity",
+                ));
+            }
+        }
         Ok(Self {
             cursors: stored.cursors.into_iter().collect(),
             account_checkpoints: stored.account_checkpoints.into_iter().collect(),
             committed_events: BoundedSeenWindow::from_entries(stored.committed_events, usize::MAX),
             stamp_floors: stored.stamp_floors.into_iter().collect(),
             outbound: stored.outbound,
-            inbox_next_id: stored.inbox_next_id.max(1),
-            inbox: stored
-                .inbox
-                .into_iter()
-                .map(|item| (item.id, item))
-                .collect(),
+            inbox_next_id: stored.inbox_next_id,
+            inbox,
         })
     }
 }
@@ -455,14 +462,8 @@ impl crate::OutboundQueueStore for FileStore {
         // cursor, stamp and delivery state just to inspect the retry ledger.
         Box::pin(self.offload(|store| {
             let _guard = acquire_store_lock(&store.path)?;
-            // Recover an interrupted forwarding attempt exactly as the
-            // mutation path does, without writing back during inspection.
-            let queue =
-                crate::SendQueue::from_snapshot(load_state(&store.path)?.outbound).into_snapshot();
-            for item in &queue.items {
-                item.submission.validate_queued_request()?;
-            }
-            Ok(queue)
+            // QueuedSubmission::deserialize validates each frozen request and outcome.
+            Ok(load_state(&store.path)?.outbound)
         }))
     }
 
@@ -474,16 +475,49 @@ impl crate::OutboundQueueStore for FileStore {
         R: crate::MaybeSend + 'a,
     {
         Box::pin(async move {
-            self.mutate(|state| {
-                let mut queue =
-                    crate::SendQueue::from_snapshot(std::mem::take(&mut state.outbound));
-                let value = mutation(&mut queue)?;
-                for item in queue.items() {
-                    item.submission.validate_queued_request()?;
-                }
-                state.outbound = queue.into_snapshot();
-                Ok((value, true))
-            })
+            // A borrowed callback cannot enter spawn_blocking. Hand it the
+            // owned queue while one worker keeps the lock through commit.
+            // No second worker is needed even with a one-thread blocking pool.
+            let (ready, snapshot) = tokio::sync::oneshot::channel();
+            let (commit, changed) = tokio::sync::oneshot::channel::<crate::SendQueueSnapshot>();
+            let store = self.clone();
+            let worker = tokio::task::spawn_blocking(move || {
+                store.mutate(|state| {
+                    let queue = crate::SendQueue::from_snapshot(state.outbound.clone());
+                    if ready.send(queue).is_err() {
+                        return Ok(((), false));
+                    }
+                    let Ok(next) = changed.blocking_recv() else {
+                        return Ok(((), false));
+                    };
+                    if next == state.outbound {
+                        return Ok(((), false));
+                    }
+                    for (index, item) in next.items.iter().enumerate() {
+                        if state
+                            .outbound
+                            .items
+                            .get(index)
+                            .is_none_or(|old| old.submission != item.submission)
+                        {
+                            item.submission.validate_queued_request()?;
+                        }
+                    }
+                    state.outbound = next;
+                    Ok(((), true))
+                })
+            });
+            let join_error = |err| Error::Storage(format!("file store worker failed: {err}"));
+            let Ok(mut queue) = snapshot.await else {
+                worker.await.map_err(join_error)??;
+                return Err(Error::Storage("file store closed before mutation".into()));
+            };
+            let value = mutation(&mut queue)?;
+            commit
+                .send(queue.into_snapshot())
+                .map_err(|_| Error::Storage("file store closed before commit".into()))?;
+            worker.await.map_err(join_error)??;
+            Ok(value)
         })
     }
 }
@@ -538,17 +572,20 @@ fn acquire_store_lock(path: &Path) -> Result<File> {
 }
 
 fn load_state(path: &Path) -> Result<StoreState> {
-    if !path.exists() {
-        return Ok(StoreState::default());
-    }
-    let bytes = std::fs::read(path).map_err(|error| Error::StorageIo {
-        operation: "read",
-        source: error,
-    })?;
-    if bytes.is_empty() {
-        return Ok(StoreState::default());
-    }
-    serde_json::from_slice(&bytes).map_err(Error::CanonicalJson)
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(StoreState::default());
+        }
+        Err(source) => {
+            return Err(Error::StorageIo {
+                operation: "read",
+                source,
+            });
+        }
+    };
+    serde_json::from_slice(&bytes)
+        .map_err(|error| Error::Storage(format!("corrupt file store: {error}")))
 }
 
 fn persist(path: &Path, state: &StoreState) -> Result<()> {
@@ -614,13 +651,56 @@ mod inbox_tests {
         assert!(!path.exists());
         let writer = FileStore::open(&path).unwrap();
         writer.mutate_outbound(|_| Ok(())).await.unwrap();
-        let mut marked = std::fs::read(&path).unwrap();
+        assert!(!path.exists());
+        let mut marked = serde_json::to_vec(&StoreState::default()).unwrap();
         marked.push(b'\n');
         std::fs::write(&path, &marked).unwrap();
         assert!(reader.outbound_snapshot().await.unwrap().items.is_empty());
         assert_eq!(std::fs::read(&path).unwrap(), marked);
-        std::fs::write(&path, b"{").unwrap();
-        assert!(reader.outbound_snapshot().await.is_err());
+        writer.mutate_outbound(|_| Ok(())).await.unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), marked);
+        for bytes in [b"".as_slice(), b"   ", b"{"] {
+            std::fs::write(&path, bytes).unwrap();
+            assert!(FileStore::open(&path).is_err());
+            assert!(reader.outbound_snapshot().await.is_err());
+            assert!(writer.mutate_outbound(|_| Ok(())).await.is_err());
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        }
+    }
+
+    #[tokio::test]
+    async fn aborted_queue_transaction_releases_the_worker_and_lock() {
+        use crate::OutboundQueueStore as _;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("aborted.json");
+        let store = FileStore::open(&path).unwrap();
+        let error = store
+            .mutate_outbound(|_| Err::<(), _>(Error::Protocol("abort".into())))
+            .await;
+        assert!(error.is_err());
+        assert!(store.outbound_snapshot().await.unwrap().items.is_empty());
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn invalid_pending_ids_cannot_overwrite_the_inbox() {
+        let item = serde_json::json!({"id": 1, "scope": scope(), "payload": [], "attempts": 0});
+        for (id, next) in [(0, 1), (u64::MAX, u64::MAX), (1, 0), (2, 2), (4, 2)] {
+            let mut row = item.clone();
+            row["id"] = id.into();
+            assert!(
+                serde_json::from_value::<StoreState>(
+                    serde_json::json!({"inbox":[row],"inbox_next_id":next})
+                )
+                .is_err()
+            );
+        }
+        assert!(
+            serde_json::from_value::<StoreState>(
+                serde_json::json!({"inbox":[item,item],"inbox_next_id":2})
+            )
+            .is_err()
+        );
     }
 
     fn scope() -> CursorScope {

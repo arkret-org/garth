@@ -141,14 +141,20 @@ pub struct SendQueue {
 }
 
 impl SendQueue {
+    /// Restore live state exactly, including attempts owned by other handles.
     pub fn from_snapshot(snapshot: SendQueueSnapshot) -> Self {
-        let mut items = snapshot.items;
-        for item in &mut items {
+        Self {
+            items: snapshot.items,
+        }
+    }
+
+    /// Only an exclusive worker may recover abandoned claims at startup.
+    pub fn recover_in_flight_after_restart(&mut self) {
+        for item in &mut self.items {
             if item.status == SendQueueStatus::Forwarding {
                 item.status = SendQueueStatus::Queued;
             }
         }
-        Self { items }
     }
 
     pub fn snapshot(&self) -> SendQueueSnapshot {
@@ -238,12 +244,14 @@ impl SendQueue {
             return Ok(false);
         };
         match item.status {
-            SendQueueStatus::Queued => {
+            SendQueueStatus::Queued if !item.transport_started => {
                 item.status = SendQueueStatus::Cancelled;
                 item.settled_at = Some(now);
                 Ok(true)
             }
-            SendQueueStatus::Forwarding => Err(Error::Protocol(
+            SendQueueStatus::Queued
+            | SendQueueStatus::AwaitingConfirmation
+            | SendQueueStatus::Forwarding => Err(Error::Protocol(
                 "an in-flight submission cannot be cancelled; its outcome is still authoritative"
                     .to_owned(),
             )),
@@ -321,6 +329,98 @@ impl SendQueue {
         Ok(true)
     }
 
+    /// Finish an uncertain aggregate only from complete, session-bound reads.
+    /// The SDK validates the outcome branch, commit chain and event bindings.
+    pub fn confirm_existing_unit(
+        &mut self,
+        proofs: &[crate::own_station_results::OwnStationWindowDependency],
+        now: Timestamp,
+    ) -> Result<bool> {
+        let first = proofs
+            .first()
+            .ok_or_else(|| Error::Protocol("empty unit readback".into()))?;
+        let session = first.session()?;
+        let originals = proofs
+            .iter()
+            .map(|proof| {
+                if proof.session()? != session {
+                    return Err(Error::OwnStationSessionChanged);
+                }
+                proof.full()
+            })
+            .collect::<Result<Vec<_>>>()?;
+        self.confirm_unit_originals(&originals, now)
+    }
+
+    pub(crate) fn confirm_unit_originals(
+        &mut self,
+        originals: &[&arkret_wire::CommittedEventFullView],
+        now: Timestamp,
+    ) -> Result<bool> {
+        use arkret_models_kernel::authority_commit::{
+            AggregateAcceptanceStatus, CallFounderOutcome,
+            DirectConversationFoundingAcceptanceOutcome, OrdinaryRealmBootstrapAcceptanceOutcome,
+        };
+        let Some(first) = originals.first() else {
+            return Ok(false);
+        };
+        let Some(item) = self
+            .items
+            .iter_mut()
+            .find(|item| item.event_id() == &first.event.event_id)
+        else {
+            return Ok(false);
+        };
+        if item.status != SendQueueStatus::AwaitingConfirmation {
+            return Ok(false);
+        }
+        let status = AggregateAcceptanceStatus::Committed;
+        let mismatch =
+            || Error::Protocol("readback does not match the complete frozen unit".into());
+        let commits = originals
+            .iter()
+            .map(|full| full.commit.clone())
+            .collect::<Vec<_>>();
+        let outcome = match item.request() {
+            SelfAuthoritySubmitRequestBody::CallFounder(unit) => {
+                SelfAuthoritySubmitResponseBody::CallFounder(CallFounderOutcome {
+                    unit_kind: unit.unit_kind,
+                    status,
+                    commits: commits.try_into().map_err(|_| mismatch())?,
+                })
+            }
+            SelfAuthoritySubmitRequestBody::DirectConversationFounding(unit) => {
+                SelfAuthoritySubmitResponseBody::DirectConversationFounding(
+                    DirectConversationFoundingAcceptanceOutcome {
+                        unit_kind: unit.unit_kind,
+                        status,
+                        commits: commits.try_into().map_err(|_| mismatch())?,
+                    },
+                )
+            }
+            SelfAuthoritySubmitRequestBody::OrdinaryRealmBootstrap(unit) => {
+                SelfAuthoritySubmitResponseBody::OrdinaryRealmBootstrap(
+                    OrdinaryRealmBootstrapAcceptanceOutcome {
+                        unit_kind: unit.unit_kind,
+                        status,
+                        commits,
+                    },
+                )
+            }
+            _ => return Err(mismatch()),
+        };
+        let expected = crate::authority::accepted_items(item.request(), &outcome)?;
+        if !expected.iter().eq(originals.iter().copied()) {
+            return Err(mismatch());
+        }
+        item.submission.apply_self_outcome(outcome)?;
+        item.status = SendQueueStatus::Committed;
+        item.last_error = None;
+        item.last_problem = None;
+        item.settled_at = Some(now);
+        Ok(true)
+    }
+
     /// Retry the frozen request after a local failure left its authority outcome unknown.
     pub fn retry_unknown(&mut self, event_id: &EventId, now: Timestamp) -> Result<bool> {
         let Some(item) = self
@@ -371,7 +471,10 @@ impl SendQueue {
             .ok_or_else(|| {
                 Error::Storage("the outbound item disappeared while in flight".to_owned())
             })?;
-        if item.status == SendQueueStatus::Withdrawn && status != SendQueueStatus::Committed {
+        if matches!(
+            item.status,
+            SendQueueStatus::Cancelled | SendQueueStatus::Withdrawn | SendQueueStatus::Rejected
+        ) {
             return Ok(item.clone());
         }
         if item.status == SendQueueStatus::AwaitingConfirmation
@@ -441,9 +544,8 @@ pub type BoxOutboundFuture<'a, T> = std::pin::Pin<Box<dyn Future<Output = Result
 /// Durable host boundary for the outbound queue. One mutation is one durable
 /// transaction: the store persists the mutated queue before it returns.
 pub trait OutboundQueueStore: Clone + MaybeSendSync + 'static {
-    fn outbound_snapshot(&self) -> BoxOutboundFuture<'_, SendQueueSnapshot> {
-        self.mutate_outbound(|queue| Ok(queue.snapshot()))
-    }
+    /// Read without persisting changes or recovering active claims.
+    fn outbound_snapshot(&self) -> BoxOutboundFuture<'_, SendQueueSnapshot>;
 
     fn mutate_outbound<'a, R>(
         &'a self,
@@ -465,6 +567,16 @@ impl MemoryOutboundQueueStore {
 }
 
 impl OutboundQueueStore for MemoryOutboundQueueStore {
+    fn outbound_snapshot(&self) -> BoxOutboundFuture<'_, SendQueueSnapshot> {
+        Box::pin(async move {
+            Ok(self
+                .queue
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .snapshot())
+        })
+    }
+
     fn mutate_outbound<'a, R>(
         &'a self,
         mutation: impl FnOnce(&mut SendQueue) -> Result<R> + MaybeSend + 'a,
@@ -473,8 +585,14 @@ impl OutboundQueueStore for MemoryOutboundQueueStore {
         R: MaybeSend + 'a,
     {
         Box::pin(async move {
-            let mut queue = self.queue.lock().unwrap();
-            mutation(&mut queue)
+            let mut queue = self
+                .queue
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut staged = queue.clone();
+            let result = mutation(&mut staged)?;
+            *queue = staged;
+            Ok(result)
         })
     }
 }
@@ -581,6 +699,41 @@ where
     pub async fn compact_terminal_before(&self, cutoff: Timestamp) -> Result<usize> {
         self.store
             .mutate_outbound(move |queue| Ok(queue.compact_terminal_before(cutoff)))
+            .await
+    }
+
+    /// Read all retained originals without holding a store lock. Recheck
+    /// their live session and exact request bindings inside the transaction.
+    pub async fn reconcile_existing(
+        &self,
+        client: &arkret_http_client::own_station_results::OwnStationStateClient,
+        item: &SendQueueItem,
+    ) -> Result<bool> {
+        use crate::own_station_results::read_window_dependency_by_event_id;
+        if item.status != SendQueueStatus::AwaitingConfirmation {
+            return Ok(false);
+        }
+        let events: &[arkret_wire::EventAdmissionSubmission] = match item.request() {
+            SelfAuthoritySubmitRequestBody::CallFounder(unit) => &unit.events,
+            SelfAuthoritySubmitRequestBody::OrdinaryRealmBootstrap(unit) => &unit.events,
+            SelfAuthoritySubmitRequestBody::DirectConversationFounding(unit) => &unit.events,
+            SelfAuthoritySubmitRequestBody::Event(_)
+            | SelfAuthoritySubmitRequestBody::MlsCommit(_) => {
+                let proof = read_window_dependency_by_event_id(client, item.event_id()).await?;
+                let now = self.clock.now();
+                return self
+                    .store
+                    .mutate_outbound(move |queue| queue.confirm_existing_event(&proof, now))
+                    .await;
+            }
+        };
+        let mut proofs = Vec::with_capacity(events.len());
+        for event in events {
+            proofs.push(read_window_dependency_by_event_id(client, &event.event.event_id).await?);
+        }
+        let now = self.clock.now();
+        self.store
+            .mutate_outbound(move |queue| queue.confirm_existing_unit(&proofs, now))
             .await
     }
 
@@ -692,12 +845,7 @@ where
                 else {
                     return Ok(false);
                 };
-                if item.attempts != attempt
-                    || !matches!(
-                        item.status,
-                        SendQueueStatus::Queued | SendQueueStatus::Forwarding
-                    )
-                {
+                if item.attempts != attempt || item.status != SendQueueStatus::Forwarding {
                     return Ok(false);
                 }
                 item.transport_started = true;

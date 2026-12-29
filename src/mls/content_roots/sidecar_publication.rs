@@ -42,13 +42,15 @@ pub fn seal_sidecar_root(
         producer,
         controller,
         at,
-        prepared.series_id.clone(),
-        prepared.series_sequence,
-        prepared
-            .supersedes_id
-            .clone()
-            .zip(prepared.supersedes_digest.clone()),
-        prepared.recovery_policy_ref.clone(),
+        DepositSeries {
+            series_id: prepared.series_id.clone(),
+            series_sequence: prepared.series_sequence,
+            supersedes: prepared
+                .supersedes_id
+                .clone()
+                .zip(prepared.supersedes_digest.clone()),
+            recovery_policy_ref: prepared.recovery_policy_ref.clone(),
+        },
     )?;
     draft
         .seal_sidecar_root(root.clone(), prepared, sign)
@@ -78,30 +80,41 @@ pub fn seal_sidecar_capture_segment(
         producer,
         controller,
         at,
-        prepared.series_id.clone(),
-        prepared.series_sequence,
-        prepared
-            .supersedes_id
-            .clone()
-            .zip(prepared.supersedes_digest.clone()),
-        prepared.recovery_policy_ref.clone(),
+        DepositSeries {
+            series_id: prepared.series_id.clone(),
+            series_sequence: prepared.series_sequence,
+            supersedes: prepared
+                .supersedes_id
+                .clone()
+                .zip(prepared.supersedes_digest.clone()),
+            recovery_policy_ref: prepared.recovery_policy_ref.clone(),
+        },
     )?;
     draft
         .seal_capture_segment(segment, &public, sign)
         .map_err(rejected)
 }
 
-#[allow(clippy::too_many_arguments)]
+struct DepositSeries {
+    series_id: arkret_wire::BackupSeriesId,
+    series_sequence: u64,
+    supersedes: Option<(arkret_wire::BackupId, arkret_wire::Hash)>,
+    recovery_policy_ref: arkret_models_crypto::RecoveryPolicyRef,
+}
+
 fn deposit_draft(
     recipient: &arkret_models_crypto::RecoveryKeyAgreementEntry,
     producer: &ContentEndpoint,
     controller: &AccountId,
     at: Timestamp,
-    series_id: arkret_wire::BackupSeriesId,
-    series_sequence: u64,
-    supersedes: Option<(arkret_wire::BackupId, arkret_wire::Hash)>,
-    recovery_policy_ref: arkret_models_crypto::RecoveryPolicyRef,
+    series: DepositSeries,
 ) -> Result<(ContentRootBackupDraft, Vec<u8>)> {
+    let DepositSeries {
+        series_id,
+        series_sequence,
+        supersedes,
+        recovery_policy_ref,
+    } = series;
     producer.validate().map_err(rejected)?;
     let actor = producer
         .actor_id

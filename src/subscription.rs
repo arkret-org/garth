@@ -210,7 +210,9 @@ pub trait AccountBatchProjector {
     /// Commit one batch and its next Account checkpoint. The default keeps
     /// the established replay-safe order; projectors that own the cursor's
     /// durable store may override this to write product state and checkpoint
-    /// in the same local transaction.
+    /// in the same local transaction. Without that override, a crash between
+    /// project and save replays the same batch. Persist deduplication identities
+    /// with product writes and defer external effects to a durable outbox.
     fn project_and_checkpoint<'a, C: CursorStore>(
         &'a self,
         batch: &'a AccountSubscribeBatch,

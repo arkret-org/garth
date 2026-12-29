@@ -5,7 +5,7 @@
   "admission_epoch": 7,
   "group_state_event_id": null,
   "salt_hex": "000102030405060708090a0b0c0d0e0f",
-  "ciphertext_hex": "55ab63ebab675c31faf7382e614a9289242b8edf9327dfc322520f8812e5c620297706b7b0e08bbc6b0abe31436e8bf7e179b1",
+  "ciphertext_hex": "55ab63ebab675c31faf7382e614a9289242b8edf9327dfc322520f8812e5c620297706ff69b29f895b15d2c0cd44fe94b8ebb7",
   "nonce_hex": "000102030405060708090a0b",
   "recorded_at": "2026-09-21T14:13:20Z",
   "epoch_started_at": "2026-09-21T14:13:20Z",

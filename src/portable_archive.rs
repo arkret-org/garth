@@ -273,4 +273,45 @@ mod tests {
             .expect_err("path traversal must fail integrity verification");
         assert!(matches!(err, PortableArchiveError::Integrity(_)));
     }
+
+    #[test]
+    fn archive_import_and_successor_require_integrity_and_a_distinct_predecessor() {
+        let mut archive = PortableExportArchive {
+            schema: PortableExportArchiveSchema,
+            exported_by_account_id: sample_account_id(),
+            exported_at: Timestamp::now(),
+            scopes: vec![],
+            blobs: vec![],
+        };
+        let realm = RealmId::from_event_id(&sample_event_id());
+        let new_id = RealmId::from_event_id(&EventId::from_digest(
+            arkret_canonical::DigestSuite::Sha256,
+            [94; 32],
+        ));
+        let draft = |a: &PortableExportArchive, id| {
+            build_successor_realm_draft(a, &realm, id, vec![], vec![], vec![])
+        };
+        assert!(matches!(
+            draft(&archive, realm.clone()),
+            Err(PortableArchiveError::CannotImpersonateFrozenRealm(_))
+        ));
+        assert_eq!(import_and_verify_archive(&archive).unwrap().scope_count, 0);
+        assert!(matches!(
+            draft(&archive, new_id.clone()),
+            Err(PortableArchiveError::PredecessorScopeNotFound(_))
+        ));
+        archive.blobs.push(ExportedBlob {
+            blob_ref: BlobRef::from_bytes(b"x"),
+            size_bytes: 1,
+            archive_path: "../private".into(),
+        });
+        assert!(matches!(
+            import_and_verify_archive(&archive),
+            Err(PortableArchiveError::Integrity(_))
+        ));
+        assert!(matches!(
+            draft(&archive, new_id),
+            Err(PortableArchiveError::Integrity(_))
+        ));
+    }
 }

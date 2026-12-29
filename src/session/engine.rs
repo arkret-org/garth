@@ -224,21 +224,74 @@ pub const REFRESH_SUCCESS_COOLDOWN_SECS: i64 = 3;
 #[derive(Debug, Default)]
 struct RefreshGate {
     rejected_proof: Option<(u64, Box<arkret_wire::Problem>)>,
-    in_flight: bool,
-    last_success_at: Option<web_time::Instant>,
+    in_flight: Option<RefreshFlight>,
+    last_success_at: Option<(u64, web_time::Instant)>,
 }
 
-/// Clears the in-flight flag when the winning refresh finishes — including
-/// when its future is dropped mid-await, so a cancelled refresh can never
-/// wedge the gate shut.
-struct RefreshInFlightGuard(Arc<Mutex<RefreshGate>>);
+#[derive(Debug)]
+struct RefreshFlight {
+    epoch: u64,
+    waiters: Vec<futures_channel::oneshot::Sender<Result<u64>>>,
+}
+
+// Dropping a cancelled leader releases every waiter and leaves the durable
+// request available for an exact replay. Never wake a task under the gate.
+struct RefreshInFlightGuard(Option<Arc<Mutex<RefreshGate>>>);
+
+impl RefreshInFlightGuard {
+    fn take(&mut self) -> Option<RefreshFlight> {
+        self.0
+            .take()?
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .in_flight
+            .take()
+    }
+
+    fn finish(mut self, result: &Result<SessionHandle>) {
+        let flight = self.take();
+        if let Some(flight) = flight {
+            for waiter in flight.waiters {
+                let outcome = match result {
+                    Ok(_) => Ok(flight.epoch.saturating_add(1)),
+                    Err(Error::Api {
+                        status,
+                        error,
+                        retry_after,
+                    }) => Err(Error::Api {
+                        status: *status,
+                        error: error.clone(),
+                        retry_after: retry_after.clone(),
+                    }),
+                    Err(Error::SessionRefreshProofRejected(problem)) => {
+                        Err(Error::SessionRefreshProofRejected(problem.clone()))
+                    }
+                    Err(Error::OwnStationSessionChanged) => Err(Error::OwnStationSessionChanged),
+                    Err(Error::Http(message)) => Err(Error::Http(message.clone())),
+                    Err(Error::Storage(message)) => Err(Error::Storage(message.clone())),
+                    Err(Error::StorageIo { operation, source }) => Err(Error::StorageIo {
+                        operation,
+                        source: std::io::Error::new(source.kind(), source.to_string()),
+                    }),
+                    Err(Error::RetryBudgetExhausted {
+                        operation,
+                        retry_after_ms,
+                    }) => Err(Error::RetryBudgetExhausted {
+                        operation: *operation,
+                        retry_after_ms: *retry_after_ms,
+                    }),
+                    Err(Error::Protocol(message)) => Err(protocol(message)),
+                    Err(error) => Err(protocol(error.to_string())),
+                };
+                let _ = waiter.send(outcome);
+            }
+        }
+    }
+}
 
 impl Drop for RefreshInFlightGuard {
     fn drop(&mut self) {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .in_flight = false;
+        drop(self.take());
     }
 }
 
@@ -292,11 +345,12 @@ where
     }
 
     fn within_refresh_cooldown(&self, now: web_time::Instant) -> bool {
+        let epoch = self.epoch();
         match self.gate_lock().last_success_at {
-            Some(at) => {
+            Some((installed, at)) if epoch == installed => {
                 now.saturating_duration_since(at).as_secs() < REFRESH_SUCCESS_COOLDOWN_SECS as u64
             }
-            None => false,
+            _ => false,
         }
     }
 
@@ -524,31 +578,60 @@ where
         store: &S,
         require_issuer_result: bool,
     ) -> Result<SessionHandle> {
-        // Single-flight keeps concurrent callers on the same immutable refresh
-        // request and issuer-ledger predecessor rather than racing rotations.
-        // Losers return the still-valid current handle; the winner installs
-        // the rotated grant into the shared state for everyone.
-        let _in_flight = {
+        let current_epoch = self.epoch();
+        let waiting = {
             let mut gate = self.gate_lock();
-            if gate.in_flight {
+            if let Some(flight) = &mut gate.in_flight {
                 if require_issuer_result {
                     return Err(protocol("session refresh is already in flight"));
                 }
-                drop(gate);
-                let current = self.current_state().ok_or_else(no_active_grant)?;
-                if current.expires_at <= clock.now() {
-                    return Err(protocol("expired predecessor replay is already in flight"));
+                if current_epoch != flight.epoch {
+                    return Err(Error::OwnStationSessionChanged);
                 }
-                return Ok(current.handle());
+                let (tx, rx) = futures_channel::oneshot::channel();
+                flight.waiters.retain(|waiter| !waiter.is_canceled());
+                flight.waiters.push(tx);
+                Some(rx)
+            } else {
+                gate.in_flight = Some(RefreshFlight {
+                    epoch: current_epoch,
+                    waiters: Vec::new(),
+                });
+                None
             }
-            gate.in_flight = true;
-            RefreshInFlightGuard(Arc::clone(&self.refresh_gate))
         };
+        if let Some(waiting) = waiting {
+            let installed = waiting
+                .await
+                .map_err(|_| Error::Http("concurrent refresh cancelled".into()))??;
+            let (state, epoch) = self
+                .current_snapshot()
+                .ok_or(Error::OwnStationSessionChanged)?;
+            if epoch != installed || state.expires_at <= clock.now() {
+                return Err(Error::OwnStationSessionChanged);
+            }
+            return Ok(state.handle());
+        }
 
-        let (mut current, current_epoch) = {
-            let live = self.state_lock();
-            (live.0.clone().ok_or_else(no_active_grant)?, live.1)
-        };
+        let guard = RefreshInFlightGuard(Some(self.refresh_gate.clone()));
+        let result = self
+            .rotate_grant(options, clock, store, current_epoch)
+            .await;
+        guard.finish(&result);
+        result
+    }
+
+    async fn rotate_grant<S: super::SessionGrantStore>(
+        &self,
+        options: SessionRefreshOptions,
+        clock: impl crate::HostClock,
+        store: &S,
+        current_epoch: u64,
+    ) -> Result<SessionHandle> {
+        let (mut current, epoch) = self.current_snapshot().ok_or_else(no_active_grant)?;
+        if epoch != current_epoch {
+            return Err(Error::OwnStationSessionChanged);
+        }
         if let Some((epoch, problem)) = &self.gate_lock().rejected_proof
             && *epoch == current_epoch
         {
@@ -697,7 +780,7 @@ where
         installed.1 += 1;
         installed.0 = Some(state);
         drop(installed);
-        self.gate_lock().last_success_at = Some(clock.monotonic_now());
+        self.gate_lock().last_success_at = Some((current_epoch + 1, clock.monotonic_now()));
         self.observe_lifecycle(crate::run::EngineEvent::GrantRotated);
         Ok(handle)
     }

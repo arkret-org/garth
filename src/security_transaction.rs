@@ -127,7 +127,10 @@ pub struct MemorySecurityTransactionStore {
 
 impl MemorySecurityTransactionStore {
     pub fn cleared_secret_refs(&self) -> Vec<String> {
-        self.cleared_secret_refs.lock().unwrap().clone()
+        self.cleared_secret_refs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 }
 
@@ -135,7 +138,7 @@ impl SecurityTransactionStore for MemorySecurityTransactionStore {
     async fn save(&self, state: &DurableSecurityTransaction) -> Result<()> {
         self.states
             .lock()
-            .unwrap()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(state.transaction_id.clone(), state.clone());
         Ok(())
     }
@@ -144,14 +147,22 @@ impl SecurityTransactionStore for MemorySecurityTransactionStore {
         &self,
         id: &TransactionId,
     ) -> Result<Option<DurableSecurityTransaction>> {
-        Ok(self.states.lock().unwrap().get(id).cloned())
+        Ok(self
+            .states
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(id)
+            .cloned())
     }
     async fn compare_exchange(
         &self,
         expected: Option<&DurableSecurityTransaction>,
         next: &DurableSecurityTransaction,
     ) -> Result<bool> {
-        let mut states = self.states.lock().unwrap();
+        let mut states = self
+            .states
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if states.get(&next.transaction_id) != expected {
             return Ok(false);
         }
@@ -160,7 +171,10 @@ impl SecurityTransactionStore for MemorySecurityTransactionStore {
     }
 
     async fn clear_staged_secret(&self, reference: &str) -> Result<()> {
-        let mut cleared = self.cleared_secret_refs.lock().unwrap();
+        let mut cleared = self
+            .cleared_secret_refs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if !cleared.iter().any(|existing| existing == reference) {
             cleared.push(reference.to_owned());
         }
@@ -168,7 +182,10 @@ impl SecurityTransactionStore for MemorySecurityTransactionStore {
     }
 
     async fn remove(&self, transaction_id: &TransactionId) -> Result<()> {
-        self.states.lock().unwrap().remove(transaction_id);
+        self.states
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(transaction_id);
         Ok(())
     }
 }
@@ -298,10 +315,10 @@ async fn persist_observation<S: SecurityTransactionStore>(
             if current.staged_secret_ref.is_none() {
                 next.staged_secret_ref = None;
             }
-            if let Some(previous) = current.last_observed_resource.as_ref() {
-                if next.last_observed_resource.as_ref() != Some(previous) {
-                    return Err(Error::Protocol("terminal observation is immutable".into()));
-                }
+            if let Some(previous) = current.last_observed_resource.as_ref()
+                && next.last_observed_resource.as_ref() != Some(previous)
+            {
+                return Err(Error::Protocol("terminal observation is immutable".into()));
             }
         }
         if store.compare_exchange(current.as_ref(), &next).await? {

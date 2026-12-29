@@ -93,7 +93,7 @@ pub enum ClientEvent {
     /// Batch-level context that is never repeated by a granular variant.
     AccountUpdates(AccountUpdateContext),
     /// One Station commit on one independent stream. Its Event can be withheld.
-    Committed(CommittedDelta),
+    Committed(Box<CommittedDelta>),
     /// A decoded message-family Event with its parsed payload.
     Message(Box<DecodedMessage>),
     /// An Event the engine did not decode further.
@@ -247,7 +247,9 @@ pub trait ClientProjector {
 
     /// Hosts with a transactional inbox may persist the projection and cursor
     /// together. Return true when the checkpoint was committed atomically;
-    /// the runner then does not write it a second time.
+    /// the runner then does not write it a second time. Returning false
+    /// requires durable replay protection: a crash before the cursor write
+    /// can deliver the identical batch again, including its external effects.
     fn project_checkpointed(
         &self,
         batch: Vec<ClientEvent>,
@@ -622,7 +624,7 @@ fn append_delta(
     view: CommittedEventView,
 ) -> Result<()> {
     let delta = CommittedDelta::from_committed_event_view(stream, view)?;
-    batch.push(ClientEvent::Committed(delta));
+    batch.push(ClientEvent::Committed(Box::new(delta)));
     Ok(())
 }
 

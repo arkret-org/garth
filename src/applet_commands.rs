@@ -338,19 +338,32 @@ pub fn prepare_bot_message_command(
     })
 }
 
+pub struct WidgetCommandLaunch<'a> {
+    pub realm_id: &'a RealmId,
+    pub entry: &'a ResolvedAppletCommandEntry,
+    pub latest_surface: &'a AppletPublicBotSurfaceValue,
+    pub registration: &'a AppletRegistrationPayload,
+    pub frozen_strand_context: Option<AppletFrozenStrandContext>,
+    pub frozen_message_context: Option<AppletFrozenMessageContext>,
+    pub current_message_carrier: Option<(&'a EventId, bool)>,
+    pub arguments: Vec<AppletCommandArgumentEntry>,
+}
+
 /// Verify identity-pin stability, widget fence status, TOCTOU message carrier,
 /// and catalog argument bounds before minting any `ak.self.applet.widget_token.command.issue.v1`.
-#[allow(clippy::too_many_arguments)]
 pub fn prepare_widget_command_launch(
-    realm_id: &RealmId,
-    entry: &ResolvedAppletCommandEntry,
-    latest_surface: &AppletPublicBotSurfaceValue,
-    registration: &AppletRegistrationPayload,
-    frozen_strand_context: Option<AppletFrozenStrandContext>,
-    frozen_message_context: Option<AppletFrozenMessageContext>,
-    current_message_carrier: Option<(&EventId, bool)>,
-    arguments: Vec<AppletCommandArgumentEntry>,
+    request: WidgetCommandLaunch<'_>,
 ) -> Result<PreparedWidgetCommandLaunch> {
+    let WidgetCommandLaunch {
+        realm_id,
+        entry,
+        latest_surface,
+        registration,
+        frozen_strand_context,
+        frozen_message_context,
+        current_message_carrier,
+        arguments,
+    } = request;
     let AppletCommandBinding::Widget {
         external_disclosure_required,
     } = entry.command.binding
@@ -661,30 +674,30 @@ mod tests {
             string_value: "Investigate timeout".into(),
         }];
 
-        let ok_launch = prepare_widget_command_launch(
-            &realm,
+        let ok_launch = prepare_widget_command_launch(WidgetCommandLaunch {
+            realm_id: &realm,
             entry,
-            &provider.surface,
-            &provider.registration,
-            None,
-            Some(frozen_msg.clone()),
-            Some((&carrier_event_id, false)),
-            args.clone(),
-        )
+            latest_surface: &provider.surface,
+            registration: &provider.registration,
+            frozen_strand_context: None,
+            frozen_message_context: Some(frozen_msg.clone()),
+            current_message_carrier: Some((&carrier_event_id, false)),
+            arguments: args.clone(),
+        })
         .unwrap();
         assert!(ok_launch.requires_pre_load_disclosure);
 
         assert!(
-            prepare_widget_command_launch(
-                &realm,
+            prepare_widget_command_launch(WidgetCommandLaunch {
+                realm_id: &realm,
                 entry,
-                &provider.surface,
-                &provider.registration,
-                None,
-                Some(frozen_msg.clone()),
-                Some((&drifted_event_id, false)),
-                args.clone(),
-            )
+                latest_surface: &provider.surface,
+                registration: &provider.registration,
+                frozen_strand_context: None,
+                frozen_message_context: Some(frozen_msg.clone()),
+                current_message_carrier: Some((&drifted_event_id, false)),
+                arguments: args.clone(),
+            })
             .is_err(),
             "message carrier revision drift must abort widget launch"
         );
@@ -693,16 +706,16 @@ mod tests {
         fenced_surface.widget_commands_allowed = false;
         fenced_surface.allowed_command_keys = vec!["ping".into()];
         assert!(
-            prepare_widget_command_launch(
-                &realm,
+            prepare_widget_command_launch(WidgetCommandLaunch {
+                realm_id: &realm,
                 entry,
-                &fenced_surface,
-                &provider.registration,
-                None,
-                Some(frozen_msg),
-                Some((&carrier_event_id, false)),
-                args,
-            )
+                latest_surface: &fenced_surface,
+                registration: &provider.registration,
+                frozen_strand_context: None,
+                frozen_message_context: Some(frozen_msg),
+                current_message_carrier: Some((&carrier_event_id, false)),
+                arguments: args,
+            })
             .is_err(),
             "revoke_widget_only fence must abort widget command launch"
         );

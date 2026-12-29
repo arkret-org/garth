@@ -482,8 +482,9 @@ pub fn reconcile_identity_creation(
                     {
                         IdentityCreationNextStep::Collect(PreparedRegistrationRequest)
                     }
-                    Active | Reserved | DidPublished | PcrAccepted
-                    | AccountBound => IdentityCreationNextStep::Execute(SubmitRegistration),
+                    Active | Reserved | DidPublished | PcrAccepted | AccountBound => {
+                        IdentityCreationNextStep::Execute(SubmitRegistration)
+                    }
                     Completed => unreachable!("completed state was handled before artifacts"),
                 }
             }

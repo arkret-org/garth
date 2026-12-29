@@ -8,3 +8,6 @@ publish = false
 cargo_metadata = "0.23"
 syn = { version = "3", features = ["full", "visit"] }
 proc-macro2 = "1"
+
+[lints]
+workspace = true
