@@ -149,7 +149,7 @@ impl SendQueue {
     }
 
     /// Only an exclusive worker may recover abandoned claims at startup.
-    pub fn recover_in_flight_after_restart(&mut self) {
+    pub(crate) fn recover_in_flight_after_restart(&mut self) {
         for item in &mut self.items {
             if item.status == SendQueueStatus::Forwarding {
                 item.status = SendQueueStatus::Queued;
@@ -534,68 +534,10 @@ impl SendQueue {
     }
 }
 
-/// Boxed mutation future. Native hosts keep it `Send` so a queue worker can
-/// move across runtime threads; wasm hosts drop `Send` for JS-interop stores.
+mod store;
 #[cfg(not(target_arch = "wasm32"))]
-pub type BoxOutboundFuture<'a, T> = std::pin::Pin<Box<dyn Future<Output = Result<T>> + Send + 'a>>;
-#[cfg(target_arch = "wasm32")]
-pub type BoxOutboundFuture<'a, T> = std::pin::Pin<Box<dyn Future<Output = Result<T>> + 'a>>;
-
-/// Durable host boundary for the outbound queue. One mutation is one durable
-/// transaction: the store persists the mutated queue before it returns.
-pub trait OutboundQueueStore: Clone + MaybeSendSync + 'static {
-    /// Read without persisting changes or recovering active claims.
-    fn outbound_snapshot(&self) -> BoxOutboundFuture<'_, SendQueueSnapshot>;
-
-    fn mutate_outbound<'a, R>(
-        &'a self,
-        mutation: impl FnOnce(&mut SendQueue) -> Result<R> + MaybeSend + 'a,
-    ) -> BoxOutboundFuture<'a, R>
-    where
-        R: MaybeSend + 'a;
-}
-
-#[derive(Clone, Debug, Default)]
-pub struct MemoryOutboundQueueStore {
-    queue: Arc<Mutex<SendQueue>>,
-}
-
-impl MemoryOutboundQueueStore {
-    pub fn new() -> Self {
-        Self::default()
-    }
-}
-
-impl OutboundQueueStore for MemoryOutboundQueueStore {
-    fn outbound_snapshot(&self) -> BoxOutboundFuture<'_, SendQueueSnapshot> {
-        Box::pin(async move {
-            Ok(self
-                .queue
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .snapshot())
-        })
-    }
-
-    fn mutate_outbound<'a, R>(
-        &'a self,
-        mutation: impl FnOnce(&mut SendQueue) -> Result<R> + MaybeSend + 'a,
-    ) -> BoxOutboundFuture<'a, R>
-    where
-        R: MaybeSend + 'a,
-    {
-        Box::pin(async move {
-            let mut queue = self
-                .queue
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let mut staged = queue.clone();
-            let result = mutation(&mut staged)?;
-            *queue = staged;
-            Ok(result)
-        })
-    }
-}
+use store::owner_lock;
+pub use store::{BoxOutboundFuture, MemoryOutboundQueueStore, OutboundQueueStore};
 
 /// What one `submit_next` attempt produced.
 #[derive(Clone, Debug, PartialEq)]
@@ -799,6 +741,10 @@ where
             >,
         >,
     {
+        // Never hold the state-file transaction lock across transport I/O.
+        // The OS releases this second lock even on abrupt process exit.
+        #[cfg(not(target_arch = "wasm32"))]
+        let _owner = owner_lock(self.store.outbound_path(), false)?;
         let now = self.clock.now();
         let readback = self.readback_on_uncertainty;
         let Some(claimed) = self
@@ -1024,6 +970,11 @@ where
     }
 }
 
+#[cfg(all(
+    not(target_arch = "wasm32"),
+    any(feature = "outbound-contract-tests", all(test, feature = "native"))
+))]
+pub mod contract;
 pub mod scheduled_send;
 pub use scheduled_send::{
     ScheduledDispatchStore, ScheduledDispatches, bind_scheduled_dispatch,

@@ -83,6 +83,12 @@ impl From<KeyStoreError> for SecureKeyStoreError {
 pub type SecureKeyStoreResult<T> = Result<T, SecureKeyStoreError>;
 
 pub trait SecureKeyStore: MaybeSendSync + 'static {
+    /// An asynchronous write-back cache cannot provide the SDK's synchronous
+    /// store/delete contract. Use a scoped committed key for such backends.
+    fn requires_async_commit(&self) -> bool {
+        false
+    }
+
     fn store_secret_bytes(&self, key: &str, value: &[u8]) -> SecureKeyStoreResult<()>;
 
     /// Synchronous keyrings commit on return. Write-back stores must
@@ -348,6 +354,51 @@ impl<S> SdkKeyStoreAdapter<S> {
     }
 }
 
+struct CommittedKey<'a> {
+    id: &'a str,
+    key: KeyBytes,
+}
+
+impl KeyStore for CommittedKey<'_> {
+    fn load(&self, id: &str) -> Result<KeyBytes, KeyStoreError> {
+        if self.id != id {
+            return Err(KeyStoreError::not_found(id));
+        }
+        Ok(self.key.clone())
+    }
+    fn list(&self) -> Result<Vec<String>, KeyStoreError> {
+        Ok(vec![self.id.to_owned()])
+    }
+    fn store(&self, _: &str, _: &[u8]) -> Result<(), KeyStoreError> {
+        Err(KeyStoreError::backend(
+            "committed key is read-only".to_owned(),
+        ))
+    }
+    fn delete(&self, _: &str) -> Result<(), KeyStoreError> {
+        Err(KeyStoreError::backend(
+            "committed key is read-only".to_owned(),
+        ))
+    }
+}
+
+impl<S: SecureKeyStore> SdkKeyStoreAdapter<S> {
+    /// Await a committed read, then lend exactly one key for a synchronous SDK
+    /// operation. No JS handle or cache reference crosses the Send + Sync seam.
+    /// A later operation re-reads storage, including rotations and deletions.
+    pub async fn with_committed_key<R>(
+        &self,
+        id: &str,
+        operation: impl FnOnce(&dyn KeyStore) -> R,
+    ) -> SecureKeyStoreResult<R> {
+        let key = self
+            .inner
+            .read_secret_bytes_durable(id)
+            .await?
+            .ok_or(SecureKeyStoreError::NotFound)?;
+        Ok(operation(&CommittedKey { id, key }))
+    }
+}
+
 // The SDK `KeyStore` trait is unconditionally `Send + Sync`, so this bridge must
 // require its wrapped `SecureKeyStore` to actually be `Send + Sync` (implied on
 // native; a real constraint on wasm where `SecureKeyStore` no longer forces it).
@@ -370,6 +421,11 @@ where
     }
 
     fn store(&self, id: &str, key: &[u8]) -> Result<(), KeyStoreError> {
+        if self.inner.requires_async_commit() {
+            return Err(KeyStoreError::backend(
+                "asynchronous commit required".to_owned(),
+            ));
+        }
         self.inner
             .store_secret_bytes(id, key)
             .map_err(|err| KeyStoreError::backend(err.to_string()))
@@ -382,6 +438,11 @@ where
     }
 
     fn delete(&self, id: &str) -> Result<(), KeyStoreError> {
+        if self.inner.requires_async_commit() {
+            return Err(KeyStoreError::backend(
+                "asynchronous commit required".to_owned(),
+            ));
+        }
         self.inner
             .delete_secret(id)
             .map_err(|err| KeyStoreError::backend(err.to_string()))
@@ -490,6 +551,32 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+    #[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
+    async fn committed_sdk_key_is_scoped_and_reloaded() {
+        let memory = MemorySecureKeyStore::new();
+        let adapter = SdkKeyStoreAdapter::new(memory.clone());
+        memory.store_secret("other", "unrelated").unwrap();
+        for bytes in [b"one", b"two"] {
+            memory.store_secret_bytes("chosen", bytes).unwrap();
+            adapter
+                .with_committed_key("chosen", |view| {
+                    assert_eq!(view.list().unwrap(), ["chosen"]);
+                    assert_eq!(view.load("chosen").unwrap().as_slice(), bytes);
+                    assert!(view.load("other").is_err());
+                    assert!(view.store("chosen", b"replacement").is_err());
+                    assert!(view.delete("chosen").is_err());
+                })
+                .await
+                .unwrap();
+        }
+        memory.delete_secret("chosen").unwrap();
+        assert!(matches!(
+            adapter.with_committed_key("chosen", |_| ()).await,
+            Err(SecureKeyStoreError::NotFound)
+        ));
+    }
 
     #[test]
     fn priority_adapters_preserve_order_utf8_errors_and_backend_failures() {

@@ -57,29 +57,43 @@ impl Serialize for StoreState {
     where
         S: serde::Serializer,
     {
-        StoredState {
-            cursors: self
-                .cursors
-                .iter()
-                .map(|(scope, cursor)| (scope.clone(), cursor.clone()))
-                .collect(),
-            account_checkpoints: self
-                .account_checkpoints
-                .iter()
-                .map(|(scope, checkpoint)| (scope.clone(), checkpoint.clone()))
-                .collect(),
-            committed_events: self.committed_events.entries().clone(),
-            stamp_floors: self
-                .stamp_floors
-                .iter()
-                .map(|(scope, floor)| (scope.clone(), *floor))
-                .collect(),
-            outbound: self.outbound.clone(),
-            inbox_next_id: self.inbox_next_id.max(1),
-            inbox: self.inbox.values().cloned().collect(),
-        }
-        .serialize(serializer)
+        use serde::ser::SerializeStruct as _;
+        let mut state = serializer.serialize_struct("StoredState", 7)?;
+        state.serialize_field("cursors", &self.cursors.iter().collect::<Vec<_>>())?;
+        state.serialize_field(
+            "account_checkpoints",
+            &self.account_checkpoints.iter().collect::<Vec<_>>(),
+        )?;
+        state.serialize_field("committed_events", self.committed_events.entries())?;
+        state.serialize_field(
+            "stamp_floors",
+            &self.stamp_floors.iter().collect::<Vec<_>>(),
+        )?;
+        state.serialize_field("outbound", &self.outbound)?;
+        state.serialize_field("inbox_next_id", &self.inbox_next_id.max(1))?;
+        state.serialize_field("inbox", &self.inbox.values().collect::<Vec<_>>())?;
+        state.end()
     }
+}
+
+fn unique_map<K: Ord, V, E: serde::de::Error>(
+    rows: Vec<(K, V)>,
+) -> std::result::Result<BTreeMap<K, V>, E> {
+    let mut map = BTreeMap::new();
+    for (key, value) in rows {
+        if map.insert(key, value).is_some() {
+            return Err(E::custom("duplicate durable map key"));
+        }
+    }
+    Ok(map)
+}
+
+fn check_queue(queue: &crate::SendQueueSnapshot) -> std::result::Result<(), &'static str> {
+    let mut ids = BTreeSet::new();
+    if queue.items.iter().any(|item| !ids.insert(item.event_id())) {
+        return Err("duplicate outbound event");
+    }
+    Ok(())
 }
 
 impl<'de> Deserialize<'de> for StoreState {
@@ -91,6 +105,11 @@ impl<'de> Deserialize<'de> for StoreState {
         if stored.inbox_next_id == 0 || stored.inbox.len() > MAX_PENDING_DELIVERIES {
             return Err(serde::de::Error::custom("invalid durable inbox bounds"));
         }
+        check_queue(&stored.outbound).map_err(serde::de::Error::custom)?;
+        let mut ids = std::collections::HashSet::with_capacity(stored.committed_events.len());
+        if stored.committed_events.iter().any(|id| !ids.insert(id)) {
+            return Err(serde::de::Error::custom("duplicate committed event"));
+        }
         let mut inbox = BTreeMap::new();
         for item in stored.inbox {
             if item.id.get() >= stored.inbox_next_id || inbox.insert(item.id, item).is_some() {
@@ -100,10 +119,10 @@ impl<'de> Deserialize<'de> for StoreState {
             }
         }
         Ok(Self {
-            cursors: stored.cursors.into_iter().collect(),
-            account_checkpoints: stored.account_checkpoints.into_iter().collect(),
+            cursors: unique_map(stored.cursors)?,
+            account_checkpoints: unique_map(stored.account_checkpoints)?,
             committed_events: BoundedSeenWindow::from_entries(stored.committed_events, usize::MAX),
-            stamp_floors: stored.stamp_floors.into_iter().collect(),
+            stamp_floors: unique_map(stored.stamp_floors)?,
             outbound: stored.outbound,
             inbox_next_id: stored.inbox_next_id,
             inbox,
@@ -243,13 +262,25 @@ impl FileStore {
     }
 
     pub fn has_active_outbound(&self) -> Result<bool> {
-        self.read(|state| {
-            state
-                .outbound
-                .items
-                .iter()
-                .any(|item| !item.status.is_terminal())
-        })
+        Ok(self
+            .read_outbound()?
+            .items
+            .iter()
+            .any(|item| !item.status.is_terminal()))
+    }
+
+    // The full store is validated on open and before every replacement.
+    // On polling, skip unrelated projections while still validating each request.
+    fn read_outbound(&self) -> Result<crate::SendQueueSnapshot> {
+        #[derive(Deserialize, Default)]
+        struct Ledger {
+            #[serde(default)]
+            outbound: crate::SendQueueSnapshot,
+        }
+        let _guard = acquire_store_lock(&self.path)?;
+        let ledger: Ledger = load_document(&self.path)?;
+        check_queue(&ledger.outbound).map_err(|err| Error::Storage(err.into()))?;
+        Ok(ledger.outbound)
     }
 
     /// Advance and durably commit an HLC floor under the cross-process lock
@@ -455,16 +486,17 @@ impl EventCacheStore for FileStore {
 }
 
 impl crate::OutboundQueueStore for FileStore {
+    #[cfg(not(target_arch = "wasm32"))]
+    fn outbound_path(&self) -> Option<&std::path::Path> {
+        Some(self.path.as_path())
+    }
+
     fn outbound_snapshot(
         &self,
     ) -> crate::outbound::BoxOutboundFuture<'_, crate::SendQueueSnapshot> {
         // A read must still validate queued requests, but must not rewrite the
         // cursor, stamp and delivery state just to inspect the retry ledger.
-        Box::pin(self.offload(|store| {
-            let _guard = acquire_store_lock(&store.path)?;
-            // QueuedSubmission::deserialize validates each frozen request and outcome.
-            Ok(load_state(&store.path)?.outbound)
-        }))
+        Box::pin(self.offload(|store| store.read_outbound()))
     }
 
     fn mutate_outbound<'a, R>(
@@ -483,27 +515,26 @@ impl crate::OutboundQueueStore for FileStore {
             let store = self.clone();
             let worker = tokio::task::spawn_blocking(move || {
                 store.mutate(|state| {
-                    let queue = crate::SendQueue::from_snapshot(state.outbound.clone());
-                    if ready.send(queue).is_err() {
+                    let before = serde_json::to_vec(&state.outbound)?;
+                    let queue =
+                        crate::SendQueue::from_snapshot(std::mem::take(&mut state.outbound));
+                    if let Err(queue) = ready.send(queue) {
+                        state.outbound = queue.into_snapshot();
                         return Ok(((), false));
                     }
-                    let Ok(next) = changed.blocking_recv() else {
-                        return Ok(((), false));
-                    };
-                    if next == state.outbound {
-                        return Ok(((), false));
-                    }
-                    for (index, item) in next.items.iter().enumerate() {
-                        if state
-                            .outbound
-                            .items
-                            .get(index)
-                            .is_none_or(|old| old.submission != item.submission)
-                        {
-                            item.submission.validate_queued_request()?;
-                        }
-                    }
+                    // Abort the whole transaction, including any pending trim,
+                    // if a borrower returns an error or cancels its future.
+                    let next = changed
+                        .blocking_recv()
+                        .map_err(|_| Error::Storage("outbound transaction cancelled".into()))?;
                     state.outbound = next;
+                    if serde_json::to_vec(&state.outbound)? == before {
+                        return Ok(((), false));
+                    }
+                    check_queue(&state.outbound).map_err(|err| Error::Storage(err.into()))?;
+                    for item in &state.outbound.items {
+                        item.submission.validate_queued_request()?;
+                    }
                     Ok(((), true))
                 })
             });
@@ -572,10 +603,14 @@ fn acquire_store_lock(path: &Path) -> Result<File> {
 }
 
 fn load_state(path: &Path) -> Result<StoreState> {
+    load_document(path)
+}
+
+fn load_document<T: serde::de::DeserializeOwned + Default>(path: &Path) -> Result<T> {
     let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(StoreState::default());
+            return Ok(T::default());
         }
         Err(source) => {
             return Err(Error::StorageIo {
@@ -640,6 +675,42 @@ mod inbox_tests {
 
     use super::*;
 
+    /// Run with cargo test --features native measure_file_snapshot -- --ignored --nocapture
+    #[tokio::test]
+    #[ignore = "filesystem benchmark"]
+    async fn measure_file_snapshot() {
+        use crate::OutboundQueueStore as _;
+        let home = tempfile::tempdir().unwrap();
+        for count in [10_000_u64, 100_000] {
+            let path = home.path().join(format!("store-{count}.json"));
+            let ids: VecDeque<_> = (0..count)
+                .map(|n| {
+                    let mut digest = [0_u8; 32];
+                    digest[..8].copy_from_slice(&n.to_be_bytes());
+                    EventId::from_digest(arkret_canonical::DigestSuite::Sha256, digest)
+                })
+                .collect();
+            let state = StoreState {
+                committed_events: BoundedSeenWindow::from_entries(ids, usize::MAX),
+                ..Default::default()
+            };
+            persist(&path, &state).unwrap();
+            let store = FileStore::open_with_seen_capacity(&path, count as usize).unwrap();
+            let mut samples = Vec::new();
+            for _ in 0..7 {
+                let start = std::time::Instant::now();
+                assert!(store.outbound_snapshot().await.unwrap().items.is_empty());
+                samples.push(start.elapsed());
+            }
+            samples.sort();
+            eprintln!(
+                "seen={count} bytes={} median={:?}",
+                std::fs::metadata(&path).unwrap().len(),
+                samples[3]
+            );
+        }
+    }
+
     #[tokio::test]
     async fn outbound_snapshot_reads_current_file_without_creating_or_replacing_it() {
         use crate::OutboundQueueStore as _;
@@ -680,6 +751,27 @@ mod inbox_tests {
         assert!(error.is_err());
         assert!(store.outbound_snapshot().await.unwrap().items.is_empty());
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn duplicate_durable_keys_are_not_silently_collapsed() {
+        let entry = serde_json::json!([scope(), "cursor"]);
+        let account = serde_json::json!([
+            scope(),
+            AccountCursorCheckpoint {
+                cursor: "cursor".to_owned(),
+                station_cas: Default::default()
+            }
+        ]);
+        let id = EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [3; 32]);
+        for doc in [
+            serde_json::json!({"cursors":[entry,entry]}),
+            serde_json::json!({"account_checkpoints":[account,account]}),
+            serde_json::json!({"committed_events":[id,id]}),
+        ] {
+            let err = serde_json::from_value::<StoreState>(doc).unwrap_err();
+            assert!(err.to_string().contains("duplicate"), "{err}");
+        }
     }
 
     #[test]

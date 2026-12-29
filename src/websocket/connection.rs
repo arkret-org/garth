@@ -58,11 +58,13 @@ struct Inbox {
 pub struct WebSocketChannelState {
     state: WebSocketConnectionState,
     inbound: BTreeMap<String, Inbox>,
+    pending_frames: usize,
+    pending_bytes: usize,
     outbound: Vec<String>,
     durable_cursors: BTreeMap<String, String>,
     // A rejected terminal control must retire the SDK channel without
     // promoting its unconsumed resume position.
-    before_refused_terminal: BTreeMap<String, Option<String>>,
+    terminal_cursors: BTreeMap<String, Option<String>>,
     base_url: String,
     max_frame_bytes: usize,
     drain_reconnect_after_ms: Option<u32>,
@@ -141,15 +143,36 @@ impl WebSocketChannelState {
             return Vec::new();
         };
         let frames = std::mem::take(&mut inbox.frames);
-        inbox.bytes = 0;
+        self.pending_frames -= frames.len();
+        self.pending_bytes -= std::mem::take(&mut inbox.bytes);
         if matches!(frames.last(), Some(ChannelFrame::Closed)) {
             self.inbound.remove(channel_key);
+            if let Some(channel) = self.state.channel(channel_key)
+                && channel.operation.is_durable()
+            {
+                self.terminal_cursors
+                    .entry(channel_key.to_owned())
+                    .or_insert_with(|| channel.resume_cursor.clone());
+            }
         }
         frames
     }
 
     pub fn durable_cursor(&self, channel_key: &str) -> Option<&str> {
         self.durable_cursors.get(channel_key).map(String::as_str)
+    }
+
+    /// Hand the last durable cursor to the host after Closed has been drained.
+    /// The protocol tombstone stays in the SDK, but cannot create a new checkpoint.
+    pub fn take_durable_cursor(&mut self, channel_key: &str) -> Result<Option<String>> {
+        if self.inbound.contains_key(channel_key)
+            || self.terminal_cursors.remove(channel_key).is_none()
+        {
+            return Err(Error::Protocol(
+                "cursor handoff requires a drained durable channel".into(),
+            ));
+        }
+        Ok(self.durable_cursors.remove(channel_key))
     }
 
     /// Promote only the exact cursor most recently accepted by the SDK state
@@ -164,8 +187,15 @@ impl WebSocketChannelState {
                 "a Signal WebSocket channel has no durable cursor".to_owned(),
             ));
         }
+        if !self.inbound.contains_key(channel_key)
+            && !self.terminal_cursors.contains_key(channel_key)
+        {
+            return Err(Error::Protocol(
+                "WebSocket cursor already handed off".into(),
+            ));
+        }
         let observed = self
-            .before_refused_terminal
+            .terminal_cursors
             .get(channel_key)
             .unwrap_or(&channel.resume_cursor);
         if observed.as_deref() != Some(cursor) {
@@ -194,6 +224,7 @@ impl WebSocketChannelState {
         if let Some(inbox) = self.inbound.get_mut(channel_key)
             && !matches!(inbox.frames.last(), Some(ChannelFrame::Closed))
         {
+            self.pending_frames += 1;
             inbox.frames.push(frame);
         }
     }
@@ -213,13 +244,13 @@ impl WebSocketChannelState {
         let Some(channel) = self.state.channel(key) else {
             return RefuseChannel;
         };
-        let frames = self.inbound.values().map(|q| q.frames.len()).sum::<usize>();
-        let total = self.inbound.values().map(|q| q.bytes).sum::<usize>();
+        let frames = self.pending_frames;
+        let total = self.pending_bytes;
         let limits = self.limits();
         if inbox.frames.len() >= limits.max_channel_pending_frame_count as usize
             || frames >= limits.max_connection_pending_frame_count as usize
-            || (inbox.bytes + bytes) as u64 > limits.max_channel_pending_bytes
-            || (total + bytes) as u64 > limits.max_connection_pending_bytes
+            || inbox.bytes.saturating_add(bytes) as u64 > limits.max_channel_pending_bytes
+            || total.saturating_add(bytes) as u64 > limits.max_connection_pending_bytes
         {
             return if transient {
                 DropTransient
@@ -240,6 +271,7 @@ impl WebSocketChannelState {
             && let Some(queue) = self.inbound.get_mut(key)
         {
             queue.bytes += bytes;
+            self.pending_bytes += bytes;
         }
         decision
     }
@@ -328,8 +360,7 @@ impl WebSocketChannelState {
                     .channel(channel_key)
                     .is_some_and(|channel| channel.resume_cursor != prior)
                 {
-                    self.before_refused_terminal
-                        .insert(channel_key.clone(), prior);
+                    self.terminal_cursors.insert(channel_key.clone(), prior);
                 }
             }
             match decision {
@@ -521,8 +552,10 @@ where
                 state,
                 inbound: BTreeMap::new(),
                 outbound: Vec::new(),
+                pending_frames: 0,
+                pending_bytes: 0,
                 durable_cursors: BTreeMap::new(),
-                before_refused_terminal: BTreeMap::new(),
+                terminal_cursors: BTreeMap::new(),
                 base_url: base_url.to_owned(),
                 max_frame_bytes,
                 drain_reconnect_after_ms: None,
@@ -946,6 +979,9 @@ mod tests {
                 state.dispatch(&frame(refused)),
                 Dispatch::Continue
             ));
+            assert!(state.take_durable_cursor(&key).is_err());
+            assert_eq!(state.pending_frames, rail::DEFAULT_CHANNEL_FRAMES + 2);
+            assert!(state.pending_bytes > 0);
             assert!(state.checkpoint_exact(&key, refused).is_err());
             let frames = state.take_channel_frames(&key);
             assert_eq!(frames.len(), rail::DEFAULT_CHANNEL_FRAMES + 2);
@@ -956,6 +992,14 @@ mod tests {
             assert!(!state.inbound.contains_key(&key));
             assert!(!state.terminated);
             state.checkpoint_exact(&key, accepted).unwrap();
+            assert_eq!((state.pending_frames, state.pending_bytes), (0, 0));
+            assert_eq!(
+                state.take_durable_cursor(&key).unwrap().as_deref(),
+                Some(accepted)
+            );
+            assert!(state.checkpoint_exact(&key, accepted).is_err());
+            assert!(state.take_durable_cursor(&key).is_err());
+            assert!(state.terminal_cursors.is_empty() && state.durable_cursors.is_empty());
         });
     }
 

@@ -33,6 +33,7 @@ default = []
 native = ["dep:tokio"]
 public-mls-history = ["dep:arkret-mls"]
 route-material-test-support = []
+outbound-contract-tests = ["native"]
 wasm = ["dep:gloo-timers"]
 
 [dependencies]

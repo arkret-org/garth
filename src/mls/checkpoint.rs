@@ -154,39 +154,138 @@ pub fn encrypt_state_at(
     salt: &[u8],
     recorded_at: Timestamp,
 ) -> Result<MlsLocalCheckpointEnvelope, EnvelopeError> {
-    let key = derive_key(checkpoint_secret, salt)?;
-    let mut nonce_bytes = [0_u8; 12];
-    getrandom::fill(&mut nonce_bytes).map_err(|_| EnvelopeError::Randomness)?;
-    let nonce = Nonce::from(nonce_bytes);
-    let aad = build_aead_aad(scope_key, group_id, salt, epoch, recorded_at);
-    let cipher = ChaCha20Poly1305::new((&*key).into());
-    let ciphertext = cipher
-        .encrypt(
-            &nonce,
-            Payload {
-                msg: state_bytes,
-                aad: &aad,
-            },
-        )
-        .map_err(|_| EnvelopeError::Encryption)?;
-    Ok(MlsLocalCheckpointEnvelope {
-        scope_key: scope_key.to_owned(),
-        group_id: group_id.to_owned(),
+    CheckpointBinding::new(epoch, None).seal(
+        scope_key,
+        group_id,
         epoch,
-        admission_epoch: epoch,
-        group_state_event_id: None,
-        salt_hex: hex_encode(salt),
-        ciphertext_hex: hex_encode(&ciphertext),
-        nonce_hex: hex_encode(nonce.as_slice()),
-        recorded_at,
-        // New-epoch baseline: a freshly minted envelope is assumed to start a
-        // new epoch on this device. The reaction path re-checkpoints WITHOUT
-        // advancing the epoch and overrides this through
-        // [`MlsLocalCheckpointEnvelope::carry_epoch_started_at`].
-        epoch_started_at: recorded_at,
-        app_messages_observed: 0,
-        aead_version: AEAD_VERSION_CHACHA20_POLY1305,
-    })
+        state_bytes,
+        checkpoint_secret,
+        (salt, recorded_at),
+    )
+}
+
+/// Admission and accepted reference from the same verified group transition.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CheckpointBinding {
+    admission_epoch: u64,
+    event: Option<EventId>,
+}
+
+impl CheckpointBinding {
+    pub fn new(admission_epoch: u64, event: Option<EventId>) -> Self {
+        Self {
+            admission_epoch,
+            event,
+        }
+    }
+
+    pub fn seal_now(
+        &self,
+        scope_key: &str,
+        group_id: &str,
+        epoch: u64,
+        state_bytes: &[u8],
+        checkpoint_secret: &str,
+        salt: &[u8],
+    ) -> Result<MlsLocalCheckpointEnvelope, EnvelopeError> {
+        self.seal(
+            scope_key,
+            group_id,
+            epoch,
+            state_bytes,
+            checkpoint_secret,
+            (salt, Timestamp::now()),
+        )
+    }
+
+    fn seal(
+        &self,
+        scope_key: &str,
+        group_id: &str,
+        epoch: u64,
+        state_bytes: &[u8],
+        checkpoint_secret: &str,
+        (salt, recorded_at): (&[u8], Timestamp),
+    ) -> Result<MlsLocalCheckpointEnvelope, EnvelopeError> {
+        if self.admission_epoch > epoch {
+            return Err(EnvelopeError::Malformed(
+                "admission follows checkpoint epoch".into(),
+            ));
+        }
+        let key = derive_key(checkpoint_secret, salt)?;
+        let mut nonce_bytes = [0_u8; 12];
+        getrandom::fill(&mut nonce_bytes).map_err(|_| EnvelopeError::Randomness)?;
+        let nonce = Nonce::from(nonce_bytes);
+        let aad = build_aead_aad(scope_key, group_id, salt, epoch, recorded_at, self);
+        let cipher = ChaCha20Poly1305::new((&*key).into());
+        let ciphertext = cipher
+            .encrypt(
+                &nonce,
+                Payload {
+                    msg: state_bytes,
+                    aad: &aad,
+                },
+            )
+            .map_err(|_| EnvelopeError::Encryption)?;
+        Ok(MlsLocalCheckpointEnvelope {
+            scope_key: scope_key.to_owned(),
+            group_id: group_id.to_owned(),
+            epoch,
+            admission_epoch: self.admission_epoch,
+            group_state_event_id: self.event.clone(),
+            salt_hex: hex_encode(salt),
+            ciphertext_hex: hex_encode(&ciphertext),
+            nonce_hex: hex_encode(nonce.as_slice()),
+            recorded_at,
+            // New-epoch baseline: a freshly minted envelope is assumed to start a
+            // new epoch on this device. The reaction path re-checkpoints WITHOUT
+            // advancing the epoch and overrides this through
+            // [`MlsLocalCheckpointEnvelope::carry_epoch_started_at`].
+            epoch_started_at: recorded_at,
+            app_messages_observed: 0,
+            aead_version: AEAD_VERSION_CHACHA20_POLY1305,
+        })
+    }
+}
+
+impl MlsLocalCheckpointEnvelope {
+    pub fn binding(&self) -> CheckpointBinding {
+        CheckpointBinding::new(self.admission_epoch, self.group_state_event_id.clone())
+    }
+
+    /// Authenticate before changing a coordinate. Publish the entire result
+    /// with the accepted record in the caller's durable transaction.
+    pub fn rebind(
+        &mut self,
+        secret: &str,
+        admission: u64,
+        event: Option<EventId>,
+    ) -> Result<(), EnvelopeError> {
+        let plaintext = decrypt_envelope(self, secret)?;
+        let binding = CheckpointBinding::new(admission, event);
+        if self.binding() == binding {
+            return Ok(());
+        }
+        if self.group_state_event_id.is_some() && self.group_state_event_id != binding.event {
+            return Err(EnvelopeError::Malformed(
+                "conflicting accepted checkpoint event".into(),
+            ));
+        }
+        let salt = hex_decode(&self.salt_hex)
+            .ok_or_else(|| EnvelopeError::Malformed("salt is not hex".into()))?;
+        let mut next = binding.seal(
+            &self.scope_key,
+            &self.group_id,
+            self.epoch,
+            &plaintext,
+            secret,
+            (&salt, self.recorded_at),
+        )?;
+        next.epoch_started_at = self.epoch_started_at;
+        next.app_messages_observed = self.app_messages_observed;
+        *self = next;
+        Ok(())
+    }
 }
 
 /// Decrypt the envelope and return the inner state bytes (the SDK's
@@ -222,6 +321,7 @@ fn decrypt_envelope_aead_v1(
         &salt,
         envelope.epoch,
         envelope.recorded_at,
+        &envelope.binding(),
     );
     let cipher = ChaCha20Poly1305::new((&*key).into());
     cipher
@@ -247,9 +347,8 @@ fn build_aead_aad(
     salt: &[u8],
     epoch: u64,
     recorded_at: Timestamp,
+    binding: &CheckpointBinding,
 ) -> Vec<u8> {
-    // Admission and the accepted Event reference are installed by the host
-    // after acceptance. Only values fixed at sealing time belong here.
     let mut out = MLS_ENVELOPE_MAGIC.to_vec();
     out.push(AEAD_VERSION_CHACHA20_POLY1305);
     for field in [scope.as_bytes(), group.as_bytes(), salt] {
@@ -257,6 +356,16 @@ fn build_aead_aad(
         out.extend_from_slice(field);
     }
     out.extend_from_slice(&epoch.to_be_bytes());
+    out.extend_from_slice(&binding.admission_epoch.to_be_bytes());
+    match &binding.event {
+        None => out.push(0),
+        Some(event) => {
+            out.push(1);
+            let bytes = event.as_str().as_bytes();
+            out.extend_from_slice(&(bytes.len() as u64).to_be_bytes());
+            out.extend_from_slice(bytes);
+        }
+    }
     out.extend_from_slice(&recorded_at.as_nanosecond().to_be_bytes());
     out
 }
@@ -418,5 +527,25 @@ mod tests {
                 .app_messages_observed,
             12
         );
+    }
+
+    #[test]
+    fn accepted_coordinates_require_authenticated_atomic_resealing() {
+        let mut e = encrypt_state(REALM, "g", 7, b"state", "secret", &fixed_salt()).unwrap();
+        let original = e.clone();
+        let id = EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [8; 32]);
+        assert!(e.rebind("bad", 2, Some(id.clone())).is_err());
+        assert_eq!(e, original);
+        e.rebind("secret", 2, Some(id.clone())).unwrap();
+        assert_ne!(e.nonce_hex, original.nonce_hex);
+        assert_eq!(e.recorded_at, original.recorded_at);
+        assert_eq!(decrypt_envelope(&e, "secret").unwrap().as_slice(), b"state");
+        let mut edited = e.clone();
+        edited.admission_epoch = 3;
+        assert!(edited.rebind("secret", 2, Some(id)).is_err());
+        edited = e.clone();
+        edited.group_state_event_id = None;
+        assert!(decrypt_envelope(&edited, "secret").is_err());
+        assert!(e.rebind("secret", 2, None).is_err());
     }
 }
