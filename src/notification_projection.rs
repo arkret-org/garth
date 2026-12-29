@@ -50,6 +50,30 @@ pub struct NotificationRowChanges {
 }
 
 impl NotificationBaseline {
+    /// Snapshot metadata for hosts checkpointing pending rows individually.
+    /// Persist this header and both collections in the same cursor transaction.
+    pub fn checkpoint_header(&self) -> Self {
+        Self {
+            pending: self.pending.as_ref().map(|pending| PendingBaseline {
+                recipient: pending.recipient.clone(),
+                snapshot_cursor: pending.snapshot_cursor.clone(),
+                rows: Default::default(),
+                live_overrides: Default::default(),
+            }),
+            completed_snapshot: self.completed_snapshot.clone(),
+        }
+    }
+
+    /// Frozen and live rows that are still private to the unfinished baseline.
+    pub fn pending_rows(&self) -> Option<&imbl::OrdMap<String, NotificationDelta>> {
+        self.pending.as_ref().map(|pending| &pending.rows)
+    }
+
+    /// Live updates, including deletions, take precedence over later frozen pages.
+    pub fn pending_overrides(&self) -> Option<&imbl::OrdSet<String>> {
+        self.pending.as_ref().map(|pending| &pending.live_overrides)
+    }
+
     pub fn apply_frame(
         &mut self,
         recipient: &AccountId,
