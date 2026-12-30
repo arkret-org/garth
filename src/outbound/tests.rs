@@ -213,14 +213,14 @@ enum Scripted {
 
 struct ScriptedTransport {
     script: Scripted,
-    calls: AtomicUsize,
+    calls: Arc<AtomicUsize>,
 }
 
 impl ScriptedTransport {
     fn new(script: Scripted) -> Self {
         Self {
             script,
-            calls: AtomicUsize::new(0),
+            calls: Arc::new(AtomicUsize::new(0)),
         }
     }
 }
@@ -1008,15 +1008,167 @@ async fn native_store_reopens_with_the_exact_frozen_submission() {
 }
 
 #[cfg(feature = "native")]
+#[derive(Clone, Copy)]
+struct AtClock(Timestamp);
+
+#[cfg(feature = "native")]
+impl HostClock for AtClock {
+    fn now(&self) -> Timestamp {
+        self.0
+    }
+}
+
+#[cfg(feature = "native")]
+#[tokio::test]
+async fn prepared_submission_reopens_the_original_after_writer_refusal_or_cancellation() {
+    for cancel in [false, true] {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("queue.json");
+        let engine = OutboundEngine::new(crate::FileStore::open(&path).unwrap(), FixedClock)
+            .with_readback_on_uncertainty();
+        let original = submission(3);
+        engine.enqueue(original.clone()).await.unwrap();
+        let options = ClientRequestOptions::default();
+        let transport = ScriptedTransport::new(Scripted::Accept);
+        let calls = Arc::clone(&transport.calls);
+        let preparing = tokio::sync::Notify::new();
+        let signal = &preparing;
+        let mut send = Box::pin(engine.submit_next_prepared::<ScriptedTransport, _, _>(
+            &options,
+            |request| async move {
+                verify_fixture(request).await?;
+                if cancel {
+                    signal.notify_one();
+                    std::future::pending::<()>().await;
+                }
+                tokio::task::yield_now().await;
+                Err("writer unavailable".to_owned())
+            },
+        ));
+        if cancel {
+            tokio::select! {
+                _ = preparing.notified() => {}
+                _ = &mut send => panic!("writer preparation must be pending"),
+            }
+            assert!(engine.store().recover_abandoned_claims().await.is_err());
+        } else {
+            assert!(matches!(
+                (&mut send).await.unwrap(),
+                OutboundEngineOutcome::Retry { .. }
+            ));
+        }
+        drop(send);
+        let item = engine.snapshot().await.unwrap().items.pop().unwrap();
+        assert_eq!(item.submission, original);
+        assert!(!item.transport_started);
+        assert_eq!(
+            item.status,
+            if cancel {
+                SendQueueStatus::Forwarding
+            } else {
+                SendQueueStatus::Queued
+            }
+        );
+        let retry_at = Timestamp::from_millisecond(item.next_attempt_at_ms).unwrap();
+        drop(engine);
+        let store = crate::FileStore::open(&path).unwrap();
+        store.recover_abandoned_claims().await.unwrap();
+        let reopened = OutboundEngine::new(store, AtClock(retry_at)).with_readback_on_uncertainty();
+        let expected = original.request.clone();
+        let outcome = reopened
+            .submit_next_prepared(&options, |request| async move {
+                assert_eq!(request, expected);
+                Ok((
+                    verify_fixture(request).await?,
+                    AuthorityClient::new(transport),
+                ))
+            })
+            .await
+            .unwrap();
+        let OutboundEngineOutcome::Committed { item, .. } = outcome else {
+            panic!("the original should commit once the writer is available");
+        };
+        assert_eq!(item.request(), &original.request);
+        assert_eq!(item.attempts, 2);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+}
+
+#[cfg(feature = "native")]
+#[tokio::test]
+async fn prepared_submission_cannot_replace_the_frozen_request() {
+    let engine = engine().with_readback_on_uncertainty();
+    let original = submission(3);
+    engine.enqueue(original.clone()).await.unwrap();
+    let transport = ScriptedTransport::new(Scripted::Accept);
+    let calls = Arc::clone(&transport.calls);
+    let outcome = engine
+        .submit_next_prepared(&ClientRequestOptions::default(), |_| async move {
+            Ok((
+                verify_fixture(submission(4).request).await?,
+                AuthorityClient::new(transport),
+            ))
+        })
+        .await
+        .unwrap();
+    let OutboundEngineOutcome::Retry { item, .. } = outcome else {
+        panic!("a different verified request cannot replace a local claim");
+    };
+    assert_eq!(item.submission, original);
+    assert_eq!(item.status, SendQueueStatus::Queued);
+    assert!(!item.transport_started);
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+}
+
+#[cfg(feature = "native")]
+#[tokio::test]
+async fn prepared_submission_cancelled_in_transport_is_readback_only_after_restart() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("queue.json");
+    let engine = OutboundEngine::new(crate::FileStore::open(&path).unwrap(), FixedClock)
+        .with_readback_on_uncertainty();
+    let original = submission(3);
+    engine.enqueue(original.clone()).await.unwrap();
+    let options = ClientRequestOptions::default();
+    let started = Arc::new(tokio::sync::Notify::new());
+    let transport = ScriptedTransport::new(Scripted::Block(
+        Arc::clone(&started),
+        Arc::new(tokio::sync::Notify::new()),
+    ));
+    let calls = Arc::clone(&transport.calls);
+    let mut send = Box::pin(engine.submit_next_prepared(&options, |request| async move {
+        Ok((
+            verify_fixture(request).await?,
+            AuthorityClient::new(transport),
+        ))
+    }));
+    tokio::select! {
+        _ = started.notified() => {}
+        _ = &mut send => panic!("the transport must be pending"),
+    }
+    drop(send);
+    drop(engine);
+    let store = crate::FileStore::open(&path).unwrap();
+    store.recover_abandoned_claims().await.unwrap();
+    let reopened = OutboundEngine::new(store, FixedClock).with_readback_on_uncertainty();
+    let outcome = reopened
+        .submit_next_prepared::<ScriptedTransport, _, _>(&options, |_| async {
+            panic!("an uncertain submission must never prepare another writer")
+        })
+        .await
+        .unwrap();
+    assert_eq!(outcome, OutboundEngineOutcome::Idle);
+    let item = reopened.snapshot().await.unwrap().items.pop().unwrap();
+    assert_eq!(item.submission, original);
+    assert_eq!(item.status, SendQueueStatus::AwaitingConfirmation);
+    assert!(item.transport_started);
+    assert_eq!(item.attempts, 1);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
+#[cfg(feature = "native")]
 #[tokio::test]
 async fn a_local_guard_survives_restart_without_network_or_reauthoring() {
-    #[derive(Clone, Copy)]
-    struct AtClock(Timestamp);
-    impl HostClock for AtClock {
-        fn now(&self) -> Timestamp {
-            self.0
-        }
-    }
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("garth-state.json");
     let engine = OutboundEngine::new(crate::FileStore::open(&path).unwrap(), FixedClock);

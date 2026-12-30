@@ -14,7 +14,6 @@ use std::time::Duration;
 
 use arkret_canonical::Timestamp;
 use arkret_http_client::ClientRequestOptions;
-#[cfg(test)]
 use arkret_identity::VerifiedSubmission;
 use arkret_models_kernel::authority_commit::{
     SelfAuthoritySubmitRequestBody, SelfAuthoritySubmitResponseBody,
@@ -741,6 +740,57 @@ where
             >,
         >,
     {
+        self.submit_next_using::<T, _, _, _>(
+            options,
+            move |request| async move { gate(request).await.map(|verified| (verified, authority)) },
+            observe_failure,
+        )
+        .await
+    }
+
+    /// Resolve a request-bound authority while the claim is still local.
+    /// Preparation may verify the frozen request and refresh the writer's
+    /// authorization, but must never submit. Only the returned transport may
+    /// send, after the engine has durably recorded the handoff.
+    pub async fn submit_next_prepared<T, G, F>(
+        &self,
+        options: &ClientRequestOptions,
+        prepare: G,
+    ) -> Result<OutboundEngineOutcome>
+    where
+        T: AuthorityTransport,
+        G: FnOnce(SelfAuthoritySubmitRequestBody) -> F,
+        F: Future<
+            Output = std::result::Result<
+                (
+                    VerifiedSubmission<SelfAuthoritySubmitRequestBody>,
+                    AuthorityClient<T>,
+                ),
+                String,
+            >,
+        >,
+    {
+        self.submit_next_using::<T, _, _, _>(options, prepare, |_| {})
+            .await
+    }
+
+    async fn submit_next_using<T, A, G, F>(
+        &self,
+        options: &ClientRequestOptions,
+        prepare: G,
+        observe_failure: impl FnOnce(&Error),
+    ) -> Result<OutboundEngineOutcome>
+    where
+        T: AuthorityTransport,
+        A: std::borrow::Borrow<AuthorityClient<T>>,
+        G: FnOnce(SelfAuthoritySubmitRequestBody) -> F,
+        F: Future<
+            Output = std::result::Result<
+                (VerifiedSubmission<SelfAuthoritySubmitRequestBody>, A),
+                String,
+            >,
+        >,
+    {
         // Never hold the state-file transaction lock across transport I/O.
         // The OS releases this second lock even on abrupt process exit.
         #[cfg(not(target_arch = "wasm32"))]
@@ -769,14 +819,25 @@ where
 
         let mut submission = claimed.submission.clone();
         let event_id = submission.event_id.clone();
-        let verified = match gate(submission.request.clone()).await {
-            Ok(verified) => verified,
+        let (verified, authority) = match prepare(submission.request.clone()).await {
+            Ok(ready) => ready,
             Err(reason) => {
                 return self
                     .defer_claimed(claimed, reason, self.clock.now(), None)
                     .await;
             }
         };
+        if verified.wire() != &submission.request {
+            return self
+                .defer_claimed(
+                    claimed,
+                    "prepared request differs from the frozen submission".to_owned(),
+                    self.clock.now(),
+                    None,
+                )
+                .await;
+        }
+        let authority: &AuthorityClient<T> = std::borrow::Borrow::borrow(&authority);
         // The host gate may await a resource read. A withdrawal or another
         // worker can supersede this claim before the transport handoff.
         let claim_id = event_id.clone();
