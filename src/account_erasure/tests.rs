@@ -184,7 +184,10 @@ impl Fixture {
 #[test]
 fn distinct_issuers_and_the_empty_peer_proof_are_independently_required() {
     let mut f = Fixture::new(false, Some(vec![]));
-    assert!(f.verify().unwrap().is_complete());
+    let complete = f.verify().unwrap();
+    assert!(complete.is_complete());
+    assert_eq!(complete.missing_issuers().unwrap().count(), 0);
+    assert_eq!(complete.missing_boundaries().unwrap().count(), 0);
     f.status.peers[0].mandatory_storage_boundaries = vec![ErasureStorageBoundary::BlobStore];
     assert!(f.verify().is_err(), "changed peer table");
     let manifest = f.status.affected_peer_manifest.as_mut().unwrap();
@@ -204,6 +207,14 @@ fn distinct_issuers_and_the_empty_peer_proof_are_independently_required() {
     let missing = f.verify().unwrap();
     assert!(!missing.feedback_complete());
     assert!(!missing.is_complete());
+    assert!(
+        missing
+            .missing_issuers()
+            .unwrap()
+            .eq([&f.status.peers[0].service_id])
+    );
+    // The home-signed mandatory floor alone cannot establish the peer's manifest.
+    assert_eq!(missing.missing_boundaries().unwrap().count(), 0);
 }
 
 #[test]
@@ -213,12 +224,85 @@ fn coincident_authority_and_home_still_need_one_manifest_and_one_winner() {
     f.status.receipts.push(f.status.receipts[0].clone());
     assert!(f.verify().is_err());
     f.status.receipts.pop();
+    let winner = f.status.receipts.pop().unwrap();
+    f.status.erasure_state = ErasureState::ErasurePending;
+    let sealed = f.verify().unwrap();
+    assert!(sealed.missing_issuers().unwrap().eq([&f.authority]));
+    assert_eq!(sealed.missing_boundaries().unwrap().count(), 0);
+    f.status.receipts.push(winner);
+    f.status.erasure_state = ErasureState::Completed;
     f.status.affected_peer_manifest = None;
     assert!(f.verify().is_err());
     f.status.erasure_state = ErasureState::ErasurePending;
     let missing = f.verify().unwrap();
     assert!(!missing.feedback_complete());
     assert!(!missing.is_complete());
+    assert!(missing.missing_issuers().is_none());
+    assert!(missing.missing_boundaries().is_none());
+}
+
+#[test]
+fn sealed_cut_separates_silent_issuers_from_missing_signed_boundaries() {
+    use ErasureStorageBoundary::{BlobStore, ProjectionStore, SearchIndex};
+
+    let mut f = Fixture::new(false, Some(vec![]));
+    f.status.erasure_state = ErasureState::ErasurePending;
+    let peer = &f.status.peers[0].service_id;
+    f.status.receipts.retain(|r| &r.issuer_id != peer);
+    let home = &f.application.account_id.station_id;
+    let held = f
+        .status
+        .receipts
+        .iter_mut()
+        .find(|r| &r.issuer_id == home)
+        .unwrap();
+    held.applicable_storage_boundaries = vec![BlobStore, ProjectionStore, SearchIndex];
+    held.outcome = ErasureAttemptOutcome::BlockedByLegalHold;
+    held.legal_hold_ref = Some(canonical_sha256(&"retained").unwrap());
+    held.erased_classes = Some(vec![]);
+    sign_winner(held, HOME);
+    let mut partial = held.clone();
+    partial.receipt_id = "ak:receipt:0196419b-0000-7000-8000-000000000102".into();
+    partial.scope.as_mut().unwrap().storage_boundary = SearchIndex;
+    partial.outcome = ErasureAttemptOutcome::PartiallyCompleted;
+    partial.legal_hold_ref = None;
+    sign_winner(&mut partial, HOME);
+    let origin = f
+        .status
+        .receipts
+        .iter_mut()
+        .find(|r| r.issuer_id == f.authority)
+        .unwrap();
+    origin.applicable_storage_boundaries = vec![BlobStore, SearchIndex];
+    sign_winner(origin, ORIGIN);
+    let index = f
+        .status
+        .receipts
+        .iter()
+        .position(|r| &r.issuer_id == home)
+        .unwrap();
+    f.status.receipts.insert(index + 1, partial);
+
+    let verified = f.verify_pages(f.split()).unwrap();
+    assert!(!verified.feedback_complete());
+    assert!(!verified.is_complete());
+    assert_eq!(verified.legal_holds().count(), 1);
+    assert_eq!(verified.partial_results().count(), 1);
+    assert!(verified.missing_issuers().unwrap().eq([peer]));
+    let missing = verified.missing_boundaries().unwrap().collect::<Vec<_>>();
+    assert_eq!(missing.len(), 2);
+    assert!(missing.contains(&(home, ProjectionStore)));
+    assert!(missing.contains(&(&f.authority, SearchIndex)));
+
+    f.status.receipts.retain(|r| r.issuer_id != f.authority);
+    let silent = f.verify().unwrap();
+    assert!(silent.missing_issuers().unwrap().eq([&f.authority, peer]));
+    assert!(
+        silent
+            .missing_boundaries()
+            .unwrap()
+            .eq([(home, ProjectionStore)])
+    );
 }
 
 #[test]
@@ -308,6 +392,8 @@ fn partial_feedback_covers_a_boundary_without_proving_deletion() {
     let verified = f.verify().unwrap();
     assert!(verified.feedback_complete());
     assert!(!verified.is_complete());
+    assert_eq!(verified.missing_issuers().unwrap().count(), 0);
+    assert_eq!(verified.missing_boundaries().unwrap().count(), 0);
     assert_eq!(verified.legal_holds().count(), 0);
     let mut results = verified.partial_results();
     assert_eq!(&results.next().unwrap().issuer_id, peer);
@@ -327,6 +413,8 @@ fn hold_is_disclosed_and_only_its_signed_successor_can_complete() {
     f.status.erasure_state = ErasureState::ErasurePending;
     let pending = f.verify().unwrap();
     assert!(pending.feedback_complete());
+    assert_eq!(pending.missing_issuers().unwrap().count(), 0);
+    assert_eq!(pending.missing_boundaries().unwrap().count(), 0);
     assert_eq!(pending.partial_results().count(), 0);
     assert!(!pending.is_complete());
     assert_eq!(

@@ -15,6 +15,7 @@ use arkret_models_identity::{
 use arkret_models_kernel::governance::erasure::{
     AccountErasureCoverage, AccountErasureEvidence, AccountErasureEvidenceAssembler,
     AccountErasureStatusResponseBody, ErasureAttemptOutcome, ErasureReceipt,
+    ErasureStorageBoundary,
 };
 use arkret_wire::{DidCoreId, DidUrl};
 
@@ -45,6 +46,57 @@ impl VerifiedErasureStatus {
     /// of copies outside the declared storage boundaries.
     pub fn is_complete(&self) -> bool {
         self.coverage.erasure_complete
+    }
+
+    /// Issuers with no signed feedback in this sealed cut, including peers
+    /// with an empty mandatory floor. The holder cannot infer a timeout.
+    /// Returns None before the home seal fixes the set of issuers.
+    pub fn missing_issuers(&self) -> Option<impl Iterator<Item = &DidCoreId>> {
+        let seal = self.evidence.affected_peer_manifest.as_ref()?;
+        let home = &seal.account_id.station_id;
+        let authority = &seal.account_authority_id;
+        // The verified peer table excludes both home and authority. Winners
+        // are ordered by the UTF-8 bytes of the issuer and boundary.
+        Some(
+            std::iter::once(home)
+                .chain((authority != home).then_some(authority))
+                .chain(self.evidence.peers.iter().map(|peer| &peer.service_id))
+                .filter(move |issuer| {
+                    self.evidence
+                        .receipts
+                        .binary_search_by(|r| r.issuer_id.as_str().cmp(issuer.as_str()))
+                        .is_err()
+                }),
+        )
+    }
+
+    /// Boundaries declared by a responding issuer but lacking a winner.
+    /// Returns None before sealing. Only an issuer's own signed manifest
+    /// establishes its complete set. A hold or partial result covers its slot.
+    pub fn missing_boundaries(
+        &self,
+    ) -> Option<impl Iterator<Item = (&DidCoreId, ErasureStorageBoundary)>> {
+        self.evidence.affected_peer_manifest.as_ref()?;
+        Some(
+            self.evidence
+                .receipts
+                .chunk_by(|a, b| a.issuer_id == b.issuer_id)
+                .flat_map(|winners| {
+                    let first = &winners[0];
+                    first
+                        .applicable_storage_boundaries
+                        .iter()
+                        .copied()
+                        .filter(move |boundary| {
+                            !winners.iter().any(|r| {
+                                r.scope
+                                    .as_ref()
+                                    .is_some_and(|scope| scope.storage_boundary == *boundary)
+                            })
+                        })
+                        .map(move |boundary| (&first.issuer_id, boundary))
+                }),
+        )
     }
 
     /// A signed zero-obligation statement counts as feedback from that peer.
