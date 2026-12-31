@@ -139,27 +139,12 @@ pub async fn verified_directory_device(
         return Err(rejected("device generation belongs to another account"));
     }
     let generation = Some(&generation.generation_state);
-    // The Station's observation time is not a client-side not-before.
-    // The observation must itself fall within the original authorization.
-    if !row.is_usable_in_generation(generation)
-        || !arkret_wire::ProtocolTimeToleranceScenario::EndpointAttestation.accepts_window(
-            projection.attested_at,
-            projection.expires_at,
-            now,
-        )
-        || !arkret_wire::ProtocolTimeToleranceScenario::DeviceWindow.accepts_at(
-            projection.authorization_window.not_before,
-            projection.attested_at,
-        )
-        || !arkret_wire::ProtocolTimeToleranceScenario::ScheduledAuthorization
-            .accepts_at(projection.authorization_window.not_before, now)
-        || projection
-            .authorization_window
-            .expires_at
-            .is_some_and(|expiry| expiry < projection.expires_at)
-    {
-        return Err(rejected("device has no live authorization at this cut"));
+    if !row.is_usable_in_generation(generation) {
+        return Err(rejected(
+            "device authorization generation is no longer current",
+        ));
     }
+    projection.validate_online_at(now)?;
     let entry = outcome
         .endpoint_auth_bundles
         .iter()
