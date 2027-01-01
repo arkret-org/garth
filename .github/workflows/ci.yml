@@ -17,7 +17,11 @@ jobs:
     strategy:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: >-
+      ${{ matrix.os == 'macos-latest' &&
+          github.ref == 'refs/heads/main' &&
+          github.event_name == 'push' &&
+          vars.MACOS_ARM64_RUNNER || matrix.os }}
     steps:
       - name: Checkout garth
         uses: actions/checkout@v4
@@ -73,7 +77,10 @@ jobs:
 
   ios:
     name: iOS compile gate
-    runs-on: macos-latest
+    runs-on: >-
+      ${{ github.ref == 'refs/heads/main' &&
+          github.event_name == 'push' &&
+          vars.MACOS_ARM64_RUNNER || 'macos-latest' }}
     steps:
       - uses: actions/checkout@v4
         with:
