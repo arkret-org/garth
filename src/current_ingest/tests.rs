@@ -156,6 +156,204 @@ fn floor_product_fixture() -> FloorProductFixture {
     }
 }
 
+#[test]
+fn call_mls_floor_requires_its_parent_lifecycle_roster_and_exact_key_cut() {
+    use arkret_models_collaboration::events_payloads::call::{
+        CALL_ROSTER_WRITE_INDEX, CallRosterCurrentValue, CallRosterSource,
+    };
+    use arkret_wire::{CallId, MlsGroupValue, ScopeRef};
+
+    let mut fixture = floor_product_fixture();
+    let event =
+        |seed| arkret_wire::EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [seed; 32]);
+    let parent = fixture.head.stream_ref.scope_ref();
+    let call_id = CallId::from_event_id(&event(21));
+    let scope = ScopeRef::call(parent.clone(), call_id.clone()).unwrap();
+    let mut commit = json!({
+        "stream_ref": fixture.head.stream_ref, "stream_position": 3,
+        "previous_commit_id": StreamCommitId::from_digest([3; 32]),
+        "event_id": event(22), "governance_generation": "0",
+        "authority_ref": fixture.realm.event_id(), "committed_at": "2026-10-15T00:00:00.000Z"
+    });
+    commit["commit_id"] = json!(StreamCommitId::from_digest(arkret_canonical::sha256_bytes(
+        arkret_canonical::canonical_json_bytes(&commit).unwrap(),
+    )));
+    commit["signature"] = json!({
+        "verification_method":"did:web:station.example#authority",
+        "created_at":"2026-10-15T00:00:00.000Z", "signature":"A".repeat(86)
+    });
+    let commit: arkret_wire::StreamCommit = serde_json::from_value(commit).unwrap();
+    let source = CallRosterSource {
+        tag_id: format!("{}:{CALL_ROSTER_WRITE_INDEX}", commit.event_ref),
+        source_commit: commit.clone(),
+        value: serde_json::from_value(json!({"operation":"join","participant":{
+            "actor_id":arkret_wire::ActorId::account(arkret_wire::AccountId::new(
+                "ak:did_core:web:alice.example".parse().unwrap(),
+                "ak:did_core:web:station.example".parse().unwrap(),
+            )), "endpoint":{"kind":"device","device_id":crate::test_fixtures::device_id()}
+        }}))
+        .unwrap(),
+    };
+    fixture.head.stream_position = 4;
+    fixture.head.commit_id = StreamCommitId::from_digest([5; 32]);
+    let mut rows = fixture.rows.clone();
+    rows.push(CurrentState::Value {
+        selector: CurrentSelector::CallState {
+            call_id: call_id.clone(),
+        },
+        revision: CurrentRevision {
+            commit_id: StreamCommitId::from_digest([3; 32]),
+            stream_position: 2,
+        },
+        value: json!({"from":null,"to":"ringing"}),
+    });
+    let group = |scope_ref, effective_scope, covered_key_access_revision| CurrentState::Value {
+        selector: CurrentSelector::MlsGroup { scope_ref },
+        revision: CurrentRevision {
+            commit_id: fixture.head.commit_id.clone(),
+            stream_position: 4,
+        },
+        value: json!(MlsGroupValue {
+            effective_scope,
+            genesis_event_ref: event(23),
+            current_mls_commit_event_ref: event(23),
+            cipher_suite: arkret_wire::NonEmptyString::new(
+                "MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519"
+            )
+            .unwrap(),
+            epoch: 0,
+            current_key_access_revision: 1,
+            covered_key_access_revision,
+            public_tree_ref: arkret_wire::BlobRef::from_bytes(&[24]),
+        }),
+    };
+    rows.push(group(scope.clone(), scope.clone(), 0));
+    assert!(fixture.validate(&rows).is_err());
+    rows.push(CurrentState::Value {
+        selector: CurrentSelector::CallRoster {
+            call_id: call_id.clone(),
+        },
+        revision: CurrentRevision {
+            commit_id: commit.commit_id,
+            stream_position: commit.stream_position,
+        },
+        value: json!(CallRosterCurrentValue::apply_delta(None, source, None).unwrap()),
+    });
+    fixture.validate(&rows).unwrap();
+    let foreign = ScopeRef::call(
+        ScopeRef::Realm {
+            realm_id: arkret_wire::RealmId::from_event_id(&event(25)),
+        },
+        call_id,
+    )
+    .unwrap();
+    let other = ScopeRef::call(parent.clone(), CallId::from_event_id(&event(26))).unwrap();
+    let slot = rows.len() - 2;
+    for invalid in [
+        group(foreign.clone(), foreign, 0),
+        group(other.clone(), other, 0),
+        group(scope.clone(), parent, 0),
+        group(scope.clone(), scope, 2),
+    ] {
+        rows[slot] = invalid;
+        assert!(fixture.validate(&rows).is_err());
+    }
+}
+
+#[test]
+fn capture_floor_pairs_pending_and_stopped_rows_by_call_segment_and_kind() {
+    let fixture = floor_product_fixture();
+    let event =
+        |seed| arkret_wire::EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [seed; 32]);
+    let call_id = arkret_wire::CallId::from_event_id(&event(31));
+    let recording_id = arkret_wire::CallRecordingId::new("segment-1").unwrap();
+    let row = |selector, value| CurrentState::Value {
+        selector,
+        value,
+        revision: CurrentRevision {
+            commit_id: fixture.head.commit_id.clone(),
+            stream_position: fixture.head.stream_position,
+        },
+    };
+    let mut rows = fixture.rows.clone();
+    rows.push(row(
+        CurrentSelector::CallState {
+            call_id: call_id.clone(),
+        },
+        json!({"from":"connecting","to":"active"}),
+    ));
+    let permission = CurrentSelector::CallRecordingState {
+        call_id: call_id.clone(),
+        recording_id: recording_id.clone(),
+    };
+    let result = CurrentSelector::CallRecordingArtifact {
+        call_id: call_id.clone(),
+        recording_id: recording_id.clone(),
+    };
+    rows.push(row(
+        result.clone(),
+        json!({"status":"pending","details":{
+            "retention":{"consent_confirmed":true},"recording_start_event_id":event(33),
+            "key_ref":{"algorithm":"MLS","group_state_ref":event(32)}
+        }}),
+    ));
+    assert!(fixture.validate(&rows).is_err());
+    let index = rows.len();
+    rows.push(row(permission.clone(), json!("recording")));
+    fixture.validate(&rows).unwrap();
+    let transcript = |segment: arkret_wire::CallRecordingId| {
+        [
+            row(
+                CurrentSelector::CallTranscriptState {
+                    call_id: call_id.clone(),
+                    recording_id: segment.clone(),
+                },
+                json!("transcribing"),
+            ),
+            row(
+                CurrentSelector::CallTranscriptArtifact {
+                    call_id: call_id.clone(),
+                    recording_id: segment,
+                },
+                json!({"status":"pending","details":{
+                    "retention":{"consent_confirmed":true},"transcript_start_event_id":event(35),
+                    "key_ref":{"algorithm":"MLS","group_state_ref":event(32)}
+                }}),
+            ),
+        ]
+    };
+    let mut paired = rows.clone();
+    paired.extend(transcript(
+        arkret_wire::CallRecordingId::new("segment-2").unwrap(),
+    ));
+    fixture.validate(&paired).unwrap();
+    paired.truncate(rows.len());
+    paired.extend(transcript(recording_id.clone()));
+    assert!(fixture.validate(&paired).is_err());
+    paired[index - 1..].rotate_left(2);
+    assert!(fixture.validate(&paired).is_err());
+    rows[index] = row(
+        CurrentSelector::CallTranscriptState {
+            call_id,
+            recording_id,
+        },
+        json!("transcribing"),
+    );
+    assert!(fixture.validate(&rows).is_err());
+    rows[index] = row(permission.clone(), json!("stopped"));
+    fixture.validate(&rows).unwrap();
+    rows[index - 1] = row(
+        result,
+        json!({"status":"failed","details":{
+            "recording_start_event_id":event(33),"recording_stop_event_id":event(34),
+            "failure_reason_code":"storage_failed"
+        }}),
+    );
+    fixture.validate(&rows).unwrap();
+    rows[index] = row(permission, json!("recording"));
+    assert!(fixture.validate(&rows).is_err());
+}
+
 fn invite_link_rows(fixture: &FloorProductFixture) -> Vec<CurrentState> {
     let create = arkret_wire::EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [11; 32]);
     let link = arkret_wire::RealmInviteLinkId::from_event_id(&create);

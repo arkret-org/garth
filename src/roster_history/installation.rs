@@ -3,6 +3,20 @@ use arkret_wire::EventKind;
 
 use super::*;
 
+fn require_roster_scope(
+    stream: &arkret_wire::StreamRef,
+    scope: &arkret_wire::ScopeRef,
+    installed: &arkret_wire::ScopeRef,
+) -> Result<(), String> {
+    // Calls share the parent stream, never the parent or a sibling's group.
+    if installed != scope
+        || *stream != arkret_wire::StreamRef::from_scope(scope, None).map_err(unavailable)?
+    {
+        return Err("MLS roster differs from its authority stream or installed group".into());
+    }
+    Ok(())
+}
+
 /// Report a proven roster conflict before returning a verification failure.
 pub async fn install_roster_bindings(
     source: &OwnStationStateClient,
@@ -13,8 +27,8 @@ pub async fn install_roster_bindings(
     let authority = source.session().map_err(unavailable)?.account_id().clone();
     let transition = crate::mls::accepted_artifact::accepted_mls_transition(accepted_commit)?;
     let scope = &transition.effective_scope;
+    require_roster_scope(&accepted_commit.commit.stream_ref, scope, group.scope())?;
     if accepted_commit.event.kind != EventKind::MlsCommit
-        || &accepted_commit.commit.stream_ref.scope_ref() != scope
         || group.epoch() != transition.next_epoch
         || group.group_id() != transition.mls_group_id
     {
@@ -94,4 +108,23 @@ pub async fn install_roster_bindings(
         return Err(error);
     }
     Ok(peer.genesis_event_ref)
+}
+
+#[test]
+fn roster_accepts_only_the_matching_call_on_its_parent_stream() {
+    use arkret_wire::{CallId, EventId, RealmId, ScopeRef, StreamRef};
+
+    let event = |seed| EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [seed; 32]);
+    let stream = crate::test_fixtures::realm_stream();
+    let parent = stream.scope_ref();
+    let child = |seed| ScopeRef::call(parent.clone(), CallId::from_event_id(&event(seed))).unwrap();
+    let call = child(9);
+    let foreign = StreamRef::Realm {
+        realm_id: RealmId::from_event_id(&event(11)),
+    };
+    assert!(require_roster_scope(&stream, &parent, &parent).is_ok());
+    assert!(require_roster_scope(&stream, &call, &call).is_ok());
+    assert!(require_roster_scope(&stream, &call, &parent).is_err());
+    assert!(require_roster_scope(&stream, &call, &child(10)).is_err());
+    assert!(require_roster_scope(&foreign, &call, &call).is_err());
 }

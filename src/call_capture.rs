@@ -250,7 +250,7 @@ fn capture_selector(
     }
 }
 
-fn capture_state_is_active(row: &CurrentState) -> crate::Result<bool> {
+pub(crate) fn capture_state_is_active(row: &CurrentState) -> crate::Result<bool> {
     let CurrentState::Value {
         selector, value, ..
     } = row;

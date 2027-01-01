@@ -4,13 +4,14 @@ use std::collections::BTreeMap;
 use std::future::Future;
 
 use arkret_canonical::Timestamp;
+use arkret_models_collaboration::call_signal::CallSignalKind;
 use arkret_models_collaboration::signal_plaintext::{
     SignalPlaintext, SignalSequenceDecision, SignalSequenceDomain, SignalSequenceHighWater,
     open_signal_plaintext,
 };
 use arkret_models_collaboration::{SignalDeliveryAuthority, SignalStreamFrame};
 use arkret_signatures::{PublicKeyMaterial, verify_ed25519_signal_proof};
-use arkret_wire::{SignalEnvelope, StationSigningKey};
+use arkret_wire::{CallId, ScopeRef, SignalEnvelope, StationSigningKey};
 
 use crate::{Error, MaybeSend, MaybeSendSync, Result};
 
@@ -71,6 +72,14 @@ pub struct SignalReceiver {
     high_waters: BTreeMap<String, SignalSequenceHighWater>,
 }
 
+fn call_signal_scope_matches(scope: &ScopeRef, call_id: &CallId, kind: CallSignalKind) -> bool {
+    match kind {
+        CallSignalKind::Invite | CallSignalKind::Reject => scope.validate_chat().is_ok(),
+        _ => matches!(scope, ScopeRef::Call { parent_scope, call_id: id }
+            if parent_scope.validate_chat().is_ok() && id == call_id),
+    }
+}
+
 impl SignalReceiver {
     pub fn new() -> Self {
         Self::default()
@@ -109,11 +118,11 @@ impl SignalReceiver {
                 "Signal plaintext class does not match its authenticated envelope".to_owned(),
             ));
         }
-        if matches!(&plaintext, SignalPlaintext::CallSignal(_))
-            && !matches!(&envelope.scope_ref, arkret_wire::ScopeRef::Realm { .. })
+        if let SignalPlaintext::CallSignal(call) = &plaintext
+            && !call_signal_scope_matches(&envelope.scope_ref, &call.call_id, call.signal.kind())
         {
             return Err(Error::Protocol(
-                "Call Signal requires an ordinary Realm scope".into(),
+                "Call Signal kind or CallId differs from the authenticated scope".into(),
             ));
         }
         if let Some(invitation) = &delivery_authority.call_invitation {
@@ -243,6 +252,31 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
+
+    #[test]
+    fn call_signals_bind_parent_or_exact_call_before_sequence_admission() {
+        let id = |seed| {
+            CallId::from_event_id(&arkret_wire::EventId::from_digest(
+                arkret_canonical::DigestSuite::Sha256,
+                [seed; 32],
+            ))
+        };
+        let parent = crate::test_fixtures::realm_stream().scope_ref();
+        let call = ScopeRef::call(parent.clone(), id(1)).unwrap();
+        for kind in [CallSignalKind::Invite, CallSignalKind::Reject] {
+            assert!(call_signal_scope_matches(&parent, &id(1), kind));
+            assert!(!call_signal_scope_matches(&call, &id(1), kind));
+        }
+        for kind in [
+            CallSignalKind::Offer,
+            CallSignalKind::Answer,
+            CallSignalKind::Candidate,
+        ] {
+            assert!(call_signal_scope_matches(&call, &id(1), kind));
+            assert!(!call_signal_scope_matches(&parent, &id(1), kind));
+            assert!(!call_signal_scope_matches(&call, &id(2), kind));
+        }
+    }
 
     struct Source(VecDeque<SignalStreamFrame>);
 

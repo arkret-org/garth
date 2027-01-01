@@ -75,6 +75,10 @@ pub fn validate_floor_product_rows(
 ) -> crate::Result<()> {
     arkret_models_applet::exact_current_state::validate_calendar_current_pairs(realm_id, rows)
         .map_err(protocol)?;
+    use arkret_models_collaboration::events_payloads::call::{
+        CallCaptureResultStatus, CallRecordingArtifactCurrentValue,
+        CallTranscriptArtifactCurrentValue,
+    };
     use arkret_wire::CurrentSelector;
     let realm_stream = StreamRef::Realm {
         realm_id: realm_id.clone(),
@@ -91,6 +95,9 @@ pub fn validate_floor_product_rows(
     let mut positions = Vec::new();
     let mut selectors = BTreeSet::new();
     let mut call_ids = HashSet::new();
+    let mut call_rosters = HashSet::new();
+    let mut capture_permissions = HashMap::new();
+    let mut capture_results = HashMap::new();
     let mut strand_ids = HashSet::new();
     let mut space_ids = HashSet::new();
     let mut redactions = HashSet::new();
@@ -98,6 +105,9 @@ pub fn validate_floor_product_rows(
         match current_selector(row) {
             CurrentSelector::CallState { call_id } => {
                 call_ids.insert(call_id);
+            }
+            CurrentSelector::CallRoster { call_id } => {
+                call_rosters.insert(call_id);
             }
             CurrentSelector::Strand { strand_id } => {
                 strand_ids.insert(strand_id);
@@ -331,15 +341,21 @@ pub fn validate_floor_product_rows(
             }
             CurrentSelector::MlsGroup { scope_ref } => {
                 let group: arkret_wire::MlsGroupValue = closed_current_value(value, "mls_group")?;
-                if scope_ref
-                    != &(arkret_wire::ScopeRef::Realm {
-                        realm_id: realm_id.clone(),
-                    })
+                // Call groups share their parent's signed stream, but have
+                // distinct selectors, membership and key-access revisions.
+                if scope_ref.authority_scope() != &realm_stream.scope_ref()
                     || group.effective_scope != *scope_ref
                     || group.covered_key_access_revision > group.current_key_access_revision
                 {
                     return Err(protocol(
                         "signed MLS group differs from its Realm selector or key-access cut",
+                    ));
+                }
+                if let arkret_wire::ScopeRef::Call { call_id, .. } = scope_ref
+                    && (!call_ids.contains(call_id) || !call_rosters.contains(call_id))
+                {
+                    return Err(protocol(
+                        "signed Call MLS group has no matching lifecycle and roster",
                     ));
                 }
             }
@@ -545,6 +561,64 @@ pub fn validate_floor_product_rows(
                     }
                 }
             }
+            CurrentSelector::CallRecordingState {
+                call_id,
+                recording_id,
+            }
+            | CurrentSelector::CallTranscriptState {
+                call_id,
+                recording_id,
+            } => {
+                if !call_ids.contains(call_id) {
+                    return Err(protocol("signed capture has no Call lifecycle"));
+                }
+                let transcript = matches!(selector, CurrentSelector::CallTranscriptState { .. });
+                // Segment identifiers are unique across both purposes within a Call.
+                if capture_permissions.contains_key(&(call_id, recording_id, !transcript)) {
+                    return Err(protocol(
+                        "signed Call reuses a recording id across capture kinds",
+                    ));
+                }
+                capture_permissions.insert(
+                    (call_id, recording_id, transcript),
+                    crate::call_capture::capture_state_is_active(row)?,
+                );
+            }
+            CurrentSelector::CallRecordingArtifact {
+                call_id,
+                recording_id,
+            } => {
+                let result: CallRecordingArtifactCurrentValue =
+                    closed_current_value(value, "call_recording_artifact")?;
+                result.validate(call_id, recording_id).map_err(protocol)?;
+                if result
+                    .details
+                    .artifact
+                    .as_ref()
+                    .is_some_and(|artifact| artifact.scope_ref != realm_stream.scope_ref())
+                {
+                    return Err(protocol("signed recording belongs to another Realm"));
+                }
+                capture_results.insert((call_id, recording_id, false), result.status);
+            }
+            CurrentSelector::CallTranscriptArtifact {
+                call_id,
+                recording_id,
+            } => {
+                let result: CallTranscriptArtifactCurrentValue =
+                    closed_current_value(value, "call_transcript_artifact")?;
+                result.validate().map_err(protocol)?;
+                if result.details.artifact.as_ref().is_some_and(|artifact| {
+                    artifact.scope_ref != realm_stream.scope_ref()
+                        || &artifact.call_id != call_id
+                        || &artifact.recording_id != recording_id
+                }) {
+                    return Err(protocol(
+                        "signed transcript differs from its Realm or segment",
+                    ));
+                }
+                capture_results.insert((call_id, recording_id, true), result.status);
+            }
             CurrentSelector::DirectConversationBinding { pair_key } => {
                 let binding: arkret_models_collaboration::events_payloads::direct_conversation::DirectConversationBindingFacts =
                     closed_current_value(value, "direct_conversation_binding")?;
@@ -562,6 +636,16 @@ pub fn validate_floor_product_rows(
                 )));
             }
         }
+    }
+    // Start writes both axes. Stop may precede the final artifact result.
+    if capture_permissions.len() != capture_results.len()
+        || capture_results.iter().any(|(segment, status)| {
+            capture_permissions
+                .get(segment)
+                .is_none_or(|active| *active && *status != CallCaptureResultStatus::Pending)
+        })
+    {
+        return Err(protocol("signed capture permission and result disagree"));
     }
     if spaces.keys().collect::<BTreeSet<_>>() != space_parents.keys().collect::<BTreeSet<_>>() {
         return Err(protocol(
