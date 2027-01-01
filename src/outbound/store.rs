@@ -65,6 +65,15 @@ pub trait OutboundQueueStore: Clone + MaybeSendSync + 'static {
     /// Read without persisting changes or recovering active claims.
     fn outbound_snapshot(&self) -> BoxOutboundFuture<'_, SendQueueSnapshot>;
 
+    /// Atomically reconcile uncertain items and claim at most one due submission.
+    fn claim_due_outbound(
+        &self,
+        now: Timestamp,
+        readback: bool,
+    ) -> BoxOutboundFuture<'_, Option<SendQueueItem>> {
+        self.mutate_outbound(move |queue| Ok(queue.prepare_claim(now, readback).0))
+    }
+
     fn mutate_outbound<'a, R>(
         &'a self,
         mutation: impl FnOnce(&mut SendQueue) -> Result<R> + MaybeSend + 'a,

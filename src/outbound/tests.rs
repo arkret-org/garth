@@ -950,6 +950,49 @@ fn only_an_exact_authority_rejection_releases_a_holder_key_for_reauthoring() {
 
 #[cfg(feature = "native")]
 #[tokio::test]
+async fn native_idle_claim_does_not_replace_queue_and_readback_alone_persists() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("ledger.json");
+    let store = crate::FileStore::open(&path).unwrap();
+    let now = FixedClock.now();
+    let next = crate::test_fixtures::at(2);
+    store
+        .mutate_outbound(|q| q.enqueue(submission(3), next))
+        .await
+        .unwrap();
+    let mut marked = std::fs::read(&path).unwrap();
+    marked.push(b'\n');
+    std::fs::write(&path, &marked).unwrap();
+    assert!(store.claim_due_outbound(now, true).await.unwrap().is_none());
+    assert_eq!(std::fs::read(&path).unwrap(), marked);
+    let item = store.claim_due_outbound(next, true).await.unwrap().unwrap();
+    assert_eq!(item.status, SendQueueStatus::Forwarding);
+    store
+        .mutate_outbound(|q| {
+            q.items[0].transport_started = true;
+            q.recover_in_flight_after_restart();
+            Ok(())
+        })
+        .await
+        .unwrap();
+    assert!(
+        store
+            .claim_due_outbound(next, true)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let fresh = crate::FileStore::open(&path)
+        .unwrap()
+        .outbound_snapshot()
+        .await
+        .unwrap();
+    assert_eq!(fresh.items[0].status, SendQueueStatus::AwaitingConfirmation);
+    assert_eq!(fresh.items[0].attempts, 1);
+}
+
+#[cfg(feature = "native")]
+#[tokio::test]
 async fn native_snapshot_preserves_claim_until_exclusive_restart() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("garth-state.json");

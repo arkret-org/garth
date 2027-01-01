@@ -28,6 +28,54 @@ struct StoreState {
     inbox: BTreeMap<DeliveryId, PendingDelivery<Vec<crate::ClientEvent>>>,
 }
 
+impl StoreState {
+    fn ready_heads(
+        &self,
+        now_ms: i64,
+        blocked_scopes: &BTreeSet<CursorScope>,
+        limit: usize,
+    ) -> Vec<PendingDelivery<Vec<crate::ClientEvent>>> {
+        let mut observed = BTreeSet::new();
+        self.inbox
+            .values()
+            .filter(|delivery| observed.insert(&delivery.scope))
+            .filter(|delivery| !blocked_scopes.contains(&delivery.scope))
+            .filter(|delivery| delivery.next_attempt_at_ms.is_none_or(|at| at <= now_ms))
+            .take(limit.clamp(1, MAX_PENDING_READ))
+            .cloned()
+            .collect()
+    }
+
+    fn append_delivery(
+        &mut self,
+        scope: CursorScope,
+        cursor: Option<OpaqueCursor>,
+        payload: Vec<crate::ClientEvent>,
+    ) -> Result<DeliveryId> {
+        if self.inbox.len() >= MAX_PENDING_DELIVERIES {
+            return Err(Error::Storage("durable account inbox is full".to_owned()));
+        }
+        let id = next_inbox_id(self)?;
+        if let Some(ref value) = cursor {
+            self.cursors.insert(scope.clone(), value.clone());
+        }
+        self.inbox.insert(
+            id,
+            PendingDelivery {
+                id,
+                scope,
+                cursor,
+                payload,
+                attempts: 0,
+                next_attempt_at_ms: None,
+                error_class: None,
+                last_error: None,
+            },
+        );
+        Ok(id)
+    }
+}
+
 /// JSON objects require string keys. Persist typed map keys as sorted entry
 /// arrays so every `CursorScope` and `StampScope` round-trips losslessly.
 #[derive(Serialize, Deserialize)]
@@ -139,6 +187,16 @@ impl<'de> Deserialize<'de> for StoreState {
 pub struct FileStore {
     path: Arc<PathBuf>,
     seen_capacity: usize,
+    #[cfg(test)]
+    read_metrics: Option<Arc<std::sync::Mutex<ReadMetrics>>>,
+}
+
+#[cfg(test)]
+#[derive(Default, Debug)]
+struct ReadMetrics {
+    reads: usize,
+    logical_bytes: u64,
+    lock_wait: std::time::Duration,
 }
 
 impl FileStore {
@@ -150,6 +208,8 @@ impl FileStore {
         let store = Self {
             path: Arc::new(path.into()),
             seen_capacity: seen_capacity.max(1),
+            #[cfg(test)]
+            read_metrics: None,
         };
         let _guard = acquire_store_lock(&store.path)?;
         let mut state = load_state(&store.path)?;
@@ -161,7 +221,16 @@ impl FileStore {
     }
 
     fn read<T>(&self, read: impl FnOnce(&StoreState) -> T) -> Result<T> {
+        #[cfg(test)]
+        let start = std::time::Instant::now();
         let _guard = acquire_store_lock(&self.path)?;
+        #[cfg(test)]
+        if let Some(metrics) = &self.read_metrics {
+            let mut metrics = metrics.lock().unwrap();
+            metrics.lock_wait += start.elapsed();
+            metrics.reads += 1;
+            metrics.logical_bytes += self.path.metadata().unwrap().len();
+        }
         let mut state = load_state(&self.path)?;
         state.committed_events.resize(self.seen_capacity);
         Ok(read(&state))
@@ -183,18 +252,101 @@ impl FileStore {
         blocked_scopes: &BTreeSet<CursorScope>,
         limit: usize,
     ) -> Result<Vec<PendingDelivery<Vec<crate::ClientEvent>>>> {
-        self.read(|state| {
-            let mut observed = BTreeSet::new();
-            state
-                .inbox
-                .values()
-                .filter(|delivery| observed.insert(delivery.scope.clone()))
-                .filter(|delivery| !blocked_scopes.contains(&delivery.scope))
-                .filter(|delivery| delivery.next_attempt_at_ms.is_none_or(|at| at <= now_ms))
-                .take(limit.clamp(1, MAX_PENDING_READ))
-                .cloned()
-                .collect()
+        self.read(|state| state.ready_heads(now_ms, blocked_scopes, limit))
+    }
+
+    /// One disk read and one observation of the inbound and outbound ledgers.
+    /// Re-run after receiving data. The lock never crosses a transport call.
+    pub async fn preflight_work(
+        &self,
+        now_ms: i64,
+        blocked_scopes: BTreeSet<CursorScope>,
+        limit: usize,
+    ) -> Result<(Vec<PendingDelivery<Vec<crate::ClientEvent>>>, bool)> {
+        self.offload(move |store| {
+            store.read(|state| {
+                (
+                    state.ready_heads(now_ms, &blocked_scopes, limit),
+                    state
+                        .outbound
+                        .items
+                        .iter()
+                        .any(|item| !item.status.is_terminal()),
+                )
+            })
         })
+        .await
+    }
+
+    /// One read for scan planning. Checkpoints are not authorization and
+    /// must still match under the store lock when publishing results.
+    pub async fn scan_checkpoints(
+        &self,
+    ) -> Result<(BTreeMap<CursorScope, OpaqueCursor>, BTreeSet<CursorScope>)> {
+        self.offload(|store| {
+            store.read(|state| {
+                (
+                    state.cursors.clone(),
+                    state
+                        .inbox
+                        .values()
+                        .map(|delivery| delivery.scope.clone())
+                        .collect(),
+                )
+            })
+        })
+        .await
+    }
+
+    /// Seed a stream after network verification without rewinding a concurrent scan.
+    pub async fn save_if_cursor(
+        &self,
+        scope: CursorScope,
+        expected: Option<OpaqueCursor>,
+        next: OpaqueCursor,
+    ) -> Result<bool> {
+        self.offload(move |store| {
+            store.mutate(|state| {
+                if state.cursors.get(&scope) != expected.as_ref() {
+                    return Ok((false, false));
+                }
+                state.account_checkpoints.remove(&scope);
+                state.cursors.insert(scope, next);
+                Ok((true, true))
+            })
+        })
+        .await
+    }
+
+    /// Discard a page if a concurrent receiver advanced or cleared the cursor.
+    /// Recovery (`next = None`) leaves the cursor intact and must still be
+    /// free of same-stream or whole-account delivery barriers under the lock.
+    pub async fn commit_if_cursor(
+        &self,
+        scope: CursorScope,
+        expected: OpaqueCursor,
+        next: Option<OpaqueCursor>,
+        payload: Vec<crate::ClientEvent>,
+    ) -> Result<Option<DeliveryId>> {
+        crate::projection::validate_client_event_payloads(&payload)?;
+        self.offload(move |store| {
+            store.mutate(|state| {
+                if state.cursors.get(&scope) != Some(&expected) {
+                    return Ok((None, false));
+                }
+                if next.is_none()
+                    && state.inbox.values().any(|item| {
+                        item.scope == scope
+                            || !matches!(item.scope, CursorScope::CommitStream { .. })
+                    })
+                {
+                    return Ok((None, false));
+                }
+                let id = state.append_delivery(scope, next, payload)?;
+                Ok((Some(id), true))
+            })
+        })
+        .await
     }
 
     /// Pending scope identity is local scheduling state, never authorization.
@@ -335,26 +487,7 @@ impl DurableInboxStore<Vec<crate::ClientEvent>> for FileStore {
         crate::projection::validate_client_event_payloads(&payload)?;
         self.offload(move |store| {
             store.mutate(|state| {
-                if state.inbox.len() >= MAX_PENDING_DELIVERIES {
-                    return Err(Error::Storage("durable account inbox is full".to_owned()));
-                }
-                let id = next_inbox_id(state)?;
-                if let Some(ref value) = cursor {
-                    state.cursors.insert(scope.clone(), value.clone());
-                }
-                state.inbox.insert(
-                    id,
-                    PendingDelivery {
-                        id,
-                        scope,
-                        cursor,
-                        payload,
-                        attempts: 0,
-                        next_attempt_at_ms: None,
-                        error_class: None,
-                        last_error: None,
-                    },
-                );
+                let id = state.append_delivery(scope, cursor, payload)?;
                 Ok((id, true))
             })
         })
@@ -499,6 +632,14 @@ impl crate::OutboundQueueStore for FileStore {
         Box::pin(self.offload(|store| store.read_outbound()))
     }
 
+    fn claim_due_outbound(
+        &self,
+        now: arkret_canonical::Timestamp,
+        readback: bool,
+    ) -> crate::outbound::BoxOutboundFuture<'_, Option<crate::SendQueueItem>> {
+        self.transact_outbound(false, move |queue| Ok(queue.prepare_claim(now, readback)))
+    }
+
     fn mutate_outbound<'a, R>(
         &'a self,
         mutation: impl FnOnce(&mut crate::SendQueue) -> Result<R> + crate::MaybeSend + 'a,
@@ -506,29 +647,52 @@ impl crate::OutboundQueueStore for FileStore {
     where
         R: crate::MaybeSend + 'a,
     {
+        self.transact_outbound(true, move |queue| {
+            mutation(queue).map(|value| (value, false))
+        })
+    }
+}
+
+impl FileStore {
+    // Only prepare_claim can vouch for its own dirty flag. General callbacks
+    // can replace the entire queue and must still be compared before commit.
+    fn transact_outbound<'a, R>(
+        &'a self,
+        compare: bool,
+        mutation: impl FnOnce(&mut crate::SendQueue) -> Result<(R, bool)> + Send + 'a,
+    ) -> crate::outbound::BoxOutboundFuture<'a, R>
+    where
+        R: Send + 'a,
+    {
         Box::pin(async move {
             // A borrowed callback cannot enter spawn_blocking. Hand it the
             // owned queue while one worker keeps the lock through commit.
             // No second worker is needed even with a one-thread blocking pool.
             let (ready, snapshot) = tokio::sync::oneshot::channel();
-            let (commit, changed) = tokio::sync::oneshot::channel::<crate::SendQueueSnapshot>();
+            let (commit, changed) =
+                tokio::sync::oneshot::channel::<(crate::SendQueueSnapshot, bool)>();
             let store = self.clone();
             let worker = tokio::task::spawn_blocking(move || {
                 store.mutate(|state| {
-                    let before = serde_json::to_vec(&state.outbound)?;
+                    let before = compare
+                        .then(|| serde_json::to_vec(&state.outbound))
+                        .transpose()?;
                     let queue =
                         crate::SendQueue::from_snapshot(std::mem::take(&mut state.outbound));
-                    if let Err(queue) = ready.send(queue) {
-                        state.outbound = queue.into_snapshot();
-                        return Ok(((), false));
-                    }
+                    ready
+                        .send(queue)
+                        .map_err(|_| Error::Storage("outbound transaction cancelled".into()))?;
                     // Abort the whole transaction, including any pending trim,
                     // if a borrower returns an error or cancels its future.
-                    let next = changed
+                    let (next, dirty) = changed
                         .blocking_recv()
                         .map_err(|_| Error::Storage("outbound transaction cancelled".into()))?;
                     state.outbound = next;
-                    if serde_json::to_vec(&state.outbound)? == before {
+                    if let Some(before) = before {
+                        if serde_json::to_vec(&state.outbound)? == before {
+                            return Ok(((), false));
+                        }
+                    } else if !dirty {
                         return Ok(((), false));
                     }
                     check_queue(&state.outbound).map_err(|err| Error::Storage(err.into()))?;
@@ -543,9 +707,9 @@ impl crate::OutboundQueueStore for FileStore {
                 worker.await.map_err(join_error)??;
                 return Err(Error::Storage("file store closed before mutation".into()));
             };
-            let value = mutation(&mut queue)?;
+            let (value, dirty) = mutation(&mut queue)?;
             commit
-                .send(queue.into_snapshot())
+                .send((queue.into_snapshot(), dirty))
                 .map_err(|_| Error::Storage("file store closed before commit".into()))?;
             worker.await.map_err(join_error)??;
             Ok(value)
@@ -808,6 +972,149 @@ mod inbox_tests {
     }
 
     #[tokio::test]
+    async fn idle_receive_storage_reads_do_not_grow_with_scan_scope_count() {
+        use std::time::{Duration, Instant};
+        const SIZE: usize = 4 * 1024 * 1024;
+        for count in [0u8, 1, 16, 64] {
+            let home = tempfile::tempdir().unwrap();
+            let path = home.path().join("idle.json");
+            let mut state = StoreState::default();
+            for index in 0..count {
+                let stream_ref = arkret_wire::StreamRef::Realm {
+                    realm_id: arkret_wire::RealmId::from_event_id(&EventId::from_digest(
+                        arkret_canonical::DigestSuite::Sha256,
+                        [index; 32],
+                    )),
+                };
+                let scope = CursorScope::CommitStream {
+                    service_id: None,
+                    stream_ref,
+                };
+                state.cursors.insert(scope, format!("checkpoint-{index}"));
+            }
+            // Hold logical read size constant independent of the cursor count.
+            let mut bytes = serde_json::to_vec(&state).unwrap();
+            bytes.resize(SIZE, b' ');
+            std::fs::write(&path, bytes).unwrap();
+            let mut store = FileStore::open(path).unwrap();
+            let metrics = Arc::new(std::sync::Mutex::new(ReadMetrics::default()));
+            store.read_metrics = Some(metrics.clone());
+            let round = async {
+                for phase in 0..2 {
+                    let (heads, active) =
+                        store.preflight_work(0, BTreeSet::new(), 2).await.unwrap();
+                    assert!(heads.is_empty() && !active);
+                    if phase == 0 {
+                        let (cursors, pending) = store.scan_checkpoints().await.unwrap();
+                        assert_eq!(cursors, state.cursors);
+                        assert!(pending.is_empty());
+                    }
+                }
+                assert!(store.pending(1).await.unwrap().is_empty());
+            };
+            let mut heartbeat = tokio::time::interval(Duration::from_millis(1));
+            heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let mut last = Instant::now();
+            let mut longest = Duration::ZERO;
+            tokio::pin!(round);
+            loop {
+                tokio::select! {
+                    _ = heartbeat.tick() => {
+                        longest = longest.max(last.elapsed());
+                        last = Instant::now();
+                    }
+                    _ = &mut round => break,
+                }
+            }
+            let metrics = metrics.lock().unwrap();
+            assert_eq!(metrics.reads, 4);
+            assert_eq!(metrics.logical_bytes, 4 * SIZE as u64);
+            eprintln!("scopes={count} {metrics:?} max_heartbeat_interval={longest:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn fresh_preflight_observes_other_handle_and_stale_scan_cannot_overwrite() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("scan.json");
+        let store = FileStore::open(&path).unwrap();
+        let other = FileStore::open(&path).unwrap();
+        let scope = CursorScope::CommitStream {
+            service_id: None,
+            stream_ref: arkret_wire::StreamRef::Realm {
+                realm_id: arkret_wire::RealmId::from_event_id(&EventId::from_digest(
+                    arkret_canonical::DigestSuite::Sha256,
+                    [51; 32],
+                )),
+            },
+        };
+        assert!(
+            store
+                .save_if_cursor(scope.clone(), None, "first".into())
+                .await
+                .unwrap()
+        );
+        let (cursors, pending) = store.scan_checkpoints().await.unwrap();
+        assert!(pending.is_empty());
+        let (heads, active) = store.preflight_work(0, BTreeSet::new(), 2).await.unwrap();
+        assert!(heads.is_empty() && !active);
+        let events = vec![crate::ClientEvent::AccountUpdates(Default::default())];
+        let id = other
+            .commit_if_cursor(
+                scope.clone(),
+                cursors[&scope].clone(),
+                Some("advanced".into()),
+                events.clone(),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            store
+                .commit_if_cursor(
+                    scope.clone(),
+                    cursors[&scope].clone(),
+                    Some("stale".into()),
+                    events.clone()
+                )
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            !store
+                .save_if_cursor(scope.clone(), None, "stale".into())
+                .await
+                .unwrap()
+        );
+        assert!(
+            store
+                .commit_if_cursor(scope.clone(), "advanced".into(), None, events.clone())
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let (heads, _) = store.preflight_work(0, BTreeSet::new(), 2).await.unwrap();
+        assert_eq!(heads[0].id, id);
+        assert_eq!(store.pending(2).await.unwrap().len(), 1);
+        let (cursors, pending) = store.scan_checkpoints().await.unwrap();
+        assert_eq!(cursors[&scope], "advanced");
+        assert!(pending.contains(&scope));
+        other.ack(id).await.unwrap();
+        assert!(
+            store
+                .commit_if_cursor(scope.clone(), "advanced".into(), None, events)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(
+            store.load(scope).await.unwrap().as_deref(),
+            Some("advanced")
+        );
+    }
+
+    #[tokio::test]
     async fn account_batch_and_cursor_survive_reopen_without_replay_duplication() {
         let home = tempfile::tempdir().unwrap();
         let path = home.path().join("account.json");
@@ -971,9 +1278,11 @@ mod inbox_tests {
                 .iter()
                 .all(|delivery| delivery.scope == shared)
         );
-        let ready = reopened
-            .ready_inbox_heads(1000, &BTreeSet::new(), 1)
+        let (ready, active) = reopened
+            .preflight_work(1000, BTreeSet::new(), 2)
+            .await
             .unwrap();
+        assert!(!active);
         assert_eq!(
             ready.iter().map(|delivery| delivery.id).collect::<Vec<_>>(),
             vec![private_head]

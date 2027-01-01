@@ -443,6 +443,29 @@ impl SendQueue {
         Ok(true)
     }
 
+    /// Reconciliation can change the ledger even when nothing can be sent.
+    pub(crate) fn prepare_claim(
+        &mut self,
+        now: Timestamp,
+        readback: bool,
+    ) -> (Option<SendQueueItem>, bool) {
+        let mut changed = false;
+        if readback {
+            for item in &mut self.items {
+                if item.status == SendQueueStatus::Queued
+                    && item.attempts > 0
+                    && item.transport_started
+                {
+                    item.status = SendQueueStatus::AwaitingConfirmation;
+                    changed = true;
+                }
+            }
+        }
+        let claimed = self.claim_due(now);
+        changed |= claimed.is_some();
+        (claimed, changed)
+    }
+
     /// Claim the oldest item whose next attempt is due, marking it forwarding.
     fn claim_due(&mut self, now: Timestamp) -> Option<SendQueueItem> {
         let now_ms = now.as_millisecond();
@@ -797,23 +820,7 @@ where
         let _owner = owner_lock(self.store.outbound_path(), false)?;
         let now = self.clock.now();
         let readback = self.readback_on_uncertainty;
-        let Some(claimed) = self
-            .store
-            .mutate_outbound(move |queue| {
-                if readback {
-                    for item in &mut queue.items {
-                        if item.status == SendQueueStatus::Queued
-                            && item.attempts > 0
-                            && item.transport_started
-                        {
-                            item.status = SendQueueStatus::AwaitingConfirmation;
-                        }
-                    }
-                }
-                Ok(queue.claim_due(now))
-            })
-            .await?
-        else {
+        let Some(claimed) = self.store.claim_due_outbound(now, readback).await? else {
             return Ok(OutboundEngineOutcome::Idle);
         };
 
